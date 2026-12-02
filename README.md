@@ -2,19 +2,14 @@ English | [Русский](README.ru.md)
 
 # Proxywatch
 
+[![Latest release](https://img.shields.io/github/v/release/nahashed/proxywatch)](https://github.com/nahashed/proxywatch/releases/latest)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
+
 Proxywatch gives Linux applications a stable local HTTP or SOCKS5 proxy. It checks whether each upstream can reach the service you use. If the active route fails, new connections use a healthy backup on the same local port.
-
-## Features
-
-- Run HTTP, SOCKS5 (TCP), or both. The default endpoints are `127.0.0.1:10809` for HTTP and `127.0.0.1:10808` for SOCKS5.
-- Read VLESS/REALITY/Vision over TCP and Hysteria2 nodes from a Mihomo YAML subscription. You can use a link from Remnawave, Marzban, or 3x-ui (X-UI) when the panel serves a compatible `proxies` list. Hysteria2 profiles may include the generic `client-fingerprint` field. Their QUIC connection uses the profile’s TLS settings, including certificate pinning with `fingerprint` when supplied. Setup only needs the subscription URL. If a refresh fails, Proxywatch keeps the last valid list.
-- Choose the preferred node by the fastest successful HTTP check. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops. Existing connections may need to reconnect.
-- Receive a status summary every 30 minutes by default when a notification channel is configured. Telegram sends through the active proxy. Direct SMTP provides a fallback during a total outage or if Telegram delivery fails. Alerts show UTC and the server’s local time when it differs.
-- Inspect node health and event history in the terminal, or read machine-readable status from a script. History and queued alerts are stored locally in SQLite.
 
 ## Install or update
 
-Available for Linux x86_64 and ARM64. Run the same command for installation and updates:
+Use this command to install or update Proxywatch on Linux x86_64 or ARM64.
 
 ```sh
 curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh &&
@@ -23,15 +18,51 @@ curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/do
 
 If you are already root, run `bash install.sh` without `sudo`.
 
+### First run
+
+1. If the installer did not open the wizard, run `proxywatch` as the same user who ran the installer.
+2. Enter the Mihomo YAML subscription URL and select a service to check, such as Telegram. Choose HTTP, SOCKS5, or both.
+3. Save and point your application at the selected local proxy. The wizard can start a systemd user service. In a root console without a user manager, it can start the system service with the configuration from `/root/.config/proxywatch`. If systemd is unavailable, the wizard can start Proxywatch in the current terminal.
+
+| Protocol | Default address | URL for `curl --proxy` |
+| --- | --- | --- |
+| HTTP | `127.0.0.1:10809` | `http://127.0.0.1:10809` |
+| SOCKS5 | `127.0.0.1:10808` | `socks5h://127.0.0.1:10808` |
+
+Run the command for the protocol you enabled. Substitute your port if you changed it.
+
+```sh
+curl -fsSI --noproxy '' --max-time 15 --proxy http://127.0.0.1:10809 https://example.org/
+curl -fsSI --noproxy '' --max-time 15 --proxy socks5h://127.0.0.1:10808 https://example.org/
+```
+
+If Xray already occupies a port, see [Reusing ports from an existing Xray](#reusing-ports-from-an-existing-xray).
+
+### Installer behavior
+
 The installer checks SHA-256 and uses an existing compatible [Xray-core](https://github.com/XTLS/Xray-core) (26.7.28 or later). If Xray is missing or too old, it installs a verified copy of 26.7.28 in `/usr/local/lib/proxywatch/xray` automatically. The system copy stays available to other applications. On Debian or Ubuntu, the online installer uses APT to install `unzip` if both `unzip` and Python 3 are missing. Use `--non-interactive` for unattended installation. See `bash install.sh --help` for offline installation or a specific version.
 
 Updates preserve settings and the database. An identical release leaves the installed application and its running service untouched. When files change, the installer restarts the invoking account’s active packaged service if available and reports when a manual restart is needed. The primary command is `proxywatch`. The installer adds the shortcut `pwch` when available. It also makes the commands available in minimal root shells such as Proxmox `pct enter` through free names in `/usr/bin`. The installed binary is `/usr/local/bin/proxywatch`.
 
-## First run
+## Common commands
 
-1. Interactive installation opens setup for the invoking account whenever its settings are missing, including after an interrupted install. You can reopen it with `proxywatch`. Choose a language, name the installation, enter the subscription URL, and choose a URL that your applications need to reach.
-2. Choose the local protocols and ports. If another Xray already listens on your preferred port, test Proxywatch on a free port first. To reuse the original address, follow the handover prompts below. Optionally configure Telegram, SMTP, or subscription device identification.
-3. Save your settings. In a root console without a systemd user manager, Proxywatch enables the system service `proxywatch.service` for the configuration in `/root/.config/proxywatch`. It keeps running after you close the terminal. Check it with `systemctl status proxywatch.service`. In a regular user session, setup uses that account’s user service. When systemd is unavailable, setup offers to run Proxywatch in the terminal. Point your application at the chosen local endpoint.
+| Task | Command |
+| --- | --- |
+| Open the terminal menu | `proxywatch` or `pwch` |
+| Show the installed version | `proxywatch --version` |
+| Read the last saved status as JSON | `proxywatch status --json` |
+| Check the system service | `systemctl status proxywatch.service` |
+| Check the user service | `systemctl --user status proxywatch.service` |
+
+## Features
+
+- Run HTTP, SOCKS5 (TCP), or both.
+- Read VLESS/REALITY/Vision over TCP and Hysteria2 nodes from a Mihomo YAML subscription. You can use a link from Remnawave, Marzban, or 3x-ui (X-UI) when the panel serves a compatible `proxies` list. Hysteria2 profiles may include the generic `client-fingerprint` field. Their QUIC connection uses the profile’s TLS settings, including certificate pinning with `fingerprint` when supplied. Setup only needs the subscription URL. If a refresh fails, Proxywatch keeps the last valid list.
+- Choose the preferred node by the fastest successful HTTP check. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops. Existing connections may need to reconnect.
+- Receive a status summary every 30 minutes by default when a notification channel is configured. Telegram sends through the active proxy. Direct SMTP provides a fallback during a total outage or if Telegram delivery fails. Alerts show UTC and the server’s local time when it differs.
+- Inspect node health and event history in the terminal, or read machine-readable status from a script. History and queued alerts are stored locally in SQLite.
+
+## Settings
 
 Reopen `proxywatch` to change settings, view skipped subscription entries, or inspect events. The default data directory is `~/.config/proxywatch` (or `$XDG_CONFIG_HOME/proxywatch`). Use `--directory PATH` for a separate instance.
 
@@ -76,6 +107,25 @@ In `diagnostic_urls`, a URL string uses the primary check interval. An object wi
 ```
 
 `status --json` returns the latest saved snapshot, including node counts, the last update as a Unix timestamp, and pending alerts. JSON keys, values, and exit codes are independent of the interface language. Exit codes are `0` for success, `1` for a configuration or runtime error, and `2` for invalid command syntax.
+
+## Build from source
+
+On Linux, use the current stable Rust toolchain and a C toolchain. To run Proxywatch, install Xray-core 26.7.28 or later and put it on `PATH` or enter its path in setup.
+
+```sh
+git clone https://github.com/nahashed/proxywatch.git
+cd proxywatch
+cargo build --release --locked
+./target/release/proxywatch --version
+```
+
+To try the build with a separate configuration, open the wizard, save your settings, and close the menu. Choose free local ports if a service already uses the defaults. The second command starts the monitor in the foreground.
+
+```sh
+profile="${XDG_CONFIG_HOME:-$HOME/.config}/proxywatch-dev"
+./target/release/proxywatch --directory "$profile" tui
+./target/release/proxywatch --directory "$profile" run
+```
 
 ## Project
 
