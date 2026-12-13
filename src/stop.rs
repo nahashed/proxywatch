@@ -126,9 +126,12 @@ pub fn bound_ports(paths: &Paths) -> Option<(IpAddr, [Option<u16>; 3])> {
 pub fn request(paths: &Paths, explicit_directory: bool) -> Result<&'static str> {
     let labels = text();
     if let Some(service) = UserService::installed(paths.directory(), explicit_directory)
-        && !service.stopped()
+        && (!service.stopped() || service.waiting_for_activation())
     {
-        ensure!(service.stop() && service.stopped(), labels.stop_failed);
+        ensure!(
+            service.stop() && service.stopped() && !service.waiting_for_activation(),
+            labels.stop_failed
+        );
         return Ok(labels.stopped);
     }
     let lock = match File::open(paths.directory().join("daemon.lock")) {

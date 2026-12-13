@@ -25,6 +25,15 @@ fn route(proxy: &TcpListener) -> io::Result<Route> {
 
 fn connect(front: SocketAddr, backend: &TcpListener) -> io::Result<(TcpStream, TcpStream)> {
     let client = TcpStream::connect_timeout(&front, WAIT)?;
+    let upstream = accept(backend)?;
+    for socket in [&client, &upstream] {
+        socket.set_read_timeout(Some(WAIT))?;
+        socket.set_write_timeout(Some(WAIT))?;
+    }
+    Ok((client, upstream))
+}
+
+fn accept(backend: &TcpListener) -> io::Result<TcpStream> {
     let until = Instant::now() + WAIT;
     let upstream = loop {
         match backend.accept() {
@@ -36,11 +45,7 @@ fn connect(front: SocketAddr, backend: &TcpListener) -> io::Result<(TcpStream, T
         }
     };
     upstream.set_nonblocking(false)?;
-    for socket in [&client, &upstream] {
-        socket.set_read_timeout(Some(WAIT))?;
-        socket.set_write_timeout(Some(WAIT))?;
-    }
-    Ok((client, upstream))
+    Ok(upstream)
 }
 
 fn transfer((client, upstream): &mut (TcpStream, TcpStream), byte: u8) -> io::Result<()> {
@@ -60,7 +65,10 @@ fn old_http_and_socks_sessions_survive_until_the_last_client_leaves() -> Result<
     let socks = listener()?;
     let http_address = http.local_addr()?;
     let socks_address = socks.local_addr()?;
-    let relay = Relay::start(vec![(http, Protocol::Http), (socks, Protocol::Socks)])?;
+    let relay = Relay::start(vec![
+        (http, Protocol::Http, false),
+        (socks, Protocol::Socks, false),
+    ])?;
     let first = listener()?;
     let second = listener()?;
     relay.set(Some(route(&first)?))?;
@@ -95,7 +103,7 @@ fn timeout_cancellation_and_shutdown_close_both_halves_even_on_idle_clients() ->
     for case in ["disabled", "deadline", "revoked", "shutdown"] {
         let http = listener()?;
         let front = http.local_addr()?;
-        let relay = Relay::start(vec![(http, Protocol::Http)])?;
+        let relay = Relay::start(vec![(http, Protocol::Http, false)])?;
         let first = listener()?;
         relay.set(Some(route(&first)?))?;
         let (mut client, mut upstream) = connect(front, &first)?;
@@ -137,7 +145,7 @@ fn an_unused_route_needs_no_grace_period() -> Result<()> {
 fn mixed_listener_routes_both_protocols_and_closes_when_no_route_is_selected() -> Result<()> {
     let mixed = listener()?;
     let front = mixed.local_addr()?;
-    let relay = Relay::start(vec![(mixed, Protocol::Mixed)])?;
+    let relay = Relay::start(vec![(mixed, Protocol::Mixed, false)])?;
     let proxy = listener()?;
     relay.set(Some(Route {
         http: None,
@@ -156,5 +164,32 @@ fn mixed_listener_routes_both_protocols_and_closes_when_no_route_is_selected() -
         proxy.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+    Ok(())
+}
+
+#[test]
+fn activation_queues_the_first_client_until_selection_then_closes_on_outage() -> Result<()> {
+    let http = listener()?;
+    let front = http.local_addr()?;
+    let relay = Relay::bind(
+        front.ip(),
+        [Some(front.port()), None, None],
+        [Some(http), None, None],
+    )?;
+    let mut client = TcpStream::connect_timeout(&front, WAIT)?;
+    client.set_read_timeout(Some(WAIT))?;
+    client.write_all(&[7])?;
+    let proxy = listener()?;
+    thread::sleep(Duration::from_millis(30));
+    relay.set(Some(route(&proxy)?))?;
+    let mut upstream = accept(&proxy)?;
+    upstream.set_read_timeout(Some(WAIT))?;
+    let mut buf = [0];
+    upstream.read_exact(&mut buf)?;
+    assert_eq!(buf, [7]);
+    relay.set(None)?;
+    let mut second = TcpStream::connect_timeout(&front, WAIT)?;
+    second.set_read_timeout(Some(WAIT))?;
+    assert_eq!(second.read(&mut buf)?, 0);
     Ok(())
 }

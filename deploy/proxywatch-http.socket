@@ -1,0 +1,10 @@
+[Unit]
+Description=Proxywatch HTTP listener
+
+[Socket]
+ListenStream=127.0.0.1:10809
+FileDescriptorName=http
+Service=proxywatch.service
+
+[Install]
+WantedBy=sockets.target

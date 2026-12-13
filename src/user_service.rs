@@ -47,6 +47,7 @@ struct State {
     retrying: bool,
     failed: bool,
     enabled: bool,
+    activation: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +62,7 @@ impl Candidate {
         match self {
             Self::Missing => false,
             Self::Foreign { claimed } => claimed,
-            Self::Verified(state) => state.active || state.enabled,
+            Self::Verified(state) => state.active || state.enabled || state.activation,
         }
     }
 }
@@ -114,7 +115,7 @@ impl Installation<'_> {
         else {
             return unknown;
         };
-        let state = State {
+        let mut state = State {
             active: matches!(active, "active" | "activating" | "reloading"),
             retrying: active == "activating"
                 && property("MainPID=") == Some("0")
@@ -124,6 +125,7 @@ impl Installation<'_> {
                 ),
             failed: active == "failed",
             enabled: matches!(enabled, "enabled" | "enabled-runtime"),
+            activation: false,
         };
         let expected: &[u8] = match scope {
             Scope::User => include_bytes!("../deploy/proxywatch.service"),
@@ -139,6 +141,10 @@ impl Installation<'_> {
             && (state.active || matches!(active, "inactive" | "failed"))
             && (state.enabled || enabled == "disabled")
         {
+            // A disabled service can still be managed on demand by a socket unit.
+            if !state.active && !state.enabled {
+                state.activation = self.sockets(scope).iter().any(|s| s.active || s.enabled);
+            }
             Candidate::Verified(state)
         } else {
             Candidate::Foreign {
@@ -146,6 +152,19 @@ impl Installation<'_> {
                     || !matches!(enabled, "disabled" | "masked" | "masked-runtime" | "static"),
             }
         }
+    }
+
+    fn sockets(&self, scope: Scope) -> Vec<ActivationSocket> {
+        let [http, socks, mixed] = SOCKET_NAMES;
+        let Some(info) = self.command(scope, &[
+            "show","--all",
+            "--property=Id,LoadState,Triggers,FileDescriptorName,Listen,Accept,ActiveState,UnitFileState,NeedDaemonReload",
+            http,socks,mixed,
+        ]).filter(|info| info.status.success()) else { return Vec::new() };
+        String::from_utf8_lossy(&info.stdout)
+            .split("\n\n")
+            .filter_map(ActivationSocket::parse)
+            .collect()
     }
 
     fn user(&self) -> Candidate {
@@ -231,6 +250,56 @@ impl Installation<'_> {
     }
 }
 
+const SOCKET_NAMES: [&str; 3] = [
+    "proxywatch-http.socket",
+    "proxywatch-socks.socket",
+    "proxywatch-mixed.socket",
+];
+
+struct ActivationSocket {
+    index: usize,
+    address: std::net::SocketAddr,
+    active: bool,
+    enabled: bool,
+}
+
+impl ActivationSocket {
+    fn parse(properties: &str) -> Option<Self> {
+        let property = |prefix: &str| {
+            properties
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+        };
+        let name = property("Id=")?;
+        let index = SOCKET_NAMES.iter().position(|&s| s == name)?;
+        let listen = property("Listen=")?.strip_suffix(" (Stream)")?;
+        if property("Triggers=")? != UNIT
+            || property("LoadState=")? != "loaded"
+            || property("NeedDaemonReload=")? != "no"
+            || property("Accept=")? != "no"
+            || property("FileDescriptorName=")? != ["http", "socks", "mixed"][index]
+            || properties
+                .lines()
+                .filter(|line| line.starts_with("Listen="))
+                .count()
+                != 1
+        {
+            return None;
+        }
+        Some(Self {
+            index,
+            address: listen.parse().ok()?,
+            active: matches!(property("ActiveState=")?, "active" | "activating"),
+            enabled: matches!(property("UnitFileState=")?, "enabled" | "enabled-runtime"),
+        })
+    }
+
+    fn matches(&self, settings: &crate::storage::Settings) -> bool {
+        self.address.ip() == settings.listen_address
+            && Some(self.address.port()) == settings.ports()[self.index]
+    }
+}
+
 impl<'a> UserService<'a> {
     fn discover(installation: Installation<'a>) -> Option<Self> {
         let (scope, _) = installation.selected()?;
@@ -255,13 +324,53 @@ impl<'a> UserService<'a> {
     }
 
     pub(crate) fn inactive_disabled(&self) -> bool {
-        self.state()
-            .is_some_and(|state| !state.active && !state.failed && !state.enabled)
+        self.state().is_some_and(|state| {
+            !state.active && !state.failed && !state.enabled && !state.activation
+        })
     }
 
     pub(crate) fn available_for_handover(&self) -> bool {
         self.state()
             .is_some_and(|state| !state.active || state.retrying)
+            && !self
+                .sockets()
+                .iter()
+                .any(|socket| socket.enabled || socket.active)
+    }
+
+    fn sockets(&self) -> Vec<ActivationSocket> {
+        self.installation.sockets(self.scope)
+    }
+
+    pub(crate) fn waiting_for_activation(&self) -> bool {
+        self.sockets().iter().any(|s| s.active)
+    }
+
+    pub(crate) fn activation_matches(&self, settings: &crate::storage::Settings) -> bool {
+        self.sockets()
+            .iter()
+            .filter(|s| s.active || s.enabled)
+            .all(|s| s.matches(settings))
+    }
+
+    pub(crate) fn activated_ports(&self, settings: &crate::storage::Settings) -> Vec<u16> {
+        self.sockets()
+            .iter()
+            .filter(|s| s.active && s.matches(settings))
+            .map(|s| s.address.port())
+            .collect()
+    }
+
+    // Stop or start the listeners and service in the same systemd transaction.
+    // A connection arriving during a stop must not immediately restart the service.
+    fn control_with_sockets(&self, command: &str) -> bool {
+        let mut args = vec![command, UNIT];
+        for socket in self.sockets() {
+            if (command == "start" && socket.enabled) || (command == "stop" && socket.active) {
+                args.push(SOCKET_NAMES[socket.index]);
+            }
+        }
+        self.control(&args).is_some()
     }
 
     pub(crate) fn prepare_handover(&self) -> bool {
@@ -290,11 +399,11 @@ impl<'a> UserService<'a> {
     pub(crate) fn start(&self) -> bool {
         self.stopped()
             && self.installation.daemon_lock_available()
-            && self.control(&["start", UNIT]).is_some()
+            && self.control_with_sockets("start")
     }
 
     pub(crate) fn stop(&self) -> bool {
-        self.state().is_some() && self.control(&["stop", UNIT]).is_some()
+        self.state().is_some() && self.control_with_sockets("stop")
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {

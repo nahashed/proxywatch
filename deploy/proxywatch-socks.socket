@@ -1,0 +1,10 @@
+[Unit]
+Description=Proxywatch SOCKS5 listener
+
+[Socket]
+ListenStream=127.0.0.1:10808
+FileDescriptorName=socks
+Service=proxywatch.service
+
+[Install]
+WantedBy=sockets.target

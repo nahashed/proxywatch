@@ -87,11 +87,18 @@ pub fn external_bind_issues(
         .iter()
         .any(|issue| issue.kind == io::ErrorKind::AddrInUse)
         || !paths.has_settings()
-        || !fs::File::open(paths.directory().join("daemon.lock")).is_ok_and(|file| {
-            fs2::FileExt::try_lock_shared(&file)
-                .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
-        })
     {
+        return issues;
+    }
+    if !fs::File::open(paths.directory().join("daemon.lock")).is_ok_and(|file| {
+        fs2::FileExt::try_lock_shared(&file).is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+    }) {
+        if let Some(service) = UserService::installed(paths.directory(), explicit_directory) {
+            let activated = service.activated_ports(settings);
+            issues.retain(|issue| {
+                issue.kind != io::ErrorKind::AddrInUse || !activated.contains(&issue.port)
+            });
+        }
         return issues;
     }
     if let Some((address, bound)) = crate::stop::bound_ports(paths) {

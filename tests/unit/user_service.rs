@@ -36,6 +36,7 @@ case "$1" in
     show-environment) echo "XDG_CONFIG_HOME=$base" ;;
     --root=/) offline=$(cat "$base/offline"); echo "$offline"; [ "$offline" = enabled ] ;;
     show)
+        if [ "$4" = proxywatch-http.socket ]; then cat "$base/$scope.socket" 2>/dev/null; exit 0; fi
         if [ "$2" = --property=MainPID ]; then echo 42; exit 0; fi
         printf 'LoadState=loaded\nFragmentPath=%s/%s.service\n' "$base" "$scope"
         cat "$base/$scope.state"
@@ -198,5 +199,40 @@ fn saving_can_recover_an_enabled_unit_after_it_hits_the_start_limit() -> std::io
             < calls.find("system start proxywatch.service").unwrap()
     );
     assert!(!calls.contains("system enable --now"));
+    Ok(())
+}
+
+#[test]
+fn inactive_socket_managed_service_owns_its_scope_and_stops_with_listeners() -> std::io::Result<()>
+{
+    let fixture = Fixture::new()?;
+    let _bus = fixture.manager()?;
+    let socket = "Id=proxywatch-http.socket
+Triggers=proxywatch.service
+LoadState=loaded
+NeedDaemonReload=no
+Accept=no
+Listen=127.0.0.1:10809 (Stream)
+FileDescriptorName=http
+ActiveState=active
+UnitFileState=enabled
+";
+    fs::write(fixture.tmp.path().join("system.socket"), socket)?;
+    let service = fixture.discover(true).unwrap();
+    assert_eq!(service.scope(), Scope::System);
+    assert!(!service.inactive_disabled());
+    assert!(service.waiting_for_activation());
+    assert!(!service.available_for_handover());
+    let mut settings = crate::storage::Settings::default();
+    assert!(service.activation_matches(&settings));
+    assert_eq!(service.activated_ports(&settings), [10809]);
+    std::mem::swap(&mut settings.http_port, &mut settings.socks_port);
+    assert!(!service.activation_matches(&settings));
+    assert!(service.activated_ports(&settings).is_empty());
+    assert!(service.stop());
+    let calls = fs::read_to_string(fixture.tmp.path().join("calls"))?;
+    assert!(calls.contains("system stop proxywatch.service proxywatch-http.socket"));
+    fs::write(fixture.tmp.path().join("user.socket"), socket)?;
+    assert!(fixture.discover(true).is_none());
     Ok(())
 }

@@ -1,4 +1,5 @@
 macro_rules! text {
+    (invalid_activation) => { "Check systemd socket names and addresses against the configured HTTP, SOCKS5 and shared ports." };
     (routing_requires_single) => { "Routing rules and independent service routes require the single Xray engine" };
     (invalid_route_rule) => { "Enter a domain rule, an IP address, a CIDR, geoip or port followed by a valid value" };
     (invalid_service) => { "Use at most 16 services. Give each a unique name, an HTTP(S) check URL and a check interval from 1 to 2592000 seconds." };

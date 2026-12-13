@@ -14,6 +14,15 @@ use tokio::{
     task::JoinSet,
 };
 
+#[cfg(target_os = "linux")]
+mod activation;
+
+pub(crate) fn prepare_activation() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    activation::prepare().map_err(|_| anyhow::anyhow!(message!(invalid_activation)))?;
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub struct Route {
     pub http: Option<SocketAddr>,
@@ -78,8 +87,14 @@ pub struct Relay {
 async fn serve(
     listener: TcpListener,
     protocol: Protocol,
-    route: watch::Receiver<Option<Slot>>,
+    mut route: watch::Receiver<Option<Slot>>,
+    activated: bool,
 ) -> io::Result<()> {
+    // Keep the connection that triggered activation queued until the first
+    // routing decision. During an outage accept and close clients as usual.
+    if activated && route.changed().await.is_err() {
+        return Ok(());
+    }
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let mut clients = JoinSet::new();
     loop {
@@ -126,23 +141,42 @@ impl Relay {
         socks: Option<u16>,
         mixed: Option<u16>,
     ) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let inherited = activation::take();
+        #[cfg(not(target_os = "linux"))]
+        let inherited = [None, None, None];
+        Self::bind(address, [http, socks, mixed], inherited)
+    }
+
+    fn bind(
+        address: IpAddr,
+        ports: [Option<u16>; 3],
+        inherited: [Option<TcpListener>; 3],
+    ) -> Result<Self> {
         let mut listeners = Vec::new();
-        for (port, protocol) in [
-            (http, Protocol::Http),
-            (socks, Protocol::Socks),
-            (mixed, Protocol::Mixed),
-        ] {
-            if let Some(port) = port {
-                let listener = TcpListener::bind((address, port))
-                    .with_context(|| message!(port_unavailable, port))?;
-                listener.set_nonblocking(true)?;
-                listeners.push((listener, protocol));
-            }
+        let protocols = [Protocol::Http, Protocol::Socks, Protocol::Mixed];
+        for ((port, protocol), socket) in ports.into_iter().zip(protocols).zip(inherited) {
+            let activated = socket.is_some();
+            let listener = match (socket, port) {
+                (Some(listener), Some(port)) => {
+                    ensure!(
+                        listener.local_addr().ok() == Some(SocketAddr::new(address, port)),
+                        message!(invalid_activation)
+                    );
+                    listener
+                }
+                (Some(_), None) => anyhow::bail!(message!(invalid_activation)),
+                (None, Some(port)) => TcpListener::bind((address, port))
+                    .with_context(|| message!(port_unavailable, port))?,
+                (None, None) => continue,
+            };
+            listener.set_nonblocking(true)?;
+            listeners.push((listener, protocol, activated));
         }
         Self::start(listeners)
     }
 
-    fn start(listeners: Vec<(TcpListener, Protocol)>) -> Result<Self> {
+    fn start(listeners: Vec<(TcpListener, Protocol, bool)>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -151,8 +185,8 @@ impl Relay {
         let (stop, stopped) = oneshot::channel();
         let worker = thread::Builder::new().name("proxywatch-relay".into()).spawn(move || runtime.block_on(async move {
             let mut servers = JoinSet::new();
-            for (listener, protocol) in listeners {
-                servers.spawn(serve(listener,protocol,changes.clone()));
+            for (listener, protocol, activated) in listeners {
+                servers.spawn(serve(listener,protocol,changes.clone(),activated));
             }
             tokio::select! {
                 _ = stopped => Ok(()),

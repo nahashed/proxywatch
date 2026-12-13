@@ -606,6 +606,7 @@ impl NotificationSchedule {
 }
 
 pub fn run(paths: &Paths) -> Result<()> {
+    crate::relay::prepare_activation()?;
     let lock = paths.lock()?;
     lock.set_len(0)?;
     let mut settings = paths.load_settings()?;
@@ -859,6 +860,9 @@ pub fn run(paths: &Paths) -> Result<()> {
                 restart!();
             }
             let full = checked?;
+            if active.is_none() {
+                relay.set(None)?;
+            }
             reset_services |=
                 previous_node.as_ref() != active.as_ref().map(|current| &current.node);
             let traffic = single.and_then(|p| p.stats().ok()).unwrap_or_default();

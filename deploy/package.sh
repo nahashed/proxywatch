@@ -75,7 +75,7 @@ for arch in "${targets[@]}"; do
     mkdir -- "$stage/$name"
     if [[ $platform == linux-* ]]; then
         mkdir -p -- "$stage/$name/deploy/system"
-        install -m 644 "$source_root/deploy/proxywatch.service" "$stage/$name/deploy/"
+        install -m 644 "$source_root"/deploy/{proxywatch.service,proxywatch-http.socket,proxywatch-socks.socket} "$stage/$name/deploy/"
         install -m 644 "$source_root/deploy/system/proxywatch.service" "$stage/$name/deploy/system/"
     fi
     install -m 755 "$input/proxywatch-$arch" "$stage/$name/proxywatch"

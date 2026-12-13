@@ -70,8 +70,10 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
         let state = paths.load_state()?;
         let service =
             crate::user_service::UserService::installed(paths.directory(), explicit_directory);
-        let running =
-            crate::stop::running(paths)? || service.as_ref().is_some_and(|s| !s.stopped());
+        let running = crate::stop::running(paths)?
+            || service
+                .as_ref()
+                .is_some_and(|s| !s.stopped() || s.waiting_for_activation());
         ui.status(&settings, &state, running)?;
         let mut actions = vec![
             tui!(ui.language, refresh),
@@ -428,13 +430,21 @@ impl Interface {
             self.pause()?;
             return Ok(false);
         }
+        let service = UserService::installed(paths.directory(), self.explicit_directory);
+        if service
+            .as_ref()
+            .is_some_and(|s| !s.activation_matches(settings))
+        {
+            self.line(crate::runtime_text::message!(invalid_activation))?;
+            self.pause()?;
+            return Ok(false);
+        }
         match self.resolve_port_conflict(paths, settings, previous, false)? {
             PortAction::Free => (),
             PortAction::Back | PortAction::Edit => return Ok(false),
             PortAction::Applied => return Ok(true),
         }
         let first_setup = previous.is_none();
-        let service = UserService::installed(paths.directory(), self.explicit_directory);
         let xray_ready = self.resolve_xray(settings)?;
         if !xray_ready && service.is_some() {
             self.pause()?;
