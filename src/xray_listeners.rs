@@ -626,12 +626,10 @@ impl Address {
             8 => (Ipv4Addr::from(word(raw.as_bytes())?), false),
             32 => {
                 let mut bytes = [0; 16];
-                for (chunk, out) in raw
-                    .as_bytes()
-                    .chunks_exact(8)
-                    .zip(bytes.chunks_exact_mut(4))
-                {
-                    out.copy_from_slice(&word(chunk)?);
+                let (words, _) = raw.as_bytes().as_chunks::<8>();
+                let (octets, _) = bytes.as_chunks_mut::<4>();
+                for (chunk, out) in words.iter().zip(octets) {
+                    *out = word(chunk)?;
                 }
                 let ip = Ipv6Addr::from(bytes);
                 if ip.is_unspecified() {

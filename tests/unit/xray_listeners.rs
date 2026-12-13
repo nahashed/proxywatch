@@ -449,9 +449,11 @@ fn maps_a_delegated_unified_cgroup_through_the_container_mount_root() {
 #[test]
 fn decodes_loopback_wildcards_and_unrelated_interface_addresses() {
     fn encoded(bytes: &[u8]) -> String {
-        bytes
-            .chunks_exact(4)
-            .map(|word| format!("{:08X}", u32::from_ne_bytes(word.try_into().unwrap())))
+        let (words, remainder) = bytes.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        words
+            .iter()
+            .map(|word| format!("{:08X}", u32::from_ne_bytes(*word)))
             .collect()
     }
     for (v4, expected) in [
