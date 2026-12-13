@@ -1,0 +1,266 @@
+use super::*;
+use crate::routing::{DefaultRoute, Service};
+use crate::storage::ServiceState;
+
+const SERVICES: &[(&str, &[&str])] = &include!("../../data/services.ron");
+
+fn new_service(index: usize, interval_seconds: u64) -> Service {
+    let (name, domains) = SERVICES.get(index).copied().unwrap_or(("", &[]));
+    let check_url = PRESETS
+        .iter()
+        .find_map(|&(label, url)| (label == name).then_some(url))
+        .unwrap_or_default();
+    Service {
+        name: name.to_owned(),
+        check_url: check_url.to_owned(),
+        domains: domains.iter().map(|s| (*s).to_owned()).collect(),
+        interval_seconds,
+        own_route: !domains.is_empty(),
+        allow_direct: false,
+    }
+}
+
+pub(super) fn service_status(
+    lang: Language,
+    index: usize,
+    name: &str,
+    state: &ServiceState,
+) -> String {
+    let status = if state.checked_at == 0 {
+        tui!(lang, pending).to_owned()
+    } else if !state.available {
+        tui!(lang, unavailable).to_owned()
+    } else {
+        let route = if state.direct {
+            tui!(lang, route_direct).to_owned()
+        } else {
+            state
+                .active
+                .as_deref()
+                .map(display_text)
+                .unwrap_or_else(|| tui!(lang, route_proxy).to_owned())
+        };
+        tui!(lang, service_available, tui!(lang, available), route)
+    };
+    tui!(lang, service_row, index, display_text(name), status)
+}
+
+impl Interface {
+    pub(super) fn routing_menu(&self, settings: &mut Settings) -> Result<()> {
+        let lang = self.language;
+        loop {
+            self.screen(tui!(lang, routing_menu))?;
+            self.line(tui!(lang, route_order))?;
+            self.line(tui!(lang, direct_warning))?;
+            if settings.engine_mode != EngineMode::Single {
+                self.line(tui!(lang, single_required))?;
+            }
+            let defaults = [tui!(lang, route_proxy), tui!(lang, route_direct)];
+            let rules = &mut settings.routing;
+            let default = usize::from(matches!(rules.default, DefaultRoute::Direct));
+            let choices = [
+                tui!(lang, services_count, settings.services.len()),
+                tui!(lang, rule_count, tui!(lang, rule_block), rules.block.len()),
+                tui!(lang, rule_count, tui!(lang, rule_proxy), rules.proxy.len()),
+                tui!(
+                    lang,
+                    rule_count,
+                    tui!(lang, rule_direct),
+                    rules.direct.len()
+                ),
+                tui!(lang, rule_default, defaults[default]),
+                tui!(lang, geo_dir).to_owned(),
+                tui!(lang, back).to_owned(),
+            ];
+            match self.select(tui!(lang, action), &choices, 0)? {
+                Some(0) => self.services_menu(settings)?,
+                Some(1) => self.rule_list(tui!(lang, rule_block), &mut rules.block, false)?,
+                Some(2) => self.rule_list(tui!(lang, rule_proxy), &mut rules.proxy, false)?,
+                Some(3) => self.rule_list(tui!(lang, rule_direct), &mut rules.direct, false)?,
+                Some(4) => {
+                    if let Some(choice) =
+                        self.select(tui!(lang, default_choice), &defaults, default)?
+                    {
+                        rules.default = if choice == 0 {
+                            DefaultRoute::Proxy
+                        } else {
+                            DefaultRoute::Direct
+                        };
+                    }
+                }
+                Some(5) => {
+                    let path = self.text(
+                        tui!(lang, geo_path),
+                        settings.geo_dir.as_deref().unwrap_or_default(),
+                        true,
+                    )?;
+                    settings.geo_dir = (!path.is_empty()).then_some(path);
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn rule_list(&self, title: &str, rules: &mut Vec<String>, domains_only: bool) -> Result<()> {
+        let lang = self.language;
+        loop {
+            self.screen(title)?;
+            self.line(tui!(lang, domain_syntax))?;
+            if !domains_only {
+                self.line(tui!(lang, address_syntax))?;
+            }
+            let mut choices = vec![tui!(lang, add_rule).to_owned()];
+            choices.extend(rules.iter().map(|s| display_text(s)));
+            choices.push(tui!(lang, back).to_owned());
+            let Some(index) = self.select(tui!(lang, action), &choices, 0)? else {
+                return Ok(());
+            };
+            if index == 0 {
+                rules.push(self.text(tui!(lang, enter_rule), "", false)?);
+            } else if index <= rules.len() {
+                let actions = [
+                    tui!(lang, replace_source),
+                    tui!(lang, remove_source),
+                    tui!(lang, back),
+                ];
+                match self.select(&choices[index], &actions, 0)? {
+                    Some(0) => {
+                        rules[index - 1] =
+                            self.text(tui!(lang, enter_rule), &rules[index - 1], false)?
+                    }
+                    Some(1) => {
+                        rules.remove(index - 1);
+                    }
+                    _ => (),
+                }
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    fn services_menu(&self, settings: &mut Settings) -> Result<()> {
+        let lang = self.language;
+        loop {
+            self.screen(tui!(lang, routing_menu))?;
+            let mut choices = vec![tui!(lang, add_service).to_owned()];
+            choices.extend(settings.services.iter().map(|s| display_text(&s.name)));
+            choices.push(tui!(lang, back).to_owned());
+            match self.select(tui!(lang, action), &choices, 0)? {
+                Some(0) => {
+                    if settings.services.len() >= 16 {
+                        self.line(tui!(lang, service_limit))?;
+                        self.pause()?;
+                        continue;
+                    }
+                    let mut list = SERVICES.iter().map(|&(label, _)| label).collect::<Vec<_>>();
+                    list.push(tui!(lang, custom_service));
+                    let Some(index) = self.select(tui!(lang, add_service), &list, 0)? else {
+                        continue;
+                    };
+                    let mut draft = new_service(index, settings.interval_seconds);
+                    if draft.name.is_empty() {
+                        draft.name = self.text(tui!(lang, service_name), "", false)?;
+                        draft.check_url = self.secret(tui!(lang, check_url), "")?;
+                    }
+                    if let ServiceEdit::Save = self.edit_service(&mut draft, false)? {
+                        settings.services.push(draft);
+                    }
+                }
+                Some(index) if index <= settings.services.len() => {
+                    let mut draft = settings.services[index - 1].clone();
+                    match self.edit_service(&mut draft, true)? {
+                        ServiceEdit::Save => settings.services[index - 1] = draft,
+                        ServiceEdit::Remove => {
+                            settings.services.remove(index - 1);
+                        }
+                        ServiceEdit::Cancel => (),
+                    }
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn edit_service(&self, service: &mut Service, existing: bool) -> Result<ServiceEdit> {
+        let lang = self.language;
+        let mode = [
+            tui!(lang, diagnose_only),
+            tui!(lang, own_proxy),
+            tui!(lang, own_direct),
+        ];
+        loop {
+            self.screen(&display_text(&service.name))?;
+            let selected = if service.own_route {
+                1 + usize::from(service.allow_direct)
+            } else {
+                0
+            };
+            let mut choices = vec![
+                tui!(lang, save).to_owned(),
+                tui!(lang, service_name).to_owned(),
+                tui!(lang, service_target, target_label(lang, &service.check_url)),
+                tui!(lang, service_interval, service.interval_seconds),
+                mode[selected].to_owned(),
+                tui!(
+                    lang,
+                    rule_count,
+                    tui!(lang, service_domains),
+                    service.domains.len()
+                ),
+                tui!(lang, discard).to_owned(),
+            ];
+            if existing {
+                choices.push(tui!(lang, remove_service).to_owned());
+            }
+            match self.select(tui!(lang, action), &choices, 0)? {
+                Some(0) => {
+                    if service.own_route && service.domains.is_empty() {
+                        self.line(tui!(lang, service_needs_domain))?;
+                        self.pause()?;
+                        continue;
+                    }
+                    return Ok(ServiceEdit::Save);
+                }
+                Some(1) => {
+                    service.name = self.text(tui!(lang, service_name), &service.name, false)?
+                }
+                Some(2) => {
+                    service.check_url = self.secret(tui!(lang, check_url), &service.check_url)?
+                }
+                Some(3) => {
+                    service.interval_seconds = self.positive(
+                        tui!(lang, service_seconds),
+                        service.interval_seconds,
+                        MAX_DIAGNOSTIC_INTERVAL_SECONDS,
+                    )?
+                }
+                Some(4) => {
+                    self.line(tui!(lang, direct_warning))?;
+                    if let Some(index) = self.select(tui!(lang, service_route), &mode, selected)? {
+                        service.own_route = index != 0;
+                        service.allow_direct = index == 2;
+                    }
+                }
+                Some(5) => {
+                    self.rule_list(tui!(lang, service_domains), &mut service.domains, true)?
+                }
+                Some(7) if existing && self.confirm(tui!(lang, remove_confirm), false)? => {
+                    return Ok(ServiceEdit::Remove);
+                }
+                Some(7) => (),
+                _ => return Ok(ServiceEdit::Cancel),
+            }
+        }
+    }
+}
+
+enum ServiceEdit {
+    Save,
+    Remove,
+    Cancel,
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/routing_menu.rs"]
+mod tests;

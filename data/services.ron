@@ -1,0 +1,8 @@
+[
+    ("OpenAI", &["domain:openai.com", "domain:chatgpt.com", "domain:oaistatic.com", "domain:oaiusercontent.com"]),
+    ("Claude", &["domain:claude.ai", "domain:anthropic.com", "domain:claudeusercontent.com"]),
+    ("Gemini", &["domain:gemini.google.com", "domain:generativelanguage.googleapis.com", "domain:aistudio.google.com"]),
+    ("Telegram", &["domain:telegram.org", "domain:t.me", "domain:telegram.me", "domain:telegram-cdn.org"]),
+    ("YouTube", &["domain:youtube.com", "domain:youtu.be", "domain:googlevideo.com", "domain:ytimg.com", "domain:youtube-nocookie.com"]),
+    ("Instagram", &["domain:instagram.com", "domain:cdninstagram.com"]),
+]

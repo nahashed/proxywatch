@@ -37,6 +37,8 @@ macro_rules! tui {
     };
 }
 
+mod routing_menu;
+
 pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
     let terminal = Term::stderr();
     let mut ui = Interface {
@@ -211,7 +213,7 @@ impl Interface {
         Ok(Select::with_theme(&self.theme)
             .with_prompt(title)
             .items(&rows)
-            .max_length(usize::from(height.saturating_sub(5).clamp(1, 12)))
+            .max_length(usize::from(height.saturating_sub(5).clamp(1, 13)))
             .default(default)
             .interact_on_opt(&self.terminal)?)
     }
@@ -359,6 +361,7 @@ impl Interface {
                     tui!(self.language, node_selection),
                     tui!(self.language, proxy_access),
                     tui!(self.language, engine_options),
+                    tui!(self.language, routing_menu),
                     tui!(self.language, discard),
                 ],
                 0,
@@ -406,6 +409,7 @@ impl Interface {
                     self.access(&mut settings, address.trim().parse()?, auth)?;
                 }
                 Some(10) => self.engine_options(&mut settings)?,
+                Some(11) => self.routing_menu(&mut settings)?,
                 _ => return Ok(false),
             }
         }
@@ -1663,6 +1667,14 @@ impl Interface {
                 diagnostic_result,
                 target_label(self.language, target),
                 probe_label(self.language, *passed)
+            ))?;
+        }
+        for (index, (name, service)) in state.services.iter().enumerate() {
+            self.line(&routing_menu::service_status(
+                self.language,
+                index + 1,
+                name,
+                service,
             ))?;
         }
         if let Some(subscription) = &state.subscription {
