@@ -5,7 +5,7 @@ English | [Русский](README.ru.md)
 [![Latest release](https://img.shields.io/github/v/release/nahashed/proxywatch)](https://github.com/nahashed/proxywatch/releases/latest)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 
-Proxywatch turns a Mihomo YAML subscription into a local HTTP or SOCKS5 proxy. If the active node loses access to the service you use, new connections switch to a healthy backup on the same local port.
+Proxywatch turns subscriptions and individual node links into a local HTTP or SOCKS5 proxy. If the active node loses access to the service you use, new connections switch to a healthy backup on the same local port.
 
 ## Install or update
 
@@ -22,7 +22,7 @@ The installer reuses system Xray 26.7.28 or newer. If it is missing or too old, 
 ### First run
 
 1. If the installer did not open the wizard, run `proxywatch` as your usual user.
-2. Enter the Mihomo YAML subscription URL and select a service to check, such as Telegram. Choose HTTP, SOCKS5, or both.
+2. Enter a subscription URL or a node link and select a service to check, such as Telegram. Choose HTTP, SOCKS5, or both.
 3. Save and point your application at the selected local proxy. The wizard can start a systemd user service. In a root console without a user manager, it can start the system service with the configuration from `/root/.config/proxywatch`. If systemd is unavailable, the wizard can start Proxywatch in the current terminal.
 
 | Protocol | Default address | URL for `curl --proxy` |
@@ -64,7 +64,7 @@ The main menu lets you start the monitor or stop a running instance after confir
 ## Features
 
 - Run HTTP, SOCKS5 (TCP), or both.
-- Read VLESS/REALITY/Vision over TCP and Hysteria2 nodes from a Mihomo YAML subscription. You can use a link from Remnawave, Marzban, or 3x-ui (X-UI) when the panel serves a compatible `proxies` list. Hysteria2 profiles may include the generic `client-fingerprint` field. Their QUIC connection uses the profile’s TLS settings, including certificate pinning with `fingerprint` when supplied. Setup only needs the subscription URL. If a refresh fails, Proxywatch keeps the last valid list.
+- Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), and Hysteria2. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
 - Choose the preferred node by the fastest successful HTTP check. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops. Existing connections may need to reconnect.
 - Receive a status summary every 30 minutes by default when a notification channel is configured. Telegram sends through the active proxy. Direct SMTP provides a fallback during a total outage or if Telegram delivery fails. Alerts show UTC and the server’s local time when it differs.
 - Inspect node health and event history in the terminal, or read machine-readable status from a script. History and queued alerts are stored locally in SQLite.
@@ -74,6 +74,21 @@ The main menu lets you start the monitor or stop a running instance after confir
 Reopen `proxywatch` to change settings, view skipped subscription entries, or inspect events. The default data directory is `~/.config/proxywatch` (or `$XDG_CONFIG_HOME/proxywatch`). Use `--directory PATH` for a separate instance.
 
 Under **Checks and intervals**, select additional resources or add your own URLs. Press Enter to keep the suggested interval. For example, set Gemini to `86400` seconds to check it once a day while the primary Telegram check runs every `30` seconds. Additional results appear in the status screen. The primary check controls failover.
+
+### Subscription and node links
+
+In **Settings → Subscription and node links**, you can add nodes one at a time, with or without a subscription. Give each node a unique name. The menu hides the links as you enter them. Keep your settings file and subscription cache private.
+
+Proxywatch detects the format automatically. The menu and `configure --stdin` support the following options.
+
+- `subscription_format` accepts `auto`, `mihomo` (YAML with a `proxies` array), `xray-json`, or `links` (plain text or Base64, one link per line).
+- `manual_links` adds an array of `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, or `hy2://` links. Leave `subscription_url` empty to use only manual nodes.
+- `fallback_subscription_urls` lists up to eight backup URLs. If the primary source fails or returns no usable nodes, Proxywatch tries the backups in order. If all sources fail, it retains the last working list for the same settings.
+- `subscription_user_agent` sets the User-Agent header. Use `null` to restore the default. For Remnawave Xray JSON, use a URL such as `https://example.invalid/<shortUuid>/json` or a subscription response rule based on User-Agent. With HWID enabled, use trusted HTTPS URLs only. Each origin gets its own automatic ID. A manual ID goes to every configured source.
+
+For an Xray object or array, Proxywatch imports one validated proxy outbound per profile. It ignores supplied listeners, DNS, and routing rules. It skips proxy chains and profiles that disable certificate checks. Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. Hysteria2 supports Salamander and port hopping.
+
+Existing 0.1.x settings work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
 
 ### Route selection
 
