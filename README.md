@@ -65,7 +65,7 @@ The main menu lets you start the monitor or stop a running instance after confir
 
 ## Features
 
-- Run HTTP, SOCKS5 (TCP), or both.
+- Run HTTP and SOCKS5 on separate ports or share one port. Local SOCKS5 clients can also use UDP.
 - Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), and Hysteria2. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
 - Track subscription expiry and data usage when the provider reports them. Get reminders before your subscription expires or you run out of data.
 - Choose the preferred node by the fastest successful HTTP check. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops.
@@ -84,7 +84,25 @@ Choose an IPv4 or IPv6 address under **Settings → Proxy address and access**. 
 
 In JSON, `listen_address` sets the address and `proxy_auth` contains the shared `username` and `password`. Use `null` to disable authentication on loopback only. For network access, select the intended interface address and set both credentials. Use a trusted network or encrypted tunnel. Proxy authentication alone does not encrypt the connection. Keep the settings directory private.
 
-When the preferred node recovers, new connections use it immediately. Existing connections on the healthy backup get up to `drain_seconds` to finish (default 600, range 0–86400). Change **Connection drain timeout** in settings or use zero to close them immediately. Failed, excluded or removed nodes and service shutdown bypass this grace period.
+When the preferred node recovers, new connections use it immediately. Existing connections on the healthy backup get up to `drain_seconds` to finish (default 600, range 0–86400). Change **Settings → Xray mode and UDP → Connection drain timeout** or use zero to close them immediately. Failed, excluded or removed nodes and service shutdown bypass this grace period.
+
+### Shared port and SOCKS5 UDP
+
+Under **Settings → Local ports**, choose **HTTP and SOCKS5 on one port**. For example, if you choose port 10810, clients can use either `http://127.0.0.1:10810` or `socks5h://127.0.0.1:10810`. Both use the same route and credentials. You can also keep one or both separate ports. Each enabled listener needs a distinct port number.
+
+To use only the shared port with an existing configuration, run the following command and restart the monitor.
+
+```sh
+printf '%s\n' '{"mixed_port":10810,"http_port":null,"socks_port":null}' | proxywatch configure --stdin --merge
+```
+
+UDP is off by default. Enable **SOCKS5 UDP** under **Settings → Xray mode and UDP** or set `udp` to `true`. It requires a SOCKS5 or shared port on a loopback address, such as `127.0.0.1` or `::1`, and a client that supports UDP ASSOCIATE. **Use UDP only on a trusted device.** SOCKS5 does not authenticate individual UDP datagrams, even with a proxy password.
+
+### Xray mode and node traffic
+
+By default, one Xray process handles all eligible nodes (`engine_mode` set to `"single"`). Proxywatch checks up to four nodes at a time and can switch routes and update the node list without restarting Xray. If the shared process cannot start, Proxywatch falls back to separate processes. To use the previous mode explicitly, select **Separate Xray per node** under **Settings → Xray mode and UDP** or set `engine_mode` to `"per-node"`.
+
+In single mode, select a node in **Nodes** to see uploaded and downloaded data since Xray loaded that node. These counters include health checks and reset when Xray restarts. Identical profiles under different names share counters. Use the provider’s subscription totals to track your data allowance.
 
 ### Subscription and node links
 
@@ -99,7 +117,7 @@ Proxywatch detects the format automatically. The menu and `configure --stdin` su
 
 For an Xray object or array, Proxywatch imports one validated proxy outbound per profile. It ignores supplied listeners, DNS, and routing rules. It skips proxy chains and profiles that disable certificate checks. Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. Hysteria2 supports Salamander and port hopping.
 
-Existing settings from 0.1.x through 0.3.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
+Existing settings from 0.1.x through 0.4.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
 
 ### Subscription updates and alerts
 
@@ -140,7 +158,7 @@ In **Settings → Notifications**, choose periodic summaries or delivery only wh
 
 Enter the new subscription in setup and select the loopback ports your applications already use. Free ports work alongside your existing service. During first setup as root, an installed Proxywatch can also offer to take over the ports of a dedicated system `xray.service`. The wizard identifies HTTP and SOCKS5 from Xray's running configuration and verifies which process owns the listeners. It keeps each protocol on its original port. If Xray has both an HTTP and a SOCKS5 listener, select both before handing over the service.
 
-If a port is busy during setup, the wizard opens the port conflict screen. With saved settings, open the same screen from the main menu. It shows the local address, the listener’s owner when it can be identified, and what is blocking the transfer. You can test the subscription on a temporary port while the existing proxy still serves its clients. When you are ready to switch, pause the clients and check the ports again. You can also choose a different port to keep both services running.
+For automatic handover, leave the shared port disabled until the transfer is complete. If a port is busy during setup, the wizard opens the port conflict screen. With saved settings, open the same screen from the main menu. It shows the local address, the listener’s owner when it can be identified, and what is blocking the transfer. You can test the subscription on a temporary port while the existing proxy still serves its clients. When you are ready to switch, pause the clients and check the ports again. You can also choose a different port to keep both services running.
 
 Choose the transfer to test the new subscription through a temporary proxy while Xray continues serving clients. After a successful check, the wizard asks for permission to stop the service and checks again for active connections. There is a short interruption during the switch. If the new route fails its checks on the requested ports, Proxywatch attempts to restore Xray. If ownership is uncertain, the service has other listeners, or the existing endpoints require authentication or UDP, choose different ports or migrate them manually.
 
@@ -173,6 +191,8 @@ In `diagnostic_urls`, a URL string uses the primary check interval. An object wi
 ```
 
 `status --json` returns the latest saved snapshot, including node counts, the last update as a Unix timestamp, and pending alerts. JSON keys, values, and exit codes are independent of the interface language. Exit codes are `0` for success, `1` for a configuration or runtime error, and `2` for invalid command syntax.
+
+The `node_traffic` array lists available counters as `index`, `upload_bytes` and `download_bytes`. It omits node names. The index starts at 1 and follows the name order in **Nodes**. It can change when the list changes. The array is empty when counters are unavailable, including in `per-node` mode.
 
 The `subscription` object contains `title`, `used_bytes`, `total_bytes`, `expire_at` and `refill_at`. Both dates are Unix timestamps in seconds. Missing values, unlimited data and an open-ended expiry appear as `null`. If there is no metadata, `subscription` itself is `null`.
 

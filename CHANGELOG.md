@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [0.5.0](https://github.com/nahashed/proxywatch/releases/tag/v0.5.0)
+
+- Proxywatch uses one Xray process by default and checks up to four nodes at a time. Routes and node lists can change without restarting Xray. The previous `per-node` mode remains available.
+- Serve HTTP and SOCKS5 on a shared port, on separate ports or both. SOCKS5 UDP is optional and restricted to loopback.
+- See per-node upload and download counters in **Nodes** and `status --json` in single mode. Counters include health checks.
+
 ## [0.4.0](https://github.com/nahashed/proxywatch/releases/tag/v0.4.0)
 
 - View the plan name, data usage and limit, expiry date and next reset in the terminal and `status --json` when the provider reports them.
