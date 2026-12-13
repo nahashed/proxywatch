@@ -1,4 +1,7 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Result, ensure};
 use console::{Term, style, truncate_str};
@@ -9,8 +12,8 @@ use crate::{
     i18n::Language,
     notifications::{Alert, event_label, timestamp},
     storage::{
-        DiagnosticResource, MAX_DIAGNOSTIC_INTERVAL_SECONDS, PRESETS, Paths, Settings, Smtp, State,
-        Telegram,
+        DiagnosticResource, MAX_DIAGNOSTIC_INTERVAL_SECONDS, MAX_DRAIN_SECONDS, PRESETS, Paths,
+        ProxyAuth, Settings, Smtp, State, Telegram,
     },
     subscription::{Format, SkippedNode},
     subscription_identity::HwidMode,
@@ -294,7 +297,24 @@ impl Interface {
             }
         }
         self.identity(&mut settings)?;
-        if !self.ports(&mut settings)? || !self.checks(&mut settings)? {
+        #[cfg(target_os = "android")]
+        {
+            let (http, socks) = available_ports()?;
+            settings.http_port = Some(http);
+            settings.socks_port = Some(socks);
+        }
+        if !self.ports(&mut settings)? {
+            return Ok(false);
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.line(tui!(self.language, android_access))?;
+            let address = settings.listen_address;
+            if !self.access(&mut settings, address, true)? {
+                return Ok(false);
+            }
+        }
+        if !self.checks(&mut settings)? {
             return Ok(false);
         }
         self.line(tui!(self.language, notification_intro))?;
@@ -311,7 +331,7 @@ impl Interface {
         loop {
             self.screen(tui!(self.language, settings_title))?;
             self.line(&display_text(&settings.instance_name))?;
-            self.line(&ports_label(settings.http_port, settings.socks_port))?;
+            self.show_listeners(&settings)?;
             self.show_node_selection(&settings)?;
             self.line(&tui!(
                 self.language,
@@ -337,6 +357,8 @@ impl Interface {
                     tui!(self.language, identity),
                     tui!(self.language, language_choice),
                     tui!(self.language, node_selection),
+                    tui!(self.language, proxy_access),
+                    tui!(self.language, drain),
                     tui!(self.language, discard),
                 ],
                 0,
@@ -369,6 +391,29 @@ impl Interface {
                     }
                 }
                 Some(8) => self.node_selection(paths, &mut settings)?,
+                Some(9) => {
+                    let address = Input::<String>::with_theme(&self.theme)
+                        .with_prompt(tui!(self.language, listen_address))
+                        .default(settings.listen_address.to_string())
+                        .validate_with(|s: &String| {
+                            s.trim()
+                                .parse::<IpAddr>()
+                                .map(|_| ())
+                                .map_err(|_| tui!(self.language, invalid_address))
+                        })
+                        .interact_text_on(&self.terminal)?;
+                    let auth = settings.proxy_auth.is_some();
+                    self.access(&mut settings, address.trim().parse()?, auth)?;
+                }
+                Some(10) => {
+                    self.line(tui!(self.language, drain_help))?;
+                    settings.drain_seconds = self.number(
+                        tui!(self.language, drain_limit),
+                        settings.drain_seconds,
+                        0,
+                        MAX_DRAIN_SECONDS,
+                    )?;
+                }
                 _ => return Ok(false),
             }
         }
@@ -534,10 +579,11 @@ impl Interface {
             if let Some(result) = probe_result.take() {
                 self.line(&result)?;
             }
-            let inspection = issues
-                .iter()
-                .any(|issue| issue.kind == ErrorKind::AddrInUse)
-                .then(|| crate::xray_listeners::diagnose(draft.http_port, draft.socks_port));
+            let inspection = (draft.listen_address == Ipv4Addr::LOCALHOST
+                && issues
+                    .iter()
+                    .any(|issue| issue.kind == ErrorKind::AddrInUse))
+            .then(|| crate::xray_listeners::diagnose(draft.http_port, draft.socks_port));
             for issue in &issues {
                 self.line(&configured_endpoint(draft, issue.port))?;
                 if issue.kind == ErrorKind::AddrInUse {
@@ -567,7 +613,11 @@ impl Interface {
                 }
                 if let Some(listeners) = &report.listeners {
                     self.line(&tui!(self.language, detected_listeners, listeners.pid))?;
-                    self.line(&ports_label(listeners.http, listeners.socks))?;
+                    self.line(&ports_label(
+                        draft.listen_address,
+                        listeners.http,
+                        listeners.socks,
+                    ))?;
                 }
                 if let Some(blocker) = report.blocker {
                     self.line(blocker.message())?;
@@ -680,7 +730,7 @@ impl Interface {
             return Ok(PortAction::Back);
         }
         self.line(tui!(self.language, route_verified))?;
-        self.line(&ports_label(candidate.http_port, candidate.socks_port))?;
+        self.show_listeners(&candidate)?;
         if StartMode::detect(paths, self.explicit_directory) != mode {
             self.line(tui!(self.language, manager_changed))?;
             self.pause()?;
@@ -1026,6 +1076,57 @@ impl Interface {
         Ok(())
     }
 
+    fn show_listeners(&self, settings: &Settings) -> Result<()> {
+        self.line(&ports_label(
+            settings.listen_address,
+            settings.http_port,
+            settings.socks_port,
+        ))?;
+        self.line(&tui!(
+            self.language,
+            access_summary,
+            enabled(self.language, settings.proxy_auth.is_some()),
+            settings.drain_seconds
+        ))
+    }
+
+    fn access(&self, settings: &mut Settings, address: IpAddr, default_auth: bool) -> Result<bool> {
+        let language = self.language;
+        if !address.is_loopback() {
+            self.line(tui!(language, network_access))?;
+        }
+        let options = [tui!(language, auth_required), tui!(language, auth_disabled)];
+        let auth = if address.is_loopback() {
+            match self.select(
+                tui!(language, auth_choice),
+                &options,
+                usize::from(!default_auth),
+            )? {
+                Some(0) => true,
+                Some(_) => false,
+                None => return Ok(false),
+            }
+        } else {
+            true
+        };
+        settings.proxy_auth = if auth {
+            let previous = settings.proxy_auth.as_ref();
+            let username = self.secret(
+                tui!(language, proxy_username),
+                previous.map_or("", |a| a.username.as_str()),
+            )?;
+            let password = self.secret(
+                tui!(language, proxy_password),
+                previous.map_or("", |a| a.password.as_str()),
+            )?;
+            Some(ProxyAuth { username, password })
+        } else {
+            None
+        };
+        settings.listen_address = address;
+        Ok(true)
+    }
+
     fn ports(&self, settings: &mut Settings) -> Result<bool> {
         let default = match (settings.socks_port, settings.http_port) {
             (Some(_), None) => 1,
@@ -1033,7 +1134,7 @@ impl Interface {
             _ => 0,
         };
         let Some(mode) = self.select(
-            tui!(self.language, inputs),
+            &tui!(self.language, inputs, settings.listen_address),
             &[
                 tui!(self.language, both_inputs),
                 tui!(self.language, socks_only),
@@ -1339,7 +1440,7 @@ impl Interface {
 
     fn status(&self, settings: &Settings, state: &State, running: bool) -> Result<()> {
         self.line(&display_text(&settings.instance_name))?;
-        self.line(&ports_label(settings.http_port, settings.socks_port))?;
+        self.show_listeners(settings)?;
         self.show_node_selection(settings)?;
         if state.updated_at == 0 {
             self.line(tui!(self.language, no_state))?;
@@ -1549,22 +1650,34 @@ fn menu_line(text: &str, width: u16) -> String {
     truncate_str(text, usize::from(width.saturating_sub(4)).max(1), "…").into_owned()
 }
 
+#[cfg(any(target_os = "android", test))]
+fn available_ports() -> std::io::Result<(u16, u16)> {
+    use std::net::TcpListener;
+    // Hold both sockets until the OS assigns distinct ephemeral ports.
+    let http = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let socks = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    Ok((http.local_addr()?.port(), socks.local_addr()?.port()))
+}
+
 fn configured_endpoint(settings: &Settings, port: u16) -> String {
     let protocol = if settings.http_port == Some(port) {
         "HTTP"
     } else {
         "SOCKS5"
     };
-    format!("{protocol} 127.0.0.1:{port}")
+    format!(
+        "{protocol} {}",
+        SocketAddr::new(settings.listen_address, port)
+    )
 }
 
-fn ports_label(http: Option<u16>, socks: Option<u16>) -> String {
+fn ports_label(address: IpAddr, http: Option<u16>, socks: Option<u16>) -> String {
     let mut endpoints = Vec::new();
     if let Some(port) = socks {
-        endpoints.push(format!("SOCKS5 127.0.0.1:{port}"));
+        endpoints.push(format!("SOCKS5 {}", SocketAddr::new(address, port)));
     }
     if let Some(port) = http {
-        endpoints.push(format!("HTTP 127.0.0.1:{port}"));
+        endpoints.push(format!("HTTP {}", SocketAddr::new(address, port)));
     }
     endpoints.join("\n")
 }
