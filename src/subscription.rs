@@ -28,6 +28,7 @@ pub struct Subscription {
 #[serde(untagged)]
 pub enum SkippedNode {
     Entry { index: usize, reason: NodeError },
+    Warning { index: usize, warning: NodeError },
     Notice { index: usize, text: String },
     Legacy(String),
 }
@@ -35,7 +36,11 @@ pub enum SkippedNode {
 impl SkippedNode {
     pub fn text(&self, language: Language) -> String {
         match self {
-            Self::Entry { index, reason } => match language {
+            Self::Entry { index, reason }
+            | Self::Warning {
+                index,
+                warning: reason,
+            } => match language {
                 Language::En => format!(runtime_text::en::text!(skipped_node), index, reason.en),
                 Language::Ru => format!(runtime_text::ru::text!(skipped_node), index, reason.ru),
             },
@@ -164,7 +169,19 @@ pub fn parse(bytes: &[u8]) -> Result<Subscription> {
             Ok(node)
         });
         match parsed {
-            Ok(node) => result.nodes.push(node),
+            Ok(node) => {
+                result
+                    .skipped
+                    .extend(
+                        warnings(&value)
+                            .into_iter()
+                            .map(|warning| SkippedNode::Warning {
+                                index: index + 1,
+                                warning,
+                            }),
+                    );
+                result.nodes.push(node);
+            }
             Err(reason) => result.skipped.push(SkippedNode::Entry {
                 index: index + 1,
                 reason,
@@ -202,9 +219,38 @@ fn convert(value: &Value) -> NodeResult<Node> {
     require!(valid_node_name(name), invalid_node_name);
     let server = text(fields, "server")?;
     let port = port(value).ok_or_else(|| node_error!(invalid_node_port))?;
-    let outbound = match text(fields, "type")? {
-        "vless" => vless(fields, server, port)?,
+    validate_fields(fields)?;
+    let protocol = text(fields, "type")?;
+    let outbound = match protocol {
         "hysteria2" | "hy2" => hysteria(fields, server, port)?,
+        "ss" => {
+            let method = text(fields, "cipher")?;
+            let password = text(fields, "password")?;
+            json!({"protocol":"shadowsocks","settings":{"servers":[{"address":server,"port":port,"method":method,"password":password}]}})
+        }
+        "trojan" | "vmess" | "vless" => {
+            let stream = stream_settings(fields, server, protocol)?;
+            let mut endpoint = json!({"address":server,"port":port});
+            let settings = if protocol == "trojan" {
+                endpoint["password"] = json!(text(fields, "password")?);
+                json!({"servers":[endpoint]})
+            } else {
+                let mut user = json!({"id":text(fields,"uuid")?});
+                if protocol == "vless" {
+                    let encryption = option(fields, "encryption")?
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("none");
+                    user["encryption"] = json!(encryption);
+                    copy_fields(fields, &mut user, &[("flow", "flow")]);
+                } else {
+                    user["security"] = json!(option(fields, "cipher")?.unwrap_or("auto"));
+                    copy_fields(fields, &mut user, &[("alterId", "alterId")]);
+                }
+                endpoint["users"] = json!([user]);
+                json!({"vnext":[endpoint]})
+            };
+            json!({"protocol":protocol,"settings":settings,"streamSettings":stream})
+        }
         _ => return Err(node_error!(unsupported_proxy_type)),
     };
     validate_outbound(&outbound)?;
@@ -215,28 +261,61 @@ fn convert(value: &Value) -> NodeResult<Node> {
 }
 
 fn text<'a>(fields: &'a Map<String, Value>, key: &'static str) -> NodeResult<&'a str> {
-    fields
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+    option(fields, key)?
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| node_error!(required_string, key))
 }
 
-fn validate_fields(fields: &Map<String, Value>, protocol_fields: &[&str]) -> NodeResult<()> {
-    require!(
-        fields
-            .keys()
-            .all(|key| mihomo_fields::COMMON.contains(&key.as_str())
-                || mihomo_fields::DISABLED_ONLY.contains(&key.as_str())
-                || protocol_fields.contains(&key.as_str())),
-        unsupported_mihomo_fields
-    );
+fn option<'a>(fields: &'a Map<String, Value>, key: &'static str) -> NodeResult<Option<&'a str>> {
+    fields
+        .get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| node_error!(required_string, key))
+        })
+        .transpose()
+}
+
+fn warnings(value: &Value) -> Vec<NodeError> {
+    use mihomo_fields::*;
+    let Some(fields) = value.as_object() else {
+        return Vec::new();
+    };
+    let protocol = value["type"].as_str().unwrap_or_default();
+    let allowed: &[&str] = match protocol {
+        "vless" => &["uuid", "flow", "encryption"],
+        "vmess" => &["uuid", "cipher", "alterId"],
+        "trojan" => &["password"],
+        "ss" => &["cipher", "password", "udp-over-tcp"],
+        "hy2" | "hysteria2" => HYSTERIA2,
+        _ => &[],
+    };
+    if fields.keys().any(|key| {
+        let key = key.as_str();
+        !(COMMON.contains(&key)
+            || DISABLED_ONLY.contains(&key)
+            || allowed.contains(&key)
+            || protocol != "ss" && TLS.contains(&key)
+            || matches!(protocol, "vless" | "vmess" | "trojan") && TRANSPORT.contains(&key))
+    }) {
+        // Unknown keys can themselves contain secrets.
+        vec![node_error!(ignored_options)]
+    } else {
+        Vec::new()
+    }
+}
+
+fn validate_fields(fields: &Map<String, Value>) -> NodeResult<()> {
     for &key in mihomo_fields::DISABLED_ONLY {
         require!(
             fields.get(key).is_none_or(|value| value == false),
             unsupported_option,
             key
         );
+    }
+    for &key in mihomo_fields::BLOCKED {
+        require!(!fields.contains_key(key), unsupported_option, key);
     }
     if let Some(smux) = fields.get("smux") {
         require!(
@@ -247,76 +326,316 @@ fn validate_fields(fields: &Map<String, Value>, protocol_fields: &[&str]) -> Nod
     Ok(())
 }
 
-fn vless(fields: &Map<String, Value>, server: &str, port: u64) -> NodeResult<Value> {
-    validate_fields(fields, mihomo_fields::VLESS)?;
-    require!(
-        fields.get("tls").is_some_and(|value| value == true),
-        require_vless_reality
-    );
-    require!(
-        fields
-            .get("network")
-            .is_none_or(|value| value == "tcp" || value == "raw"),
-        require_vless_tcp
-    );
-    require!(
-        fields
-            .get("encryption")
-            .is_none_or(|value| value == "" || value == "none"),
-        unsupported_encryption
-    );
-    let limits = fields
-        .get("reality-opts")
-        .and_then(Value::as_object)
-        .ok_or_else(|| node_error!(require_reality_opts))?;
-    require!(
-        limits
-            .keys()
-            .all(|key| mihomo_fields::REALITY.contains(&key.as_str())),
-        unsupported_reality_options
-    );
-    require!(
-        limits.get("support-x25519mlkem768").is_none(),
-        unsupported_reality_group
-    );
-    let mut reality = json!({"publicKey": text(limits,"public-key")?, "serverName": fields.get("servername").map_or(json!(server), Value::clone)});
-    if let Some(value) = limits.get("short-id") {
-        reality["shortId"] = value.clone();
+fn copy_fields(fields: &Map<String, Value>, target: &mut Value, mapping: &[(&str, &str)]) {
+    for &(from, to) in mapping {
+        if let Some(value) = fields.get(from) {
+            target[to] = value.clone();
+        }
     }
-    if let Some(value) = fields.get("client-fingerprint") {
-        reality["fingerprint"] = value.clone();
+}
+
+fn tls_settings(fields: &Map<String, Value>, server: &str, quic: bool) -> NodeResult<Value> {
+    let name = option(fields, "servername")?
+        .or(option(fields, "sni")?)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(server);
+    let mut tls = json!({"serverName":name});
+    copy_fields(
+        fields,
+        &mut tls,
+        &[
+            ("alpn", "alpn"),
+            ("fingerprint", "pinnedPeerCertSha256"),
+            ("name-cert-verify", "verifyPeerCertByName"),
+            ("verify-peer-cert-by-name", "verifyPeerCertByName"),
+            ("ech-config-list", "echConfigList"),
+        ],
+    );
+    if !quic {
+        copy_fields(fields, &mut tls, &[("client-fingerprint", "fingerprint")]);
     }
-    Ok(json!({
-        "protocol":"vless",
-        "settings":{"vnext":[{"address":server,"port":port,"users":[{"id":text(fields,"uuid")?,"flow":text(fields,"flow")?,"encryption":"none"}]}]},
-        "streamSettings":{"network":"raw","security":"reality","realitySettings":reality}
-    }))
+    Ok(tls)
+}
+
+fn stream_settings(fields: &Map<String, Value>, server: &str, protocol: &str) -> NodeResult<Value> {
+    let network = option(fields, "network")?.unwrap_or("tcp");
+    let mut stream = json!({"network":network});
+    match network {
+        "tcp" | "raw" => stream["network"] = json!("raw"),
+        "http" => {
+            stream["network"] = json!("raw");
+            let mut request = json!({});
+            if let Some(opts) = fields.get("http-opts") {
+                copy_fields(
+                    opts.as_object()
+                        .ok_or_else(|| node_error!(unsupported_transport))?,
+                    &mut request,
+                    &[
+                        ("path", "path"),
+                        ("method", "method"),
+                        ("headers", "headers"),
+                    ],
+                );
+            }
+            stream["tcpSettings"] = json!({"header":{"type":"http","request":request}});
+        }
+        "ws" | "httpupgrade" => {
+            let mut ws = json!({});
+            let mut upgrade = network == "httpupgrade";
+            if let Some(value) = fields
+                .get("http-upgrade-opts")
+                .or_else(|| fields.get("ws-opts"))
+            {
+                let opts = value
+                    .as_object()
+                    .ok_or_else(|| node_error!(unsupported_transport))?;
+                upgrade |= value["v2ray-http-upgrade"] == true;
+                copy_fields(opts, &mut ws, &[("path", "path"), ("host", "host")]);
+                if let Some(headers) = opts.get("headers") {
+                    for (key, value) in headers
+                        .as_object()
+                        .ok_or_else(|| node_error!(unsupported_transport))?
+                    {
+                        if key.eq_ignore_ascii_case("host") {
+                            ws["host"] = value.clone();
+                        } else {
+                            ws["headers"][key] = value.clone();
+                        }
+                    }
+                }
+                if let Some(ed) = opts.get("max-early-data") {
+                    let n = ed
+                        .as_u64()
+                        .filter(|&n| n <= u32::MAX as u64)
+                        .ok_or_else(|| node_error!(unsupported_transport))?;
+                    if n > 0 {
+                        require!(
+                            option(opts, "early-data-header-name")?
+                                .is_none_or(|s| s.eq_ignore_ascii_case("Sec-WebSocket-Protocol")),
+                            unsupported_transport
+                        );
+                        let path = option(opts, "path")?.unwrap_or("/");
+                        let sep = if path.contains('?') { '&' } else { '?' };
+                        ws["path"] = json!(format!("{path}{sep}ed={n}"));
+                    }
+                }
+            }
+            if upgrade {
+                stream["network"] = json!("httpupgrade");
+                stream["httpupgradeSettings"] = ws;
+            } else {
+                stream["wsSettings"] = ws;
+            }
+        }
+        "grpc" => {
+            let mut grpc = json!({});
+            if let Some(value) = fields.get("grpc-opts") {
+                let opts = value
+                    .as_object()
+                    .ok_or_else(|| node_error!(unsupported_transport))?;
+                copy_fields(
+                    opts,
+                    &mut grpc,
+                    &[
+                        ("grpc-service-name", "serviceName"),
+                        ("authority", "authority"),
+                    ],
+                );
+                if let Some(mode) = option(opts, "mode")? {
+                    require!(matches!(mode, "gun" | "multi"), unsupported_transport);
+                    grpc["multiMode"] = json!(mode == "multi");
+                }
+            }
+            stream["grpcSettings"] = grpc;
+        }
+        "xhttp" => {
+            if let Some(opts) = fields.get("xhttp-opts") {
+                stream["xhttpSettings"] = xhttp(opts)?;
+                if let Some(download) = opts.get("download-settings") {
+                    require!(opts["mode"] != "stream-one", unsupported_transport);
+                    stream["xhttpSettings"]["extra"]["downloadSettings"] =
+                        download_settings(fields, opts, download, protocol)?;
+                }
+            }
+        }
+        _ => return Err(node_error!(unsupported_transport)),
+    }
+    apply_security(fields, server, protocol, &mut stream)?;
+    Ok(stream)
+}
+
+fn apply_security(
+    fields: &Map<String, Value>,
+    server: &str,
+    protocol: &str,
+    stream: &mut Value,
+) -> NodeResult<()> {
+    let tls = match fields.get("tls") {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| node_error!(secure_transport))?,
+        None => protocol == "trojan" || fields.contains_key("reality-opts"),
+    };
+    if let Some(value) = fields.get("reality-opts") {
+        require!(tls, secure_transport);
+        let opts = value
+            .as_object()
+            .ok_or_else(|| node_error!(require_reality_opts))?;
+        require!(
+            opts.keys()
+                .all(|name| mihomo_fields::REALITY.contains(&name.as_str())),
+            unsupported_reality_options
+        );
+        // Xray negotiates the hybrid group through its TLS fingerprint.
+        require!(
+            opts.get("support-x25519mlkem768")
+                .is_none_or(Value::is_boolean),
+            unsupported_reality_group
+        );
+        let mut reality = json!({"publicKey":text(opts,"public-key")?,"serverName":tls_settings(fields,server,false)?["serverName"]});
+        copy_fields(
+            opts,
+            &mut reality,
+            &[
+                ("short-id", "shortId"),
+                ("spider-x", "spiderX"),
+                ("mldsa65-verify", "mldsa65Verify"),
+            ],
+        );
+        copy_fields(
+            fields,
+            &mut reality,
+            &[("client-fingerprint", "fingerprint")],
+        );
+        stream["security"] = json!("reality");
+        stream["realitySettings"] = reality;
+    } else if tls {
+        stream["security"] = json!("tls");
+        stream["tlsSettings"] = tls_settings(fields, server, false)?;
+    } else {
+        stream["security"] = json!("none");
+    }
+    Ok(())
+}
+
+fn download_settings(
+    parent: &Map<String, Value>,
+    options: &Value,
+    download: &Value,
+    protocol: &str,
+) -> NodeResult<Value> {
+    let overrides = download
+        .as_object()
+        .ok_or_else(|| node_error!(unsupported_transport))?;
+    validate_fields(overrides)?;
+    require!(
+        overrides.keys().all(|key| {
+            mihomo_fields::TLS.contains(&key.as_str())
+                || mihomo_fields::DISABLED_ONLY.contains(&key.as_str())
+                || matches!(
+                    key.as_str(),
+                    "server"
+                        | "port"
+                        | "path"
+                        | "host"
+                        | "headers"
+                        | "reuse-settings"
+                        | "reality-opts"
+                )
+        }),
+        unsupported_transport
+    );
+    let mut fields = parent.clone();
+    fields.extend(overrides.clone());
+    let address = text(&fields, "server")?;
+    let mut transport = json!({});
+    for key in ["path", "host", "headers", "reuse-settings"] {
+        if let Some(value) = download.get(key).or_else(|| options.get(key)) {
+            transport[key] = value.clone();
+        }
+    }
+    let mut stream =
+        json!({"network":"xhttp","address":address,"xhttpSettings":xhttp(&transport)?});
+    if let Some(port) = fields.get("port") {
+        let port = port
+            .as_u64()
+            .or_else(|| port.as_str()?.parse().ok())
+            .ok_or_else(|| node_error!(invalid_node_port))?;
+        stream["port"] = json!(port);
+    }
+    apply_security(&fields, address, protocol, &mut stream)?;
+    Ok(stream)
+}
+
+fn xhttp(value: &Value) -> NodeResult<Value> {
+    let opts = value
+        .as_object()
+        .ok_or_else(|| node_error!(unsupported_transport))?;
+    let mut xhttp = json!({});
+    copy_fields(
+        opts,
+        &mut xhttp,
+        &[
+            ("host", "host"),
+            ("path", "path"),
+            ("mode", "mode"),
+            ("extra", "extra"),
+        ],
+    );
+    let mut extra = opts.get("extra").cloned().unwrap_or(json!({}));
+    require!(extra.is_object(), unsupported_transport);
+    copy_fields(opts, &mut extra, mihomo_fields::XHTTP_EXTRA);
+    if let Some(reuse) = opts.get("reuse-settings") {
+        let reuse = reuse
+            .as_object()
+            .ok_or_else(|| node_error!(unsupported_transport))?;
+        extra["xmux"] = json!({});
+        copy_fields(reuse, &mut extra["xmux"], mihomo_fields::XMUX);
+    }
+    if extra != json!({}) {
+        xhttp["extra"] = extra;
+    }
+    Ok(xhttp)
 }
 
 fn hysteria(fields: &Map<String, Value>, server: &str, port: u64) -> NodeResult<Value> {
-    validate_fields(fields, mihomo_fields::HYSTERIA2)?;
-    let mut tls = json!({"serverName": fields.get("sni").map_or(json!(server), Value::clone)});
-    if let Some(value) = fields.get("alpn") {
-        tls["alpn"] = value.clone();
-    }
-    if let Some(value) = fields.get("fingerprint") {
-        tls["pinnedPeerCertSha256"] = value.clone();
-    }
+    let tls = tls_settings(fields, server, true)?;
     let mut stream = json!({
         "network":"hysteria","security":"tls","tlsSettings":tls,
-        "hysteriaSettings":{"version":2, "auth":text(fields,"password")?}
+        "hysteriaSettings":{"version":2,"auth":option(fields,"password")?.unwrap_or("")}
     });
+    let mut masks = Vec::new();
     if let Some(value) = fields.get("obfs")
         && value != ""
     {
         require!(value == "salamander", unsupported_obfuscation);
-        stream["finalmask"]["udp"] =
-            json!([{"type":"salamander","settings":{"password":text(fields, "obfs-password")?}}]);
+        masks.push(
+            json!({"type":"salamander","settings":{"password":text(fields,"obfs-password")?}}),
+        );
     } else {
         require!(
             !fields.contains_key("obfs-password"),
             missing_obfuscation_type
         );
+    }
+    if let Some(ports) = fields.get("ports") {
+        let ports = match ports {
+            Value::String(ports) => ports.replace(':', "-"),
+            Value::Number(n) => n.to_string(),
+            _ => return Err(node_error!(invalid_node_port)),
+        };
+        let interval = match fields.get("hop-interval") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            None => "30".into(),
+            _ => return Err(node_error!(invalid_hop_interval)),
+        };
+        masks.push(json!({"type":"udphop","settings":{"mode":"intervalLocal,intervalRemote","interval":interval,"remotePorts":ports}}));
+    } else {
+        require!(!fields.contains_key("hop-interval"), invalid_hop_interval);
+    }
+    if !masks.is_empty() {
+        stream["finalmask"]["udp"] = json!(masks);
     }
     for (source, target) in [("up", "brutalUp"), ("down", "brutalDown")] {
         if let Some(value) = fields.get(source) {

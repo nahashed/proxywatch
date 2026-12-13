@@ -1266,11 +1266,14 @@ impl Interface {
             self.line(&tui!(self.language, panel_notice, display_text(notice)))?;
         }
         for reason in &state.skipped {
-            self.line(&tui!(
-                self.language,
-                skipped_entry,
-                display_text(&reason.text(self.language))
-            ))?;
+            let detail = display_text(&reason.text(self.language));
+            let line = match reason {
+                crate::subscription::SkippedNode::Warning { .. } => {
+                    tui!(self.language, warning_entry, detail)
+                }
+                _ => tui!(self.language, skipped_entry, detail),
+            };
+            self.line(&line)?;
         }
         Ok(())
     }

@@ -1,62 +1,457 @@
 use crate::runtime_text::{NodeResult, node_error, require};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde_json::{Map, Value};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use serde_json::{Map, Value, json};
 use std::net::IpAddr;
+
+#[path = "../data/xray-transports.rs"]
+mod transports;
 
 pub fn validate_outbound(value: &Value) -> NodeResult<()> {
     let outbound = fields(value, &["protocol", "settings", "streamSettings"])?;
-    match string(outbound, "protocol")? {
-        "vless" => validate_vless(&value["settings"], &value["streamSettings"]),
-        "hysteria" => validate_hysteria(&value["settings"], &value["streamSettings"]),
-        _ => Err(node_error!(unsupported_outbound)),
+    let protocol = string(outbound, "protocol")?;
+    let stream = &value["streamSettings"];
+    let settings = &value["settings"];
+    let server = match protocol {
+        "hysteria" => return validate_hysteria(settings, stream),
+        "vless" | "vmess" => {
+            fields(settings, &["vnext"])?;
+            let server = single(&settings["vnext"])?;
+            fields(server, &["address", "port", "users"])?;
+            let user = single(&server["users"])?;
+            require!(
+                user["id"]
+                    .as_str()
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+                invalid_uuid
+            );
+            if protocol == "vless" {
+                let account = fields(user, &["id", "flow", "encryption"])?;
+                string(account, "encryption")?;
+                if let Some(flow) = optional(account, "flow")? {
+                    require!(
+                        matches!(flow, "" | "xtls-rprx-vision" | "xtls-rprx-vision-udp443"),
+                        require_vision
+                    );
+                }
+            } else {
+                let account = fields(user, &["id", "alterId", "security"])?;
+                require!(
+                    account.get("alterId").is_none_or(|id| id == 0)
+                        && matches!(
+                            optional(account, "security")?.unwrap_or("auto"),
+                            "auto" | "aes-128-gcm" | "chacha20-poly1305"
+                        ),
+                    unsupported_encryption
+                );
+            }
+            server
+        }
+        "trojan" | "shadowsocks" => {
+            fields(settings, &["servers"])?;
+            let server = single(&settings["servers"])?;
+            if protocol == "shadowsocks" {
+                let options = fields(server, &["address", "port", "password", "method"])?;
+                let method = string(options, "method")?;
+                let password = string(options, "password")?;
+                if !transports::AEAD.contains(&method) {
+                    let length = match method {
+                        "2022-blake3-aes-128-gcm" => 16,
+                        "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => 32,
+                        _ => return Err(node_error!(unsupported_encryption)),
+                    };
+                    require!(
+                        password
+                            .split(':')
+                            .all(|key| STANDARD.decode_slice(key, &mut [0; 32]) == Ok(length)),
+                        invalid_ss_key
+                    );
+                }
+            } else {
+                string(
+                    fields(server, &["address", "port", "password"])?,
+                    "password",
+                )?;
+            }
+            server
+        }
+        _ => return Err(node_error!(unsupported_outbound)),
+    };
+    endpoint(server)?;
+    let encrypted = matches!(protocol, "vmess" | "shadowsocks");
+    if stream.is_null() && encrypted {
+        return Ok(());
+    }
+    validate_stream(
+        stream,
+        encrypted || private_address(&server["address"]),
+        false,
+    )
+}
+
+fn private_address(address: &Value) -> bool {
+    match address.as_str().and_then(|s| s.parse::<IpAddr>().ok()) {
+        Some(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
+        Some(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+        None => false,
     }
 }
 
-fn validate_vless(settings: &Value, stream: &Value) -> NodeResult<()> {
-    fields(settings, &["vnext"])?;
-    let server = single(&settings["vnext"])?;
-    fields(server, &["address", "port", "users"])?;
-    endpoint(server)?;
-    let account = fields(single(&server["users"])?, &["id", "encryption", "flow"])?;
+fn validate_stream(stream: &Value, allow_plain: bool, download: bool) -> NodeResult<()> {
+    let options = stream
+        .as_object()
+        .ok_or_else(|| node_error!(expected_xray_object))?;
+    let network = optional(options, "network")?.unwrap_or("raw");
+    let transport = match network {
+        "raw" | "tcp" if options.contains_key("rawSettings") => "rawSettings",
+        "raw" | "tcp" => "tcpSettings",
+        "ws" => "wsSettings",
+        "httpupgrade" => "httpupgradeSettings",
+        "grpc" => "grpcSettings",
+        "xhttp" => "xhttpSettings",
+        _ => return Err(node_error!(unsupported_transport)),
+    };
+    let security = match optional(options, "security")?.unwrap_or("none") {
+        "none" | "" if allow_plain => "security",
+        "tls" => {
+            if let Some(tls) = options.get("tlsSettings") {
+                validate_tls(tls)?;
+            }
+            "tlsSettings"
+        }
+        "reality" => {
+            require!(
+                matches!(network, "raw" | "tcp" | "grpc" | "xhttp"),
+                unsupported_transport
+            );
+            validate_reality(&stream["realitySettings"])?;
+            "realitySettings"
+        }
+        _ => return Err(node_error!(secure_transport)),
+    };
     require!(
-        uuid::Uuid::parse_str(string(account, "id")?).is_ok(),
-        invalid_uuid
+        options
+            .keys()
+            .all(
+                |key| ["network", "security", transport, security].contains(&key.as_str())
+                    || (download && matches!(key.as_str(), "address" | "port"))
+            ),
+        unexpected_xray_options
     );
-    require!(
-        string(account, "encryption")? == "none",
-        require_encryption_none
-    );
-    require!(
-        matches!(
-            string(account, "flow")?,
-            "xtls-rprx-vision" | "xtls-rprx-vision-udp443"
-        ),
-        require_vision
-    );
-    fields(stream, &["network", "security", "realitySettings"])?;
-    require!(
-        stream["network"] == "raw" && stream["security"] == "reality",
-        require_reality_tcp
-    );
+    if download {
+        require!(network == "xhttp", unsupported_transport);
+        if let Some(address) = optional(options, "address")? {
+            host(address)?;
+        }
+        if let Some(port) = options.get("port") {
+            require!(
+                port.as_u64().is_some_and(|n| (1..=65535).contains(&n)),
+                invalid_node_port
+            );
+        }
+    }
+    let Some(config) = options.get(transport) else {
+        return Ok(());
+    };
+    match network {
+        "raw" | "tcp" => {
+            let raw = fields(config, &["header"])?;
+            if let Some(header) = raw.get("header") {
+                let header = fields(header, &["type", "request"])?;
+                require!(
+                    matches!(string(header, "type")?, "http" | "none"),
+                    unsupported_transport
+                );
+                if let Some(request) = header.get("request") {
+                    let request = fields(request, &["method", "headers", "path", "version"])?;
+                    require!(
+                        optional(request, "method")?.is_none_or(http_token)
+                            && optional(request, "version")?
+                                .is_none_or(|s| matches!(s, "1.0" | "1.1")),
+                        unexpected_xray_options
+                    );
+                    if let Some(paths) = request.get("path") {
+                        let valid = |item: &Value| {
+                            item.as_str().is_some_and(|s| {
+                                s.starts_with('/')
+                                    && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+                            })
+                        };
+                        require!(
+                            valid(paths)
+                                || paths.as_array().is_some_and(
+                                    |items| !items.is_empty() && items.iter().all(valid)
+                                ),
+                            unexpected_xray_options
+                        );
+                    }
+                    if let Some(headers) = request.get("headers") {
+                        validate_headers(headers, true)?;
+                    }
+                }
+            }
+        }
+        "ws" | "httpupgrade" => {
+            let map = fields(config, &["path", "host", "headers", "heartbeatPeriod"])?;
+            if let Some(headers) = map.get("headers") {
+                validate_headers(headers, false)?;
+            }
+            for key in ["path", "host"] {
+                optional(map, key)?;
+            }
+            require!(
+                map.get("heartbeatPeriod").is_none_or(nonnegative_int),
+                unexpected_xray_options
+            );
+        }
+        "grpc" => {
+            let map = fields(config, transports::GRPC)?;
+            for key in ["serviceName", "authority", "user_agent"] {
+                optional(map, key)?;
+            }
+            require!(
+                ["multiMode", "permit_without_stream"]
+                    .iter()
+                    .all(|key| map.get(*key).is_none_or(Value::is_boolean))
+                    && [
+                        "idle_timeout",
+                        "health_check_timeout",
+                        "initial_windows_size"
+                    ]
+                    .iter()
+                    .all(|key| map.get(*key).is_none_or(nonnegative_int)),
+                unexpected_xray_options
+            );
+        }
+        "xhttp" => {
+            let map = fields(config, transports::XHTTP)?;
+            require!(
+                matches!(
+                    optional(map, "mode")?.unwrap_or("auto"),
+                    "" | "auto" | "packet-up" | "stream-up" | "stream-one"
+                ),
+                unsupported_transport
+            );
+            for key in ["path", "host"] {
+                optional(map, key)?;
+            }
+            let params = if let Some(extra) = map.get("extra") {
+                fields(config, &["path", "host", "mode", "extra"])?;
+                let params = fields(extra, transports::XHTTP)?;
+                require!(
+                    ["extra", "path", "host", "mode"]
+                        .iter()
+                        .all(|key| !params.contains_key(*key)),
+                    unexpected_xray_options
+                );
+                params
+            } else {
+                map
+            };
+            validate_xhttp_options(params, download)?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn nonnegative_int(value: &Value) -> bool {
+    value.as_u64().is_some_and(|n| n <= i32::MAX as u64)
+}
+
+fn valid_range(value: &Value) -> bool {
+    if let Some(range) = value.as_str() {
+        let (low, high) = range.split_once('-').unwrap_or((range, range));
+        return matches!((low.parse::<i32>(), high.parse::<i32>()),
+            (Ok(low), Ok(high)) if low >= 0 && high >= low);
+    }
+    nonnegative_int(value)
+}
+
+fn validate_xhttp_options(options: &Map<String, Value>, download: bool) -> NodeResult<()> {
+    for (key, value) in options {
+        match key.as_str() {
+            "headers" => validate_headers(value, false)?,
+            "downloadSettings" => {
+                require!(!download, unexpected_xray_options);
+                validate_stream(value, false, true)?;
+            }
+            "xmux" => {
+                for (name, param) in fields(value, transports::XMUX)? {
+                    require!(
+                        if name == "hKeepAlivePeriod" {
+                            param.is_i64()
+                        } else {
+                            valid_range(param)
+                        },
+                        unexpected_xray_options
+                    );
+                }
+            }
+            "xPaddingBytes"
+            | "sessionIDLength"
+            | "uplinkChunkSize"
+            | "scMaxEachPostBytes"
+            | "scMinPostsIntervalMs"
+            | "scStreamUpServerSecs" => {
+                require!(valid_range(value), unexpected_xray_options);
+            }
+            "xPaddingObfsMode" | "noGRPCHeader" | "noSSEHeader" => {
+                require!(value.is_boolean(), unexpected_xray_options);
+            }
+            "scMaxBufferedPosts" | "serverMaxHeaderBytes" => {
+                require!(nonnegative_int(value), unexpected_xray_options);
+            }
+            _ => {
+                require!(
+                    value
+                        .as_str()
+                        .is_some_and(|s| !s.chars().any(char::is_control)),
+                    unexpected_xray_options
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn http_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+}
+
+fn validate_headers(headers: &Value, lists: bool) -> NodeResult<()> {
+    let valid = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|s| !s.chars().any(char::is_control))
+    };
+    let headers = headers
+        .as_object()
+        .ok_or_else(|| node_error!(expected_xray_object))?;
+    for (name, value) in headers {
+        require!(
+            http_token(name)
+                && (valid(value)
+                    || lists
+                        && value
+                            .as_array()
+                            .is_some_and(|list| !list.is_empty() && list.iter().all(valid))),
+            unexpected_xray_options
+        );
+    }
+    Ok(())
+}
+
+fn validate_reality(value: &Value) -> NodeResult<()> {
     let reality = fields(
-        &stream["realitySettings"],
-        &["serverName", "publicKey", "shortId", "fingerprint"],
+        value,
+        &[
+            "serverName",
+            "publicKey",
+            "password",
+            "shortId",
+            "fingerprint",
+            "spiderX",
+            "mldsa65Verify",
+        ],
     )?;
     host(string(reality, "serverName")?)?;
-    require!(
-        valid_reality_key(string(reality, "publicKey")?),
-        invalid_public_key
-    );
+    let key = match (
+        optional(reality, "publicKey")?,
+        optional(reality, "password")?,
+    ) {
+        (Some(key), None) | (None, Some(key)) => key,
+        _ => return Err(node_error!(invalid_public_key)),
+    };
+    require!(valid_reality_key(key), invalid_public_key);
     if let Some(short_id) = optional(reality, "shortId")? {
         require!(
             short_id.len() <= 16
                 && short_id.len().is_multiple_of(2)
-                && short_id.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                && short_id.bytes().all(|b| b.is_ascii_hexdigit()),
             invalid_short_id
         );
     }
-    if let Some(value) = optional(reality, "fingerprint")? {
-        validate_fingerprint(value)?;
+    if let Some(path) = optional(reality, "spiderX")? {
+        require!(
+            path.is_empty()
+                || (path.starts_with('/')
+                    && !path.starts_with("//")
+                    && path.split('%').skip(1).all(|part| part
+                        .as_bytes()
+                        .get(..2)
+                        .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_hexdigit)))),
+            unsupported_reality_options
+        );
+    }
+    if let Some(key) = optional(reality, "mldsa65Verify")? {
+        require!(
+            key.is_empty() || URL_SAFE_NO_PAD.decode_slice(key, &mut [0; 1952]) == Ok(1952),
+            invalid_public_key
+        );
+    }
+    if let Some(fp) = optional(reality, "fingerprint")? {
+        validate_fingerprint(fp)?;
+    }
+    Ok(())
+}
+
+fn validate_tls(value: &Value) -> NodeResult<()> {
+    let tls = fields(
+        value,
+        &[
+            "serverName",
+            "alpn",
+            "fingerprint",
+            "pinnedPeerCertSha256",
+            "verifyPeerCertByName",
+            "echConfigList",
+        ],
+    )?;
+    if let Some(name) = optional(tls, "serverName")? {
+        require!(!name.eq_ignore_ascii_case("fromMitm"), unsupported_tls_name);
+        host(name)?;
+    }
+    if let Some(fp) = optional(tls, "fingerprint")? {
+        validate_fingerprint(fp)?;
+    }
+    if let Some(alpn) = tls.get("alpn") {
+        require!(
+            alpn.as_array().is_some_and(|items| !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| item.as_str().is_some_and(|s| !s.is_empty()
+                        && s.len() <= 255
+                        && !s.eq_ignore_ascii_case("fromMitm")
+                        && !s.chars().any(char::is_control)))),
+            invalid_alpn
+        );
+    }
+    if let Some(pin) = optional(tls, "pinnedPeerCertSha256")? {
+        for pin in pin.split(',') {
+            let pin = pin.trim().replace(':', "");
+            require!(
+                pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+                invalid_certificate_fingerprint
+            );
+        }
+    }
+    if let Some(allowed) = optional(tls, "verifyPeerCertByName")? {
+        for name in allowed.split(',') {
+            require!(
+                !name.trim().eq_ignore_ascii_case("fromMitm"),
+                unsupported_tls_name
+            );
+            host(name.trim())?;
+        }
+    }
+    // Xray treats URLs in this field as a request to fetch ECH from an external resolver.
+    if let Some(ech) = optional(tls, "echConfigList")? {
+        require!(STANDARD.decode(ech).is_ok(), unexpected_xray_options);
     }
     Ok(())
 }
@@ -83,32 +478,8 @@ fn validate_hysteria(settings: &Value, stream: &Value) -> NodeResult<()> {
         transport.get("version").and_then(Value::as_u64) == Some(2),
         require_hysteria_transport
     );
-    string(transport, "auth")?;
-    let tls = fields(
-        &stream["tlsSettings"],
-        &["serverName", "alpn", "pinnedPeerCertSha256"],
-    )?;
-    let name = string(tls, "serverName")?;
-    require!(!name.eq_ignore_ascii_case("fromMitm"), unsupported_tls_name);
-    host(name)?;
-    if let Some(alpn) = tls.get("alpn") {
-        require!(
-            alpn.as_array().is_some_and(|items| !items.is_empty()
-                && items
-                    .iter()
-                    .all(|item| item.as_str().is_some_and(|value| !value.is_empty()
-                        && value.len() <= 255
-                        && !value.chars().any(char::is_control)))),
-            invalid_alpn
-        );
-    }
-    if let Some(pin) = optional(tls, "pinnedPeerCertSha256")? {
-        let pin = pin.replace(':', "");
-        require!(
-            pin.len() == 64 && pin.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            invalid_certificate_fingerprint
-        );
-    }
+    optional(transport, "auth")?;
+    validate_tls(&stream["tlsSettings"])?;
     if let Some(value) = stream.get("finalmask") {
         validate_mask(value)?;
     }
@@ -118,10 +489,29 @@ fn validate_hysteria(settings: &Value, stream: &Value) -> NodeResult<()> {
 fn validate_mask(value: &Value) -> NodeResult<()> {
     let mask = fields(value, &["udp", "quicParams"])?;
     if let Some(udp) = mask.get("udp") {
-        let entry = single(udp)?;
-        fields(entry, &["type", "settings"])?;
-        require!(entry["type"] == "salamander", unsupported_udp_mask);
-        string(fields(&entry["settings"], &["password"])?, "password")?;
+        let masks = udp
+            .as_array()
+            .ok_or_else(|| node_error!(unsupported_udp_mask))?;
+        require!((1..=2).contains(&masks.len()), unsupported_udp_mask);
+        for (index, entry) in masks.iter().enumerate() {
+            fields(entry, &["type", "settings"])?;
+            let settings = &entry["settings"];
+            match entry["type"].as_str() {
+                Some("salamander") if index == 0 => {
+                    let password = string(fields(settings, &["password"])?, "password")?;
+                    require!(password.len() >= 4, unsupported_obfuscation);
+                }
+                Some("udphop") if index + 1 == masks.len() => {
+                    let options = fields(settings, &["mode", "remotePorts", "interval"])?;
+                    require!(
+                        string(options, "mode")? == "intervalLocal,intervalRemote",
+                        unsupported_udp_mask
+                    );
+                    validate_hop(settings)?;
+                }
+                _ => return Err(node_error!(unsupported_udp_mask)),
+            }
+        }
     }
     if let Some(value) = mask.get("quicParams") {
         let quic = fields(
@@ -129,7 +519,10 @@ fn validate_mask(value: &Value) -> NodeResult<()> {
             &["congestion", "brutalUp", "brutalDown", "bbrProfile"],
         )?;
         if let Some(congestion) = optional(quic, "congestion")? {
-            require!(congestion == "brutal", unsupported_congestion);
+            require!(
+                matches!(congestion, "brutal" | "reno" | "bbr"),
+                unsupported_congestion
+            );
         }
         if let Some(profile) = optional(quic, "bbrProfile")? {
             require!(
@@ -145,6 +538,53 @@ fn validate_mask(value: &Value) -> NodeResult<()> {
         }
     }
     Ok(())
+}
+
+fn validate_hop(settings: &Value) -> NodeResult<()> {
+    let ports = settings["remotePorts"]
+        .as_str()
+        .ok_or_else(|| node_error!(invalid_node_port))?;
+    let mut total = 0;
+    for range in ports.split(',') {
+        let (start, end) = range.split_once('-').unwrap_or((range, range));
+        let parse = |port: &str| {
+            port.parse::<u16>()
+                .map_err(|_| node_error!(invalid_node_port))
+        };
+        let (start, end) = (parse(start)?, parse(end)?);
+        require!(start > 0 && start <= end, invalid_node_port);
+        total += u32::from(end - start) + 1;
+        require!(total <= 65535, invalid_node_port);
+    }
+    let interval = &settings["interval"];
+    let seconds = interval
+        .as_i64()
+        .or_else(|| interval.as_str()?.parse().ok());
+    require!(
+        seconds.is_some_and(|n| (5..=i32::MAX as i64).contains(&n)),
+        invalid_hop_interval
+    );
+    Ok(())
+}
+
+// Xray moved hopping from QUIC parameters to the UDP mask list in 26.9.9.
+// Keep one representation in the cache and convert only for the selected executable.
+pub fn adapt_udp_hop(config: &mut Value, binary: &str) {
+    let Some(mask) = config.pointer_mut("/outbounds/0/streamSettings/finalmask") else {
+        return;
+    };
+    let Some(udp) = mask.get_mut("udp").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if udp.last().is_some_and(|entry| entry["type"] == "udphop")
+        && crate::xray_binary::inspect_binary(binary)
+            .is_some_and(|(_, version)| version < [26, 9, 9])
+    {
+        let hop = udp.pop().unwrap();
+        let settings = &hop["settings"];
+        mask["quicParams"]["udpHop"] =
+            json!({"ports":settings["remotePorts"],"interval":settings["interval"]});
+    }
 }
 
 fn fields<'a>(value: &'a Value, allowed: &[&str]) -> NodeResult<&'a Map<String, Value>> {
@@ -177,6 +617,7 @@ fn optional<'a>(fields: &'a Map<String, Value>, key: &'static str) -> NodeResult
         .map(|value| {
             value
                 .as_str()
+                .filter(|s| !s.chars().any(char::is_control))
                 .ok_or_else(|| node_error!(expected_string, key))
         })
         .transpose()

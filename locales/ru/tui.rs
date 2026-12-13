@@ -158,6 +158,7 @@ macro_rules! tui_ru {
     (check_result) => { "Проверка · {} · {}" };
     (pending) => { "ожидается" };
     (diagnostic_result) => { "Диагностика · {} · {}" };
+    (warning_entry) => { "Предупреждение · {}" };
     (skipped_entry) => { "Пропущено · {}" };
     (panel_notice) => { "Панель сообщает: {}" };
     (no_probes) => { "Результатов проверки пока нет." };

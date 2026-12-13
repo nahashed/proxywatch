@@ -38,11 +38,12 @@ impl Engine {
             .as_ref()
             .map(TcpListener::local_addr)
             .transpose()?;
-        let config = private_config(
+        let mut config = private_config(
             node,
             http.map(|addr| addr.port()),
             socks.map(|addr| addr.port()),
         )?;
+        crate::profile::adapt_udp_hop(&mut config, &settings.xray_binary);
         let proxy = match (http, socks) {
             (Some(addr), _) => format!("http://{addr}"),
             (None, Some(addr)) => format!("socks5h://{addr}"),

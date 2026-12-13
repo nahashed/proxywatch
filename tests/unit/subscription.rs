@@ -68,7 +68,7 @@ fn incompatible_nodes_and_malformed_yaml_do_not_disclose_values() {
         "certificate: secret",
         "dialer-proxy: secret",
         "obfs: invalid",
-        "ports: 443-8443",
+        "ports: 8443-443",
     ] {
         let bytes = format!(
             "proxies: [{{name: secret, type: hysteria2, server: quic.test, port: 443, password: secret, {extra}}}]"
@@ -138,5 +138,88 @@ proxies:
         subscription.skipped[0],
         SkippedNode::Entry { index: 3, .. }
     ));
+    Ok(())
+}
+
+#[test]
+fn mihomo_panel_profiles_include_transports_passwords_and_port_hopping() -> Result<()> {
+    let yaml=br#"
+proxies:
+  - {name: reality-ok, type: vless, server: node.test, port: 443, uuid: d3bd732d-0c6e-4b39-ac70-be96842fc0c0, tls: true, flow: xtls-rprx-vision, servername: sni.test, client-fingerprint: chrome, reality-opts: {public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, short-id: "0022"}}
+  - {name: hy2-plain, type: hysteria2, server: node.test, port: 443, password: example}
+  - {name: hybrid, type: vless, server: node.test, port: 443, uuid: d3bd732d-0c6e-4b39-ac70-be96842fc0c0, tls: true, reality-opts: {public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, support-x25519mlkem768: true}}
+  - {name: family, type: vless, server: node.test, port: 443, uuid: d3bd732d-0c6e-4b39-ac70-be96842fc0c0, tls: true, reality-opts: {public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}, ip-version: dual, smux: {enabled: false}}
+  - {name: xhttp, type: vless, server: node.test, port: 443, uuid: d3bd732d-0c6e-4b39-ac70-be96842fc0c0, tls: true, reality-opts: {public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}, network: xhttp, xhttp-opts: {path: /hello, x-padding-bytes: "100-200", reuse-settings: {max-concurrency: "1-2"}}}
+  - {name: ws, type: vless, server: node.test, port: 443, uuid: d3bd732d-0c6e-4b39-ac70-be96842fc0c0, tls: true, network: ws, ws-opts: {path: /hello, max-early-data: 2048, headers: {Host: node.test}}}
+  - {name: grpc, type: vless, server: node.test, port: 443, uuid: d3bd732d-0c6e-4b39-ac70-be96842fc0c0, tls: true, network: grpc, grpc-opts: {grpc-service-name: side}}
+  - {name: hop, type: hy2, server: node.test, port: 443, password: example, obfs: salamander, obfs-password: fixture, ports: "443,8443-8445", hop-interval: 20}
+  - {name: trojan, type: trojan, server: node.test, port: 443, password: example, network: ws, ws-opts: {v2ray-http-upgrade: true, path: /, headers: {Host: node.test}}}
+  - {name: ss2022, type: ss, server: node.test, port: 443, cipher: 2022-blake3-aes-128-gcm, password: "AQEBAQEBAQEBAQEBAQEBAQ=="}
+  - {name: Expired, type: vless, server: 0.0.0.0, port: 1}
+  - {name: insecure, type: trojan, server: node.test, port: 443, password: example, skip-cert-verify: true}
+"#;
+    let parsed = parse(yaml)?;
+    assert_eq!(parsed.nodes.len(), 10);
+    assert_eq!(parsed.skipped.len(), 2);
+    for node in &parsed.nodes {
+        let mut config = crate::config::private_config(node, Some(18080), None)?;
+        if let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") {
+            crate::profile::adapt_udp_hop(&mut config, &binary);
+        }
+        test_fixtures::xray_accepts(&config)?;
+    }
+    assert_eq!(
+        parsed.nodes[4].outbound["streamSettings"]["xhttpSettings"]["extra"]["xPaddingBytes"],
+        "100-200"
+    );
+    assert_eq!(
+        parsed.nodes[5].outbound["streamSettings"]["wsSettings"]["path"],
+        "/hello?ed=2048"
+    );
+    let udp = &parsed.nodes[7].outbound["streamSettings"]["finalmask"]["udp"];
+    assert_eq!(udp[0]["type"], "salamander");
+    assert_eq!(udp[1]["settings"]["interval"], "20");
+    assert_eq!(
+        parsed.nodes[8].outbound["streamSettings"]["network"],
+        "httpupgrade"
+    );
+    Ok(())
+}
+
+#[test]
+fn unknown_mihomo_fields_warn_without_disclosing_values() {
+    let mut value = json!({"name":"one","type":"hy2","port":443,"server":"example.org","password":"test","future-key":"private-canary"});
+    assert!(convert(&value).is_ok());
+    let issues = warnings(&value);
+    assert_eq!(issues.len(), 1);
+    assert!(!issues[0].en.contains("private-canary"));
+    for (key, invalid) in [
+        ("plugin", json!("test")),
+        ("allowInsecure", json!(true)),
+        ("ports", json!("1-0")),
+        ("hop-interval", json!(3)),
+    ] {
+        value[key] = invalid;
+        assert!(convert(&value).is_err());
+        value.as_object_mut().unwrap().remove(key);
+    }
+}
+
+#[test]
+fn xhttp_download_inherits_security_and_rejects_unsafe_overrides() -> Result<()> {
+    let mut value = json!({
+        "name":"split", "type":"vless", "server":"node.test","port":"443",
+        "uuid":"d3bd732d-0c6e-4b39-ac70-be96842fc0c0","tls":true,"network":"xhttp",
+        "xhttp-opts":{"path":"/up","mode":"packet-up","download-settings":{
+            "path":"/down","server":"edge.test","servername":"edge.test"
+        }}
+    });
+    let node = convert(&value)?;
+    let down = &node.outbound["streamSettings"]["xhttpSettings"]["extra"]["downloadSettings"];
+    assert_eq!(down["tlsSettings"]["serverName"], "edge.test");
+    assert_eq!(down["xhttpSettings"]["path"], "/down");
+    test_fixtures::xray_accepts(&crate::config::private_config(&node, Some(18080), None)?)?;
+    value["xhttp-opts"]["download-settings"]["skip-cert-verify"] = json!(true);
+    assert!(convert(&value).is_err());
     Ok(())
 }

@@ -158,6 +158,7 @@ macro_rules! tui_en {
     (check_result) => { "Check · {} · {}" };
     (pending) => { "pending" };
     (diagnostic_result) => { "Diagnostic · {} · {}" };
+    (warning_entry) => { "Warning · {}" };
     (skipped_entry) => { "Skipped · {}" };
     (panel_notice) => { "Panel message: {}" };
     (no_probes) => { "No check results yet." };
