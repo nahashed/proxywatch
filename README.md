@@ -21,7 +21,7 @@ The installer reuses system Xray 26.7.28 or newer. If it is missing or too old, 
 
 ### First run
 
-1. If the installer did not open the wizard, run `proxywatch` as your usual user.
+1. If the installer did not open the wizard, run `proxywatch` as your usual user. Press Enter for English or select Russian. You can change the language later in Settings.
 2. Enter a subscription URL or a node link and select a service to check, such as Telegram. Choose HTTP, SOCKS5, or both.
 3. Save and point your application at the selected local proxy. The wizard can start a systemd user service. In a root console without a user manager, it can start the system service with the configuration from `/root/.config/proxywatch`. If systemd is unavailable, the wizard can start Proxywatch in the current terminal.
 

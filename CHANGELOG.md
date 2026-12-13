@@ -2,6 +2,10 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## Unreleased
+
+- English is the default for first-time setup and configurations without a language setting. Choose Russian in the wizard or set `"language":"ru"`. Saved choices stay in effect.
+
 ## [0.7.0](https://github.com/nahashed/proxywatch/releases/tag/v0.7.0)
 
 - Fixed a readiness race during parallel startup. Internal port reservations no longer accept connections before Xray starts listening.

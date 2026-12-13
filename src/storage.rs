@@ -759,7 +759,7 @@ mod tests {
             "interval_seconds": 12
         }))?;
         settings.validate()?;
-        assert_eq!(settings.language, crate::i18n::Language::Ru);
+        assert_eq!(settings.language, crate::i18n::Language::En);
         assert!(!settings.instance_name.trim().is_empty());
         assert!(settings.instance_description.is_empty());
         assert_eq!(settings.interval_seconds, 12);

@@ -3,14 +3,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
-    En,
     #[default]
+    En,
     Ru,
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static ENGLISH: AtomicBool = AtomicBool::new(false);
+static ENGLISH: AtomicBool = AtomicBool::new(true);
 
 pub fn set_language(value: Language) {
     ENGLISH.store(matches!(value, Language::En), Ordering::Relaxed);

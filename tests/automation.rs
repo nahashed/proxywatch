@@ -36,6 +36,7 @@ fn configure_is_atomic_and_errors_do_not_echo_input() -> Result<()> {
     assert!(success.status.success());
     assert!(success.stdout.is_empty() && success.stderr.is_empty());
     let saved = fs::read(&settings_path)?;
+    assert_eq!(serde_json::from_slice::<Value>(&saved)?["language"], "en");
     for invalid in [
         r#"{"http_port":"private-canary"}"#,
         r#"{"subscription_url":"private-canary"}"#,
@@ -190,15 +191,19 @@ fn language_changes_help_and_errors_but_not_status_json_or_exit_codes() -> Resul
     let directory = tempfile::tempdir()?;
     let path = directory.path();
     let settings = path.join("settings.json");
+    let initial_help = cli(path, &["--help"], &[])?;
+    assert!(initial_help.status.success());
+    assert!(String::from_utf8(initial_help.stdout)?.contains("Usage"));
+    assert!(!settings.exists());
     fs::write(
         &settings,
         br#"{"subscription_url":"https://example.invalid/sub"}"#,
     )?;
     let mut reports = Vec::new();
     for (language, heading, error_label) in
-        [("ru", "Использование", "Ошибка"), ("en", "Usage", "Error")]
+        [("en", "Usage", "Error"), ("ru", "Использование", "Ошибка")]
     {
-        if language == "en" {
+        if language == "ru" {
             let payload =
                 json!({"language": language, "subscription_url": "https://example.invalid/sub"});
             assert!(
