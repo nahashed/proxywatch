@@ -127,10 +127,26 @@ fn headers(stream: &mut TcpStream) -> Result<Vec<u8>> {
 }
 
 fn tunnel(front: SocketAddr, listener: &TcpListener) -> Result<(TcpStream, TcpStream)> {
+    tunnel_to(front, "127.0.0.1:1", listener)
+}
+
+fn request(front: SocketAddr, destination: &str) -> Result<TcpStream> {
     let mut client = connect(front)?;
-    client.write_all(b"CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: Basic YTpi\r\n\r\n")?;
+    write!(
+        client,
+        "CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\nProxy-Authorization: Basic YTpi\r\n\r\n"
+    )?;
     assert!(headers(&mut client)?.starts_with(b"HTTP/1.1 200"));
     client.write_all(b"x")?;
+    Ok(client)
+}
+
+fn tunnel_to(
+    front: SocketAddr,
+    destination: &str,
+    listener: &TcpListener,
+) -> Result<(TcpStream, TcpStream)> {
+    let mut client = request(front, destination)?;
     let mut server = accept(listener)?;
     assert_eq!(read::<1>(&mut server)?, *b"x");
     server.write_all(b"y")?;
@@ -198,7 +214,7 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
     let root = tempfile::tempdir()?;
     let paths = Paths::resolve(Some(root.path().to_owned()))?;
     let front = endpoint()?;
-    let settings = Settings {
+    let mut settings = Settings {
         xray_binary: binary.clone(),
         http_port: None,
         socks_port: None,
@@ -286,6 +302,113 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
     assert!(engine.alive());
     drop(engine);
     assert!(!Path::new(&path).exists());
+    relay.set(None)?;
+    check_routing(&paths, &mut settings, &nodes, &listeners, &relay, front)?;
+    Ok(())
+}
+
+fn check_routing(
+    paths: &Paths,
+    settings: &mut Settings,
+    nodes: &[Node],
+    listeners: &[TcpListener],
+    relay: &Relay,
+    front: SocketAddr,
+) -> Result<()> {
+    use crate::routing::{DefaultRoute, Routing, Service};
+    let direct = TcpListener::bind((LOCAL, 0))?;
+    let denied = TcpListener::bind((LOCAL, 0))?;
+    let forbidden = |address: SocketAddr| -> Result<()> {
+        denied.set_nonblocking(true)?;
+        let _client = request(front, &address.to_string())?;
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(denied.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        Ok(())
+    };
+    settings.routing = Routing {
+        direct: vec!["127.0.0.1/32".into()],
+        proxy: vec!["port:1,3-4".into()],
+        block: vec![format!("port:{}", denied.local_addr()?.port())],
+        ..Default::default()
+    };
+    settings.services = vec![Service {
+        name: "Example".into(),
+        check_url: "https://service.invalid/".into(),
+        interval_seconds: 60,
+        domains: vec!["domain:service.invalid".into()],
+        own_route: true,
+        allow_direct: false,
+    }];
+    let mut engine = Single::start(paths, settings, &nodes[..2])?;
+    engine.select(Some(&nodes[0]))?;
+    assert!(engine.select_service(0, None, true).is_err());
+    engine.select_service(0, Some(&nodes[1]), false)?;
+    relay.set(Some(engine.route()))?;
+    tunnel(front, &listeners[0])?;
+    tunnel_to(front, "service.invalid:1", &listeners[1])?;
+    tunnel_to(front, &direct.local_addr()?.to_string(), &direct)?;
+    forbidden(denied.local_addr()?)?;
+    engine.sync(settings, &nodes[..3])?;
+    probe(&engine, &nodes[2], &listeners[2])?;
+    engine.select_service(0, Some(&nodes[2]), false)?;
+    tunnel_to(front, "service.invalid:1", &listeners[2])?;
+    tunnel(front, &listeners[0])?;
+    engine.sync(settings, &nodes[..2])?;
+    let info = String::from_utf8(engine.api.call("bi", &["svc-0"], None)?)?;
+    assert_eq!(
+        info.lines().nth(1).unwrap().split_whitespace().nth(1),
+        Some("block")
+    );
+    relay.set(None)?;
+    drop(engine);
+    settings.routing = Routing {
+        default: DefaultRoute::Direct,
+        ..Default::default()
+    };
+    settings.services[0].allow_direct = true;
+    let engine = Single::start(paths, settings, &nodes[..2])?;
+    engine.select(Some(&nodes[0]))?;
+    engine.select_service(0, None, true)?;
+    relay.set(Some(engine.route()))?;
+    forbidden(denied.local_addr()?)?;
+    Ok(())
+}
+
+#[test]
+fn xray_loads_geo_rules_only_from_configured_assets() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    // Minimal GeoIPList (ZZ: 127.0.0.1/32) and GeoSiteList (ZZ: example.org).
+    std::fs::write(
+        root.path().join("geoip.dat"),
+        b"\x0a\x0e\x0a\x02ZZ\x12\x08\x0a\x04\x7f\x00\x00\x01\x10\x20",
+    )?;
+    std::fs::write(
+        root.path().join("geosite.dat"),
+        b"\x0a\x15\x0a\x02ZZ\x12\x0f\x08\x03\x12\x0bexample.org",
+    )?;
+    let mut settings = Settings {
+        xray_binary: binary,
+        geo_dir: Some(root.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    settings.routing.block = vec![
+        "geoip:zz".into(),
+        "geosite:zz".into(),
+        "regexp:^test[0-9]+$".into(),
+        "keyword:example".into(),
+    ];
+    let nodes = [node("a", 4567)];
+    let mut api = Api::new(&paths, &settings.xray_binary)?;
+    api.geo_dir = settings.geo_dir.clone();
+    let mut plan = Plan::prepare(&settings, &nodes, &Registry::new())?;
+    let (_, config) = plan.configure(&settings, &api.socket)?;
+    api.check(&config)?;
+    drop(plan);
+    let _engine = Single::start(&paths, &settings, &nodes)?;
     Ok(())
 }
 

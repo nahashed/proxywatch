@@ -1,3 +1,4 @@
+mod services;
 mod sessions;
 mod subscription_watch;
 use crate::runtime_text::message;
@@ -499,13 +500,21 @@ struct NotificationSchedule {
     interval: Duration,
     next: Instant,
     panel_next: Instant,
+    service_next: Instant,
 }
 
 impl NotificationSchedule {
     fn restore(settings: &Settings, state: &mut State, tick: Instant, timestamp: u64) -> Self {
         let enabled = settings.telegram.is_some() || settings.smtp.is_some();
         let seconds = settings.notification_interval_seconds;
+        state.pending_services.retain(|event| {
+            settings
+                .services
+                .iter()
+                .any(|service| service.own_route && Some(&service.name) == event.service.as_ref())
+        });
         if !enabled {
+            state.pending_services.clear();
             state.pending.clear();
         } else if state.pending.len() > 1 {
             // Older versions stored each undelivered transition separately.
@@ -521,6 +530,7 @@ impl NotificationSchedule {
             mode: settings.notification_mode,
             interval: Duration::from_secs(seconds),
             next: tick + Duration::from_secs(delay(state.notification_attempted_at)),
+            service_next: tick + Duration::from_secs(delay(state.service_attempted_at)),
             panel_next: tick + Duration::from_secs(delay(state.subscription_alerts.attempted_at)),
         }
     }
@@ -532,7 +542,8 @@ impl NotificationSchedule {
         let nodes = (self.mode == NotificationMode::Summary || !state.pending.is_empty())
             .then_some(self.next);
         let panel = (!state.subscription_alerts.pending.is_empty()).then_some(self.panel_next);
-        nodes.into_iter().chain(panel).min()
+        let service = (!state.pending_services.is_empty()).then_some(self.service_next);
+        nodes.into_iter().chain(panel).chain(service).min()
     }
 
     fn deliver_due(
@@ -557,6 +568,19 @@ impl NotificationSchedule {
                     break;
                 }
                 state.subscription_alerts.pending.remove(0);
+                paths.save_state(state)?;
+            }
+        }
+        if tick >= self.service_next && !state.pending_services.is_empty() {
+            state.service_attempted_at = Some(timestamp);
+            self.service_next = tick + self.interval;
+            paths.save_state(state)?;
+            while let Some(event) = state.pending_services.first() {
+                if send(event).is_err() {
+                    eprintln!("{}", message!(delivery_retry));
+                    break;
+                }
+                state.pending_services.remove(0);
                 paths.save_state(state)?;
             }
         }
@@ -589,6 +613,8 @@ pub fn run(paths: &Paths) -> Result<()> {
     let timeout = Duration::from_secs(settings.timeout_seconds);
     let stop = Arc::new(AtomicBool::new(false));
     let (wake, sleep) = mpsc::sync_channel(1);
+    let mut services = services::Services::with_wake(wake.clone());
+    let mut reset_services = true;
     let stop_flag = Arc::clone(&stop);
     let stop_wake = wake.clone();
     let _stop_endpoint = crate::stop::Endpoint::listen(paths, move || {
@@ -620,6 +646,16 @@ pub fn run(paths: &Paths) -> Result<()> {
         state.active = None;
         state.last_probe = None;
     }
+    state.services.retain(|name, status| {
+        settings
+            .services
+            .iter()
+            .any(|service| service.name == *name && (!status.direct || service.allow_direct))
+            && status
+                .active
+                .as_deref()
+                .is_none_or(|node| settings.allows_node(node))
+    });
     state.restore_watch(&settings);
     let mut data = cached_subscription(paths, &settings)?;
     if data.is_none() {
@@ -672,11 +708,55 @@ pub fn run(paths: &Paths) -> Result<()> {
     let mut draining: Vec<(Node, Drain)> = Vec::new();
     let drain_timeout = Duration::from_secs(settings.drain_seconds);
     let mut previously_failed_refresh = false;
+    // Both a main and a service override failure invalidate the shared engine.
+    macro_rules! restart {
+        () => {{
+            eprintln!("{}", message!(single_restart));
+            relay.set(None)?;
+            draining.clear();
+            active = None;
+            pool.single = None;
+            inventory_changed = true;
+            probes.active = Instant::now() + Duration::from_secs(1);
+            probes.reserves = probes.active;
+            state.last_probe = Some(false);
+            state.active = None;
+            state.status = "degraded".into();
+            state.updated_at = now()?;
+            paths.save_state(&mut state)?;
+            continue;
+        }};
+    }
     while !stop.load(Ordering::Relaxed) {
         if !bootstrap && Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
-            let route = active.as_ref().map(|current| current.engine.route);
-            let fresh = subscription::load_via(&settings, route).and_then(|fresh| {
+            // A strict proxy refresh must not inherit a direct or service rule.
+            let endpoint = pool
+                .single
+                .as_ref()
+                .zip(active.as_ref())
+                .and_then(|(process, current)| process.probe_endpoint(&current.node));
+            let mut refresh_settings;
+            let (request, route) = if let Some((address, credentials)) = endpoint {
+                refresh_settings = settings.clone();
+                refresh_settings.proxy_auth = Some(credentials);
+                (
+                    &refresh_settings,
+                    Some(crate::relay::Route {
+                        http: Some(address),
+                        socks: None,
+                        mixed: None,
+                    }),
+                )
+            } else if pool.single.is_some() {
+                (&settings, None)
+            } else {
+                (
+                    &settings,
+                    active.as_ref().map(|current| current.engine.route),
+                )
+            };
+            let fresh = subscription::load_via(request, route).and_then(|fresh| {
                 if fresh.nodes.is_empty() {
                     if data.is_none() {
                         state.skipped = fresh.skipped;
@@ -734,7 +814,10 @@ pub fn run(paths: &Paths) -> Result<()> {
             if let Some(current) = &data {
                 state.skipped.clone_from(&current.skipped);
             }
+            reset_services |= inventory_changed;
+            let previous_node = active.as_ref().map(|current| current.node.clone());
             if pool.update(paths, &settings, nodes, inventory_changed) {
+                reset_services = true;
                 relay.set(None)?;
                 draining.clear();
                 active = None;
@@ -742,8 +825,9 @@ pub fn run(paths: &Paths) -> Result<()> {
             inventory_changed = false;
             let single = pool.single.as_ref();
             let mut api_failure = false;
+            let blocked = single.is_none() && crate::routing::requires_single(&settings);
             let checked = Round {
-                nodes,
+                nodes: if blocked { &[] } else { nodes },
                 settings: &settings,
                 scan_reserves: tick >= probes.reserves,
                 threshold: settings.failure_threshold,
@@ -772,22 +856,11 @@ pub fn run(paths: &Paths) -> Result<()> {
                 now,
             );
             if api_failure {
-                eprintln!("{}", message!(single_restart));
-                relay.set(None)?;
-                draining.clear();
-                active = None;
-                pool.single = None;
-                inventory_changed = true;
-                probes.active = Instant::now() + Duration::from_secs(1);
-                probes.reserves = probes.active;
-                state.last_probe = Some(false);
-                state.active = None;
-                state.status = "degraded".into();
-                state.updated_at = now()?;
-                paths.save_state(&mut state)?;
-                continue;
+                restart!();
             }
             let full = checked?;
+            reset_services |=
+                previous_node.as_ref() != active.as_ref().map(|current| &current.node);
             let traffic = single.and_then(|p| p.stats().ok()).unwrap_or_default();
             for (name, health) in &mut state.nodes {
                 (health.upload_bytes, health.download_bytes) = traffic.get(name).copied().unzip();
@@ -817,6 +890,38 @@ pub fn run(paths: &Paths) -> Result<()> {
             paths.save_state(&mut state)?;
         }
         if !stop.load(Ordering::Relaxed) {
+            if !settings.services.is_empty() {
+                let before = state.services.clone();
+                let nodes = data.as_ref().map_or(&[][..], |d| d.nodes.as_slice());
+                let changes = services.check(
+                    &mut state,
+                    &settings,
+                    pool.single.as_ref(),
+                    nodes,
+                    active.as_ref().map(|current| &current.engine),
+                    &stop,
+                    reset_services,
+                );
+                reset_services = false;
+                match changes {
+                    Ok(events) => {
+                        let changed = !events.is_empty() || before != state.services;
+                        for event in events {
+                            if notifications.enabled {
+                                state
+                                    .pending_services
+                                    .retain(|e| e.service != event.service);
+                                state.pending_services.push(event.clone());
+                            }
+                            state.history.push(event);
+                        }
+                        if changed {
+                            paths.save_state(&mut state)?;
+                        }
+                    }
+                    Err(_) => restart!(),
+                }
+            }
             let proxy = active
                 .as_ref()
                 .filter(|_| state.last_probe == Some(true))
@@ -836,6 +941,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         }
         if !stop.load(Ordering::Relaxed) {
             let mut next = probes.next_round().min(refresh);
+            if let Some(service) = services.next() {
+                next = next.min(service);
+            }
             if let Some(diagnostic) = diagnostics.next() {
                 next = next.min(diagnostic);
             }

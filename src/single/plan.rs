@@ -141,8 +141,8 @@ impl Plan {
             mixed: endpoint("mixed", settings.mixed_port)?,
         };
         ensure!(!tags.is_empty(), message!(no_listeners));
-        self.rules
-            .push(json!({"type":"field","ruleTag":"main","inboundTag":tags,"balancerTag":"main"}));
+        let balancers =
+            crate::routing::configure(settings, &tags, &mut self.rules, &mut self.outbounds)?;
         self.outbounds
             .insert(0, json!({"tag":"block","protocol":"blackhole"}));
         // Override may select any registered outbound. Restrict the automatic
@@ -152,7 +152,7 @@ impl Plan {
             "api":{"tag":"api","listen":format!("{socket},0600"),"services":["RoutingService","HandlerService","StatsService"]},
             "stats":{}, "policy":{"system":{"statsOutboundUplink":true,"statsOutboundDownlink":true}},
             "inbounds":self.inbounds, "outbounds":self.outbounds,
-            "routing":{"balancers":[{"tag":"main","selector":["block"],"strategy":{"type":"random"}}],"rules":self.rules}
+            "routing":{"domainStrategy":"AsIs","balancers":balancers,"rules":self.rules}
         });
         Ok((route, config))
     }

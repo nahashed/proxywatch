@@ -1,0 +1,248 @@
+use super::*;
+
+fn service() -> Service {
+    Service {
+        name: "Example".into(),
+        check_url: "https://example.invalid/private-canary".into(),
+        domains: vec!["domain:example.invalid".into()],
+        interval_seconds: 42,
+        own_route: true,
+        allow_direct: false,
+    }
+}
+
+fn inventory() -> Vec<Node> {
+    ["A", "B", "C"]
+        .map(|name| Node {
+            name: name.into(),
+            outbound: serde_json::Value::Null,
+        })
+        .to_vec()
+}
+
+fn finish(mut scan: Scan, nodes: &[Node], latency: [Option<u64>; 3]) -> ServiceState {
+    while let Some(target) = scan.take() {
+        let Target::Node(i) = target else {
+            panic!("unexpected direct probe")
+        };
+        scan.complete(target, latency[i].map(Duration::from_millis));
+    }
+    assert!(scan.finished());
+    scan.result(nodes, true, 100)
+}
+
+#[test]
+fn service_priority_is_independent_of_main_and_returns_after_failover() {
+    let settings = Settings::default();
+    let nodes = inventory();
+    let service = service();
+    let start = |previous, main: usize| {
+        Scan::new(
+            &service,
+            previous,
+            &nodes,
+            &settings,
+            Some(&nodes[main]),
+            true,
+        )
+    };
+    let first = finish(start(None, 0), &nodes, [Some(40), Some(5), Some(5)]);
+    assert_eq!(first.active.as_deref(), Some("B"));
+    assert_eq!(first.preferred, first.active);
+    assert!(change(&service, None, &first).is_none());
+    let next = finish(start(Some(&first), 2), &nodes, [Some(12), None, Some(25)]);
+    assert_eq!(next.active.as_deref(), Some("A"));
+    assert_eq!(next.preferred, first.preferred);
+    let event = change(&service, Some(&first), &next).unwrap();
+    assert_eq!(event.kind, "service_route");
+    assert_eq!(event.service.as_deref(), Some("Example"));
+    assert_eq!(event.from, first.active);
+    assert_eq!(event.to, next.active);
+    assert!(
+        !serde_json::to_string(&event)
+            .unwrap()
+            .contains("private-canary")
+    );
+    let mut restored = start(Some(&next), 0);
+    let preferred = restored.take().unwrap();
+    let reserve = restored.take().unwrap();
+    assert_eq!(preferred, Target::Node(1));
+    assert_eq!(reserve, Target::Node(0));
+    restored.complete(reserve, Some(Duration::from_millis(2)));
+    assert!(!restored.finished());
+    restored.complete(preferred, Some(Duration::from_millis(80)));
+    assert!(restored.finished());
+    assert_eq!(restored.result(&nodes, true, 120).active, first.active);
+}
+
+#[test]
+fn direct_requires_explicit_permission_and_failure_of_every_allowed_node() {
+    let settings = Settings {
+        excluded_nodes: vec!["B".into()],
+        ..Default::default()
+    };
+    let mut service = service();
+    let nodes = inventory();
+    let start =
+        |service: &Service| Scan::new(service, None, &nodes, &settings, Some(&nodes[0]), true);
+    let failed = finish(start(&service), &nodes, [None, Some(2), None]);
+    assert!(!failed.available && !failed.direct);
+    service.allow_direct = true;
+    let proxy = finish(start(&service), &nodes, [Some(1), None, None]);
+    assert!(!proxy.direct && proxy.available);
+    let mut scan = start(&service);
+    let first = scan.take().unwrap();
+    let second = scan.take().unwrap();
+    assert_eq!((first, second), (Target::Node(0), Target::Node(2)));
+    scan.complete(first, None);
+    assert!(scan.take().is_none());
+    scan.complete(second, None);
+    assert_eq!(scan.take(), Some(Target::Direct));
+    scan.complete(Target::Direct, Some(Duration::from_millis(1)));
+    assert!(scan.finished());
+    let direct = scan.result(&nodes, true, 101);
+    assert!(direct.direct && direct.available && direct.active.is_none());
+    let switched = change(&service, Some(&proxy), &direct).unwrap();
+    assert!(switched.service_direct && !switched.service_was_direct);
+    let outage = change(&service, Some(&direct), &failed).unwrap();
+    assert!(outage.service_was_direct && !outage.service_direct);
+    assert!(change(&service, Some(&failed), &failed).is_none());
+    assert!(change(&service, Some(&failed), &proxy).is_some());
+}
+
+#[test]
+fn route_loss_missing_engine_and_revoked_nodes_fail_closed() {
+    let nodes = inventory();
+    let settings = Settings {
+        fixed_node: Some("C".into()),
+        ..Default::default()
+    };
+    let mut service = service();
+    service.allow_direct = true;
+    let old = ServiceState {
+        preferred: Some("B".into()),
+        active: Some("B".into()),
+        available: true,
+        ..Default::default()
+    };
+    for (main, shared) in [
+        (None, true),
+        (Some(&nodes[2]), false),
+        (Some(&nodes[1]), true),
+    ] {
+        let mut scan = Scan::new(&service, Some(&old), &nodes, &settings, main, shared);
+        assert!(scan.take().is_none() && scan.finished());
+        let state = scan.result(&nodes, true, 1);
+        assert!(!state.direct && !state.available);
+        assert!(state.active.is_none() && state.preferred.is_none());
+    }
+    let scan = Scan::new(
+        &service,
+        Some(&old),
+        &nodes,
+        &settings,
+        Some(&nodes[2]),
+        true,
+    );
+    let fixed = finish(scan, &nodes, [Some(1), Some(2), Some(3)]);
+    assert_eq!(fixed.active.as_deref(), Some("C"));
+    assert_eq!(fixed.preferred, fixed.active);
+}
+
+#[test]
+fn diagnostics_only_use_the_active_session_without_service_override() {
+    let mut service = service();
+    service.own_route = false;
+    let nodes = inventory();
+    let mut scan = Scan::new(
+        &service,
+        None,
+        &nodes,
+        &Settings::default(),
+        Some(&nodes[1]),
+        false,
+    );
+    assert_eq!(scan.take(), Some(Target::Node(1)));
+    scan.complete(Target::Node(1), None);
+    assert!(scan.finished());
+    assert!(scan.take().is_none());
+    assert!(!scan.result(&nodes, false, 10).available);
+}
+
+#[test]
+fn resets_recheck_now_discard_late_completions_and_keep_configured_service_priority() -> Result<()>
+{
+    let stop = AtomicBool::new(false);
+    let mut settings = Settings {
+        services: vec![service()],
+        ..Default::default()
+    };
+    let mut state = State::default();
+    let nodes = inventory();
+    let mut watch = Services::default();
+    state.services.insert(
+        "Example".into(),
+        ServiceState {
+            preferred: Some("B".into()),
+            active: Some("A".into()),
+            available: true,
+            ..Default::default()
+        },
+    );
+    let before = Instant::now();
+    let events = watch.check(&mut state, &settings, None, &nodes, None, &stop, true)?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].from.as_deref(), Some("A"));
+    assert!(events[0].to.is_none());
+    assert_eq!(state.services["Example"].preferred.as_deref(), Some("B"));
+    let next = watch.next().unwrap();
+    assert!(next >= before + Duration::from_secs(42));
+    assert!(
+        watch
+            .check(&mut state, &settings, None, &nodes, None, &stop, false)?
+            .is_empty()
+    );
+    assert_eq!(watch.next(), Some(next));
+    let (send, result) = mpsc::sync_channel(1);
+    send.send(Some(Duration::ZERO))?;
+    watch.tasks.push(Task {
+        service: Some(0),
+        target: Target::Node(0),
+        result,
+    });
+    settings.services.clear();
+    watch.check(&mut state, &settings, None, &[], None, &stop, true)?;
+    assert!(watch.tasks.is_empty() && state.services.is_empty() && watch.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn completed_background_request_wakes_monitor_without_polling() -> Result<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let origin = TcpListener::bind(("127.0.0.1", 0))?;
+    let url = format!("http://{}/check", origin.local_addr()?);
+    let (wake, sleep) = mpsc::sync_channel(1);
+    let mut watch = Services::with_wake(wake.clone());
+    let timeout = Duration::from_secs(3);
+    let client = Client::builder().no_proxy().build()?;
+    watch.tasks.push(Task::spawn(
+        0,
+        Target::Direct,
+        Some(client),
+        url,
+        timeout,
+        Some(wake),
+    )?);
+    assert!(watch.next().is_none());
+    let (mut connection, _) = origin.accept()?;
+    connection.set_read_timeout(Some(timeout))?;
+    let mut request = [0; 1024];
+    assert!(connection.read(&mut request)? > 0);
+    connection.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+    sleep.recv_timeout(timeout)?;
+    assert!(watch.tasks[0].result.try_recv()?.is_some());
+    Ok(())
+}

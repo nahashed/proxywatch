@@ -15,6 +15,7 @@ use tempfile::{Builder, TempDir};
 pub(super) struct Api {
     binary: String,
     directory: TempDir,
+    pub geo_dir: Option<String>,
     pub socket: String,
 }
 
@@ -44,6 +45,7 @@ impl Api {
         Ok(Self {
             binary: binary.to_owned(),
             directory,
+            geo_dir: None,
             socket,
         })
     }
@@ -71,8 +73,13 @@ impl Api {
         let mut cmd = Command::new(&self.binary);
         cmd.env_remove("XRAY_LOCATION_CONFDIR")
             .env_remove("xray.location.confdir")
+            .env_remove("XRAY_LOCATION_ASSET")
+            .env_remove("xray.location.asset")
             .stderr(Stdio::null())
             .stdin(Stdio::null());
+        if let Some(dir) = &self.geo_dir {
+            cmd.env("XRAY_LOCATION_ASSET", dir);
+        }
         if let Some(data) = input {
             // An anonymous file also works for configurations larger than a pipe.
             let mut file = tempfile::tempfile_in(self.directory.path())?;

@@ -75,7 +75,30 @@ impl Alert {
         }
         let mut sections = vec![vec![Line::Heading(summary)], identity];
         let subscription_event = event.kind.starts_with("subscription_");
-        if subscription_event {
+        if event.kind == "service_route" {
+            let label = |node: Option<&str>, direct: bool| {
+                if direct {
+                    words.direct.to_owned()
+                } else {
+                    node.map_or_else(
+                        || words.stopped.into(),
+                        |value| safe_label(value, words.unnamed),
+                    )
+                }
+            };
+            let previous = label(event.from.as_deref(), event.service_was_direct);
+            let next = label(event.to.as_deref(), event.service_direct);
+            sections.push(vec![
+                Line::Field(
+                    words.service,
+                    safe_label(
+                        event.service.as_deref().unwrap_or_default(),
+                        words.unspecified,
+                    ),
+                ),
+                Line::Field(words.route, format!("{previous} → {next}")),
+            ]);
+        } else if subscription_event {
             subscription_details(lang, event, &mut sections);
         } else {
             node_details(words, event, &mut sections);
@@ -198,6 +221,7 @@ pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
         "failback" => words.failback,
         "outage" => words.outage,
         "recovery" => words.recovery,
+        "service_route" => words.service_route,
         "subscription_expiring" => words.subscription_expiring,
         "subscription_quota" => words.subscription_quota,
         "subscription_rejected" => words.subscription_rejected,

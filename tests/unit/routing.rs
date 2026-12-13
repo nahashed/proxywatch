@@ -1,0 +1,206 @@
+use super::*;
+
+fn example() -> Service {
+    Service {
+        name: "Calendar".into(),
+        check_url: "https://calendar.example.org/".into(),
+        domains: vec!["domain:example.org".into()],
+        interval_seconds: 60,
+        own_route: true,
+        allow_direct: false,
+    }
+}
+
+#[test]
+fn defaults_never_add_direct_access() -> Result<()> {
+    let settings = Settings::default();
+    let mut rules = Vec::new();
+    let mut outbounds = Vec::new();
+    let balancers = configure(&settings, &["http".into()], &mut rules, &mut outbounds)?;
+    assert_eq!(balancers.len(), 1);
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["balancerTag"], "main");
+    assert!(outbounds.is_empty());
+    assert_eq!(serde_json::from_str::<Routing>("{}")?, Routing::default());
+    assert!(serde_json::from_str::<Routing>(r#"{"default":"allow"}"#).is_err());
+    assert!(serde_json::from_str::<Routing>(r#"{"proxxy":[]}"#).is_err());
+    let service: Service = serde_json::from_value(
+        json!({"name":"Site","check_url":"https://example.org","interval_seconds":15}),
+    )?;
+    assert!(!service.allow_direct && !service.own_route);
+    Ok(())
+}
+
+#[test]
+fn first_matching_rule_wins_and_probes_are_out_of_scope() -> Result<()> {
+    let settings = Settings {
+        routing: Routing {
+            block: vec![
+                "full:blocked.example.org".into(),
+                "port:10-12,443".into(),
+                "2001:db8::/32".into(),
+            ],
+            proxy: vec!["keyword:example".into()],
+            direct: vec!["regexp:^test[0-9]+$".into(), "127.0.0.1".into()],
+            ..Default::default()
+        },
+        services: vec![
+            Service {
+                name: "Passive".into(),
+                own_route: false,
+                ..example()
+            },
+            example(),
+        ],
+        ..Default::default()
+    };
+    let mut rules = Vec::new();
+    let mut outbounds = Vec::new();
+    let balancers = configure(
+        &settings,
+        &["http".into(), "mixed".into()],
+        &mut rules,
+        &mut outbounds,
+    )?;
+    assert_eq!(balancers[1]["tag"], "svc-1");
+    assert_eq!(balancers[1]["selector"], json!(["block"]));
+    assert_eq!(rules.len(), 8);
+    assert!(
+        rules
+            .iter()
+            .all(|r| r["inboundTag"] == json!(["http", "mixed"]))
+    );
+    assert!(rules[..3].iter().all(|r| r["outboundTag"] == "block"));
+    assert_eq!(rules[3]["balancerTag"], "svc-1");
+    assert_eq!(rules[4]["balancerTag"], "main");
+    assert!(rules[5..7].iter().all(|r| r["outboundTag"] == "direct"));
+    assert_eq!(rules[7]["balancerTag"], "main");
+    assert_eq!(
+        outbounds[0]["settings"]["finalRules"][0]["ip"],
+        json!(["127.0.0.1"])
+    );
+    Ok(())
+}
+
+#[test]
+fn malformed_and_unsupported_rules_are_rejected() {
+    for item in [
+        "",
+        "example.org",
+        "domain:",
+        "full:example..org",
+        "domain:https://example.org",
+        "keyword:abc\n",
+        "regexp:(",
+        "regexp:[abc",
+        "geoip:",
+        "geoip:../file",
+        "port:0",
+        "port:65536",
+        "port:443-80",
+        "port:8080,",
+        "10.0.0.1/33",
+        "::1/129",
+        "ip:10.0.0.1",
+        "ext:local.dat:test",
+    ] {
+        let mut settings = Settings::default();
+        settings.routing.direct.push(item.into());
+        assert!(validate(&settings).is_err(), "{item}");
+    }
+    let mut settings = Settings {
+        engine_mode: EngineMode::PerNode,
+        ..Default::default()
+    };
+    assert!(validate(&settings).is_ok());
+    settings.routing.default = DefaultRoute::Direct;
+    assert!(validate(&settings).is_err());
+}
+
+#[test]
+fn only_used_geo_files_are_required() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut settings = Settings::default();
+    settings.routing.block.push("geoip:zz".into());
+    assert!(validate(&settings).is_err());
+    settings.geo_dir = Some(root.path().to_string_lossy().into_owned());
+    assert!(validate(&settings).is_err());
+    std::fs::write(root.path().join("geoip.dat"), [1])?;
+    validate(&settings)?;
+    settings.services.push(Service {
+        domains: vec!["geosite:zz".into()],
+        ..example()
+    });
+    assert!(validate(&settings).is_err());
+    std::fs::write(root.path().join("geosite.dat"), [1])?;
+    validate(&settings)
+}
+
+#[test]
+fn services_require_unique_safe_names_and_domain_routes() {
+    let mut settings = Settings {
+        services: vec![example()],
+        ..Default::default()
+    };
+    assert!(validate(&settings).is_ok());
+    for service in [
+        Service {
+            name: "calendar".into(),
+            ..example()
+        },
+        Service {
+            name: "https://example.org".into(),
+            ..example()
+        },
+        Service {
+            name: "Notes\n".into(),
+            ..example()
+        },
+    ] {
+        settings.services = vec![example(), service];
+        assert!(validate(&settings).is_err());
+    }
+    for service in [
+        Service {
+            check_url: "https://nahashed:secret@example.org".into(),
+            ..example()
+        },
+        Service {
+            interval_seconds: 0,
+            ..example()
+        },
+        Service {
+            domains: Vec::new(),
+            ..example()
+        },
+        Service {
+            domains: vec!["127.0.0.1".into()],
+            ..example()
+        },
+        Service {
+            domains: vec!["port:80".into()],
+            ..example()
+        },
+        Service {
+            own_route: false,
+            allow_direct: true,
+            ..example()
+        },
+    ] {
+        settings.services = vec![service];
+        assert!(validate(&settings).is_err());
+    }
+    settings.services = (0..17)
+        .map(|index| Service {
+            name: format!("Service {index}"),
+            own_route: false,
+            ..example()
+        })
+        .collect();
+    assert!(validate(&settings).is_err());
+    settings.services.pop();
+    settings.engine_mode = EngineMode::PerNode;
+    assert!(validate(&settings).is_ok());
+    settings.services[0].own_route = true;
+    assert!(validate(&settings).is_err());
+}

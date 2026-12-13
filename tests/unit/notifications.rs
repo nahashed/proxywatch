@@ -600,3 +600,39 @@ fn routes_subscription_events_in_summary_and_changes_modes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn service_changes_render_the_route_and_escape_untrusted_labels() -> Result<()> {
+    for language in [Language::En, Language::Ru] {
+        let settings = Settings {
+            language,
+            ..Default::default()
+        };
+        let event = Event {
+            kind: "service_route".into(),
+            service: Some("A&B".into()),
+            from: Some("<node>".into()),
+            service_direct: true,
+            ..Default::default()
+        };
+        let alert = Alert::from_event(&settings, &event, false)?;
+        let words = alerts(language);
+        assert_eq!(alert.summary, words.service_route);
+        assert!(alert.text().contains(&format!("<node> → {}", words.direct)));
+        assert!(alert.html().contains("A&amp;B"));
+        assert!(alert.html().contains("&lt;node&gt;"));
+        let blocked = Event {
+            from: None,
+            service_was_direct: true,
+            service_direct: false,
+            ..event
+        };
+        let alert = Alert::from_event(&settings, &blocked, false)?;
+        assert!(
+            alert
+                .text()
+                .contains(&format!("{} → {}", words.direct, words.stopped))
+        );
+    }
+    Ok(())
+}

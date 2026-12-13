@@ -1,4 +1,11 @@
 macro_rules! text {
+    (routing_requires_single) => { "Routing rules and independent service routes require the single Xray engine" };
+    (invalid_route_rule) => { "Enter a domain rule, an IP address, a CIDR, geoip or port followed by a valid value" };
+    (invalid_service) => { "Use at most 16 services. Give each a unique name, an HTTP(S) check URL and a check interval from 1 to 2592000 seconds." };
+    (invalid_service_domains) => { "An independent route requires domain rules. Direct access is available only for independent routes." };
+    (invalid_geo_dir) => { "Choose an absolute path to the folder containing the required geoip.dat or geosite.dat file" };
+
+    (routing_blocked) => { "The shared Xray engine could not start. Proxywatch has paused forwarding to enforce the routing rules." };
     (xray_control) => { "Could not control Xray over its private socket" };
     (xray_tag_collision) => { "Different nodes have the same Xray tag" };
     (xray_missing_node) => { "The selected node is missing from Xray" };

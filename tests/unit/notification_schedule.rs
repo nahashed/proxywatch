@@ -217,3 +217,45 @@ fn failed_subscription_alert_survives_a_summary_and_restart() -> Result<()> {
     assert!(paths.load_state()?.subscription_alerts.pending.is_empty());
     Ok(())
 }
+
+#[test]
+fn service_retries_keep_their_deadline_and_ignore_removed_services() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(dir.path().to_owned()))?;
+    let mut config = settings(NotificationMode::Changes);
+    config.services.push(crate::routing::Service {
+        name: "Calendar".into(),
+        own_route: true,
+        ..Default::default()
+    });
+    let mut state = paths.load_state()?;
+    for name in ["Removed", "Calendar"] {
+        state.pending_services.push(Event {
+            kind: "service_route".into(),
+            service: Some(name.into()),
+            ..Default::default()
+        });
+    }
+    let tick = Instant::now();
+    let mut schedule = NotificationSchedule::restore(&config, &mut state, tick, 100);
+    schedule.deliver_due(&paths, &mut state, tick, 100, |event| {
+        assert_eq!(event.service.as_deref(), Some("Calendar"));
+        anyhow::bail!("offline")
+    })?;
+    let mut state = paths.load_state()?;
+    assert_eq!(state.pending_services.len(), 1);
+    let mut schedule = NotificationSchedule::restore(&config, &mut state, tick, 200);
+    assert_eq!(
+        schedule.deadline(&state),
+        Some(tick + Duration::from_secs(1700))
+    );
+    schedule.deliver_due(
+        &paths,
+        &mut state,
+        tick + Duration::from_secs(1700),
+        1900,
+        |_| Ok(()),
+    )?;
+    assert!(paths.load_state()?.pending_services.is_empty());
+    Ok(())
+}

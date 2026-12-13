@@ -177,6 +177,9 @@ pub struct Settings {
     pub mixed_port: Option<u16>,
     pub udp: bool,
     pub engine_mode: EngineMode,
+    pub routing: crate::routing::Routing,
+    pub services: Vec<crate::routing::Service>,
+    pub geo_dir: Option<String>,
     pub check_url: String,
     pub diagnostic_urls: Vec<DiagnosticResource>,
     pub interval_seconds: u64,
@@ -221,6 +224,9 @@ impl Default for Settings {
             mixed_port: None,
             udp: false,
             engine_mode: EngineMode::default(),
+            routing: crate::routing::Routing::default(),
+            services: Vec::new(),
+            geo_dir: None,
             check_url: PRESETS[0].1.into(),
             diagnostic_urls: Vec::new(),
             interval_seconds: 30,
@@ -346,6 +352,7 @@ impl Settings {
             );
         }
         validate_ports(self.ports())?;
+        crate::routing::validate(self)?;
         ensure!(
             !self.udp
                 || (self.listen_address.is_loopback()
@@ -404,6 +411,12 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u64>,
     pub changes: Vec<(String, bool)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub service_direct: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub service_was_direct: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -418,9 +431,22 @@ pub struct NodeHealth {
     pub failures: u32,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceState {
+    pub active: Option<String>,
+    pub preferred: Option<String>,
+    pub available: bool,
+    pub direct: bool,
+    pub checked_at: u64,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    pub services: BTreeMap<String, ServiceState>,
+    pub pending_services: Vec<Event>,
+    pub service_attempted_at: Option<u64>,
     pub active: Option<String>,
     pub status: String,
     pub last_probe: Option<bool>,

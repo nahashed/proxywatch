@@ -5,7 +5,7 @@ use crate::{
     engine::authenticated_proxy,
     relay::Route,
     runtime_text::message,
-    storage::{Paths, Settings},
+    storage::{Paths, ProxyAuth, Settings},
     subscription::Node,
 };
 use anyhow::{Context, Result, ensure};
@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
-    net::TcpStream,
+    net::{SocketAddr, TcpStream},
     process::Child,
     sync::Mutex,
     thread,
@@ -28,12 +28,14 @@ pub struct Single {
     api: Api,
     registry: Registry,
     route: Route,
-    selected: Mutex<String>,
+    selected: Mutex<BTreeMap<String, String>>,
+    services: BTreeMap<usize, bool>,
 }
 
 impl Single {
     pub fn start(paths: &Paths, settings: &Settings, nodes: &[Node]) -> Result<Self> {
-        let api = Api::new(paths, &settings.xray_binary)?;
+        let mut api = Api::new(paths, &settings.xray_binary)?;
+        api.geo_dir = settings.geo_dir.clone();
         let mut plan = Plan::prepare(settings, nodes, &Registry::new())?;
         let (route, config) = plan.configure(settings, &api.socket)?;
         plan.release();
@@ -43,7 +45,14 @@ impl Single {
             api,
             registry: plan.registry,
             route,
-            selected: Mutex::new(String::new()),
+            selected: Mutex::new(BTreeMap::new()),
+            services: settings
+                .services
+                .iter()
+                .enumerate()
+                .filter(|(_, service)| service.own_route)
+                .map(|(index, service)| (index, service.allow_direct))
+                .collect(),
         };
         let start = Instant::now();
         loop {
@@ -77,8 +86,16 @@ impl Single {
             .filter(|tag| !plan.registry.contains_key(*tag))
             .map(String::as_str)
             .collect();
-        if obsolete.contains(&self.selected.get_mut().unwrap().as_str()) {
-            self.select(None)?;
+        let retired: Vec<_> = self
+            .selected
+            .get_mut()
+            .unwrap()
+            .iter()
+            .filter(|(_, tag)| obsolete.contains(&tag.as_str()))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in retired {
+            self.override_route(&name, "block".to_owned())?;
         }
         if !plan.outbounds.is_empty() {
             self.api
@@ -123,10 +140,28 @@ impl Single {
             Some(node) => self.registered(node)?,
             None => "block".to_owned(),
         };
+        self.override_route("main", tag)
+    }
+
+    pub fn select_service(&self, index: usize, node: Option<&Node>, direct: bool) -> Result<()> {
+        let allow_direct = *self
+            .services
+            .get(&index)
+            .context(message!(invalid_service_domains))?;
+        let tag = match (node, direct) {
+            (Some(node), false) => self.registered(node)?,
+            (None, true) if allow_direct => "direct".to_owned(),
+            (None, false) => "block".to_owned(),
+            _ => anyhow::bail!(message!(invalid_service_domains)),
+        };
+        self.override_route(&crate::routing::service_tag(index), tag)
+    }
+
+    fn override_route(&self, name: &str, tag: String) -> Result<()> {
         let mut selected = self.selected.lock().unwrap();
-        if *selected != tag {
-            self.api.call("bo", &["-b", "main", &tag], None)?;
-            *selected = tag;
+        if selected.get(name) != Some(&tag) {
+            self.api.call("bo", &["-b", name, &tag], None)?;
+            selected.insert(name.to_owned(), tag);
         }
         Ok(())
     }
@@ -171,10 +206,14 @@ impl Single {
         Ok(totals)
     }
 
-    pub fn client(&self, node: &Node) -> Option<Client> {
+    pub fn probe_endpoint(&self, node: &Node) -> Option<(SocketAddr, ProxyAuth)> {
         let probe = self.registry.get(&self.registered(node).ok()?)?;
-        let proxy =
-            authenticated_proxy(&format!("http://{}", probe.address), Some(&probe.auth)).ok()?;
+        Some((probe.address, probe.auth.clone()))
+    }
+
+    pub fn client(&self, node: &Node) -> Option<Client> {
+        let (address, auth) = self.probe_endpoint(node)?;
+        let proxy = authenticated_proxy(&format!("http://{address}"), Some(&auth)).ok()?;
         // Each blocking Client owns a runtime thread. Build only for the nodes
         // currently being checked instead of one per subscription entry.
         Client::builder()

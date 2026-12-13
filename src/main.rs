@@ -10,6 +10,7 @@ mod monitor;
 mod notifications;
 mod profile;
 mod relay;
+mod routing;
 mod runtime_text;
 mod server_time;
 mod share_link;

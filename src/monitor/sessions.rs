@@ -111,6 +111,9 @@ impl Pool {
                     self.fallback = false;
                     self.single = Some(engine);
                 }
+                Err(_) if crate::routing::requires_single(settings) => {
+                    eprintln!("{}", message!(routing_blocked));
+                }
                 Err(_) if !self.fallback => {
                     self.fallback = true;
                     eprintln!("{}", message!(single_fallback));

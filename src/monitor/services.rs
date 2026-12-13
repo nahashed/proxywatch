@@ -1,0 +1,360 @@
+use super::{Event, Node, Session, Settings, State, now};
+use crate::{engine, routing::Service, single::Single, storage::ServiceState};
+use anyhow::Result;
+use reqwest::{blocking::Client, redirect::Policy};
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const PARALLELISM: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Node(usize),
+    Direct,
+}
+
+#[derive(Default)]
+struct Scan {
+    preferred: Option<usize>,
+    candidates: VecDeque<usize>,
+    reserves: VecDeque<usize>,
+    allow_direct: bool,
+    pending: usize,
+    best: Option<(Duration, usize)>,
+    direct: bool,
+}
+
+impl Scan {
+    fn new(
+        service: &Service,
+        previous: Option<&ServiceState>,
+        nodes: &[Node],
+        settings: &Settings,
+        active: Option<&Node>,
+        shared: bool,
+    ) -> Self {
+        let mut scan = Self::default();
+        let index = |name: &str| {
+            nodes
+                .iter()
+                .position(|n| n.name == name && settings.allows_node(name))
+        };
+        if service.own_route {
+            scan.preferred = previous
+                .and_then(|s| s.preferred.as_deref())
+                .and_then(index);
+        }
+        let Some(current) = active.and_then(|n| index(&n.name).filter(|&i| nodes[i] == *n)) else {
+            return scan;
+        };
+        if !service.own_route {
+            scan.candidates.push_back(current);
+            return scan;
+        }
+        if !shared {
+            return scan;
+        }
+        scan.allow_direct = service.allow_direct;
+        // Warm checks need only the preferred node and, during failover, the active reserve.
+        // A cold scan measures the entire permitted inventory before fixing the priority.
+        if let Some(preferred) = scan.preferred {
+            scan.candidates.push_back(preferred);
+            if let Some(current) = previous.and_then(|s| s.active.as_deref()).and_then(index)
+                && current != preferred
+            {
+                scan.candidates.push_back(current);
+            }
+        }
+        for (i, node) in nodes.iter().enumerate() {
+            if settings.allows_node(&node.name) && !scan.candidates.contains(&i) {
+                scan.reserves.push_back(i);
+            }
+        }
+        scan.advance();
+        scan
+    }
+
+    fn advance(&mut self) {
+        if self.pending == 0 && self.candidates.is_empty() && self.best.is_none() {
+            std::mem::swap(&mut self.candidates, &mut self.reserves);
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.pending == 0
+            && self.candidates.is_empty()
+            && (self.best.is_some() || self.reserves.is_empty() && !self.allow_direct)
+    }
+
+    fn take(&mut self) -> Option<Target> {
+        let target = if let Some(i) = self.candidates.pop_front() {
+            Target::Node(i)
+        } else if self.pending == 0
+            && self.best.is_none()
+            && self.reserves.is_empty()
+            && self.allow_direct
+        {
+            self.allow_direct = false;
+            Target::Direct
+        } else {
+            return None;
+        };
+        self.pending += 1;
+        Some(target)
+    }
+
+    fn complete(&mut self, target: Target, elapsed: Option<Duration>) {
+        self.pending -= 1;
+        if let Some(duration) = elapsed {
+            match target {
+                Target::Node(i) => {
+                    let rank = |(latency, index)| (Some(index) != self.preferred, latency, index);
+                    if self
+                        .best
+                        .is_none_or(|best| rank((duration, i)) < rank(best))
+                    {
+                        self.best = Some((duration, i));
+                    }
+                }
+                Target::Direct => self.direct = true,
+            }
+        }
+        self.advance();
+    }
+
+    fn result(&self, nodes: &[Node], own_route: bool, at: u64) -> ServiceState {
+        let name = |i: usize| nodes[i].name.clone();
+        let selected = self.best.map(|(_, i)| i);
+        ServiceState {
+            active: selected.map(name),
+            direct: self.direct,
+            available: selected.is_some() || self.direct,
+            checked_at: at,
+            preferred: if own_route {
+                self.preferred.or(selected).map(name)
+            } else {
+                None
+            },
+        }
+    }
+}
+
+fn change(service: &Service, old: Option<&ServiceState>, new: &ServiceState) -> Option<Event> {
+    if !service.own_route {
+        return None;
+    }
+    let old = old?;
+    (old.active != new.active || old.direct != new.direct || old.available != new.available).then(
+        || Event {
+            at: new.checked_at,
+            kind: "service_route".into(),
+            service: Some(service.name.clone()),
+            from: old.active.clone(),
+            to: new.active.clone(),
+            service_direct: new.direct,
+            service_was_direct: old.direct,
+            ..Event::default()
+        },
+    )
+}
+
+struct Task {
+    service: Option<usize>,
+    target: Target,
+    result: mpsc::Receiver<Option<Duration>>,
+}
+
+impl Task {
+    fn spawn(
+        index: usize,
+        target: Target,
+        client: Option<Client>,
+        url: String,
+        timeout: Duration,
+        wake: Option<mpsc::SyncSender<()>>,
+    ) -> Result<Self> {
+        let (send, result) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("proxywatch-service".into())
+            .spawn(move || {
+                let latency = client.and_then(|client| {
+                    let started = Instant::now();
+                    engine::probe(&client, &url, timeout).ok()?;
+                    Some(started.elapsed())
+                });
+                let _ = send.send(latency);
+                if let Some(wake) = wake {
+                    let _ = wake.try_send(());
+                }
+            })?;
+        Ok(Self {
+            service: Some(index),
+            target,
+            result,
+        })
+    }
+}
+
+struct Schedule {
+    at: Instant,
+    scan: Option<Scan>,
+    reapply: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Services {
+    schedules: Vec<Schedule>,
+    tasks: Vec<Task>,
+    cursor: usize,
+    wake: Option<mpsc::SyncSender<()>>,
+}
+
+impl Services {
+    pub(super) fn with_wake(wake: mpsc::SyncSender<()>) -> Self {
+        Self {
+            wake: Some(wake),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn next(&self) -> Option<Instant> {
+        let fallback = (self.wake.is_none() && !self.tasks.is_empty())
+            .then(|| Instant::now() + Duration::from_millis(100));
+        self.schedules
+            .iter()
+            .filter(|slot| slot.scan.is_none())
+            .map(|slot| slot.at)
+            .chain(fallback)
+            .min()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check(
+        &mut self,
+        state: &mut State,
+        settings: &Settings,
+        single: Option<&Single>,
+        nodes: &[Node],
+        active: Option<&Session>,
+        stop: &AtomicBool,
+        reset: bool,
+    ) -> Result<Vec<Event>> {
+        let mut events = Vec::new();
+        if stop.load(Ordering::Relaxed) {
+            return Ok(events);
+        }
+        let tick = Instant::now();
+        if reset || self.schedules.len() != settings.services.len() {
+            // Ignore late replies from the old inventory but retain their concurrency slots.
+            for task in &mut self.tasks {
+                task.service = None;
+            }
+            self.schedules = settings
+                .services
+                .iter()
+                .map(|_| Schedule {
+                    at: tick,
+                    scan: None,
+                    reapply: true,
+                })
+                .collect();
+            state
+                .services
+                .retain(|name, _| settings.services.iter().any(|s| s.name == *name));
+            self.cursor = 0;
+        }
+        self.tasks.retain(|task| {
+            let result = match task.result.try_recv() {
+                Ok(delay) => delay,
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            };
+            if let Some(index) = task.service {
+                self.schedules[index]
+                    .scan
+                    .as_mut()
+                    .expect("pending service scan")
+                    .complete(task.target, result);
+            }
+            false
+        });
+
+        for (index, slot) in self.schedules.iter_mut().enumerate() {
+            if slot.at > tick {
+                continue;
+            }
+            let service = &settings.services[index];
+            let previous = state.services.get(&service.name);
+            let scan = slot.scan.get_or_insert_with(|| {
+                Scan::new(
+                    service,
+                    previous,
+                    nodes,
+                    settings,
+                    active.map(|s| &s.node),
+                    single.is_some(),
+                )
+            });
+            if !scan.finished() {
+                continue;
+            }
+            let status = scan.result(nodes, service.own_route, now()?);
+            let event = change(service, previous, &status);
+            if service.own_route
+                && (slot.reapply || event.is_some() || previous.is_none())
+                && let Some(single) = single
+            {
+                single.select_service(index, scan.best.map(|(_, i)| &nodes[i]), status.direct)?;
+            }
+            events.extend(event);
+            state.services.insert(service.name.clone(), status);
+            slot.scan = None;
+            slot.reapply = false;
+            slot.at = Instant::now() + Duration::from_secs(service.interval_seconds);
+        }
+
+        // Rotate between services so a large inventory cannot starve short diagnostic checks.
+        let count = self.schedules.len();
+        let mut skipped = 0;
+        while self.tasks.len() < PARALLELISM && skipped < count && !stop.load(Ordering::Relaxed) {
+            let index = self.cursor;
+            self.cursor = (self.cursor + 1) % count;
+            let Some(target) = self.schedules[index].scan.as_mut().and_then(Scan::take) else {
+                skipped += 1;
+                continue;
+            };
+            skipped = 0;
+            let client = match target {
+                Target::Node(i) => match active {
+                    Some(session) if session.node == nodes[i] => Some(session.client.clone()),
+                    _ => single.and_then(|s| s.client(&nodes[i])),
+                },
+                Target::Direct => Client::builder()
+                    .no_proxy()
+                    .redirect(Policy::none())
+                    .build()
+                    .ok(),
+            };
+            self.tasks.push(Task::spawn(
+                index,
+                target,
+                client,
+                settings.services[index].check_url.clone(),
+                Duration::from_secs(settings.timeout_seconds),
+                self.wake.clone(),
+            )?);
+        }
+        Ok(events)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/services.rs"]
+mod tests;
