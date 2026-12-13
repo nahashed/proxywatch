@@ -12,6 +12,7 @@ mod profile;
 mod relay;
 mod runtime_text;
 mod server_time;
+mod stop;
 mod storage;
 mod subscription;
 mod subscription_hwid;
@@ -77,6 +78,8 @@ enum Command {
     ActivateSystemService,
     #[command(about = text().run, help_template = template("run"))]
     Run,
+    #[command(about = text().stop, help_template = template("stop"))]
+    Stop,
     #[command(about = text().tui, help_template = template("tui"))]
     Tui,
     #[command(about = text().configure, help_template = template("configure"))]
@@ -93,7 +96,7 @@ enum Command {
     },
     #[command(about = text().help_command, help_template = template("help"))]
     Help {
-        #[arg(value_parser = ["run", "tui", "configure", "status", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
+        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
         command: Option<String>,
     },
 }
@@ -162,6 +165,11 @@ fn execute(arguments: Arguments) -> Result<()> {
         ),
         Command::Configure { merge, .. } => {
             automation::configure(&writable_paths()?, std::io::stdin().lock(), merge)
+        }
+        Command::Stop => {
+            let paths = storage::Paths::resolve(arguments.directory.clone())?;
+            println!("{}", stop::request(&paths, arguments.directory.is_some())?);
+            Ok(())
         }
         Command::Run => monitor::run(&writable_paths()?),
         Command::Tui => interface::run(&writable_paths()?, arguments.directory.is_some()),

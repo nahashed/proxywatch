@@ -120,18 +120,21 @@ pub fn parse(bytes: &[u8]) -> Result<Subscription> {
     Ok(result)
 }
 
+pub fn valid_node_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= 150
+        && !name.chars().any(|character| {
+            character.is_control()
+                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
 fn convert(value: &Value) -> NodeResult<Node> {
     let fields = value
         .as_object()
         .ok_or_else(|| node_error!(invalid_entry))?;
     let name = text(fields, "name")?;
-    require!(
-        !name.trim().is_empty()
-            && name.chars().count() <= 150
-            && !name.chars().any(|character| character.is_control()
-                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')),
-        invalid_node_name
-    );
+    require!(valid_node_name(name), invalid_node_name);
     let server = text(fields, "server")?;
     let port = value["port"]
         .as_u64()

@@ -62,7 +62,11 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
         ui.set_language(settings.language);
         ui.screen("Proxywatch")?;
         let state = paths.load_state()?;
-        ui.status(&settings, &state)?;
+        let service =
+            crate::user_service::UserService::installed(paths.directory(), explicit_directory);
+        let running =
+            crate::stop::running(paths)? || service.as_ref().is_some_and(|s| !s.stopped());
+        ui.status(&settings, &state, running)?;
         let mut actions = vec![
             tui!(ui.language, refresh),
             tui!(ui.language, nodes),
@@ -77,6 +81,17 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
             }
             actions.push(tui!(ui.language, resolve_ports));
         }
+        let control_index = actions.len();
+        if running {
+            actions.push(tui!(ui.language, stop_monitor));
+        } else if issues.is_empty() {
+            actions.push(if service.is_some() {
+                tui!(ui.language, start_service)
+            } else {
+                tui!(ui.language, start_terminal)
+            });
+        }
+        let close_index = actions.len();
         actions.push(tui!(ui.language, close));
         match ui.select(tui!(ui.language, action), &actions, 0)? {
             Some(0) => (),
@@ -100,9 +115,36 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
                     PortAction::Back | PortAction::Applied => (),
                 }
             }
+            Some(index) if index == control_index && index != close_index => {
+                if running {
+                    if ui.confirm(tui!(ui.language, confirm_stop), false)? {
+                        match crate::stop::request(paths, explicit_directory) {
+                            Ok(message) => ui.line(message)?,
+                            Err(error) => ui.line(&error.to_string())?,
+                        }
+                        ui.pause()?;
+                    }
+                } else if let Some(service) = service {
+                    if !service.start() {
+                        ui.line(tui!(ui.language, start_failed))?;
+                        ui.pause()?;
+                    }
+                } else if ui.confirm(tui!(ui.language, run_in_terminal), true)? {
+                    run_in_terminal(paths, explicit_directory)?;
+                }
+            }
             _ => return Ok(()),
         }
     }
+}
+
+fn run_in_terminal(paths: &Paths, explicit_directory: bool) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    if explicit_directory {
+        command.arg("--directory").arg(paths.directory());
+    }
+    Err(command.arg("run").exec().into())
 }
 
 enum PortAction {
@@ -258,6 +300,7 @@ impl Interface {
             self.screen(tui!(self.language, settings_title))?;
             self.line(&display_text(&settings.instance_name))?;
             self.line(&ports_label(settings.http_port, settings.socks_port))?;
+            self.show_node_selection(&settings)?;
             self.line(&tui!(
                 self.language,
                 check_summary,
@@ -281,6 +324,7 @@ impl Interface {
                     tui!(self.language, xray_path),
                     tui!(self.language, identity),
                     tui!(self.language, language_choice),
+                    tui!(self.language, node_selection),
                     tui!(self.language, discard),
                 ],
                 0,
@@ -312,6 +356,7 @@ impl Interface {
                         settings.language = language;
                     }
                 }
+                Some(8) => self.node_selection(paths, &mut settings)?,
                 _ => return Ok(false),
             }
         }
@@ -409,11 +454,7 @@ impl Interface {
             None if self.installer_setup && first_setup && xray_ready => {
                 self.line(tui!(self.language, saved_without_service))?;
                 if self.confirm(tui!(self.language, run_in_terminal), false)? {
-                    use std::os::unix::process::CommandExt;
-                    let error = std::process::Command::new(std::env::current_exe()?)
-                        .arg("run")
-                        .exec();
-                    return Err(error.into());
+                    run_in_terminal(paths, self.explicit_directory)?;
                 }
                 self.line(&tui!(self.language, run_later, foreground_command(None)))?;
             }
@@ -736,6 +777,98 @@ impl Interface {
         };
         settings.subscription_url = subscription_url;
         settings.subscription_hwid = subscription_hwid;
+        Ok(())
+    }
+
+    fn node_selection(&self, paths: &Paths, settings: &mut Settings) -> Result<()> {
+        let language = self.language;
+        let mode = if settings.fixed_node.is_some() {
+            2
+        } else {
+            usize::from(!settings.excluded_nodes.is_empty())
+        };
+        let Some(choice) = self.select(
+            tui!(language, node_selection),
+            &[
+                tui!(language, use_all_nodes),
+                tui!(language, exclude_nodes),
+                tui!(language, fix_node),
+            ],
+            mode,
+        )?
+        else {
+            return Ok(());
+        };
+        if choice == 0 {
+            settings.fixed_node = None;
+            settings.excluded_nodes.clear();
+            return Ok(());
+        }
+
+        let inventory = match crate::monitor::cached_subscription(paths, settings)? {
+            Some(data) => data,
+            None => match crate::subscription::fetch(
+                &settings.subscription_url,
+                &settings.subscription_hwid,
+            ) {
+                Ok(data) => data,
+                Err(error) => {
+                    self.line(&error.to_string())?;
+                    return self.pause();
+                }
+            },
+        };
+        let mut names: Vec<_> = inventory.nodes.into_iter().map(|node| node.name).collect();
+        // Keep saved selections editable when the provider temporarily removes a node.
+        for saved in settings.fixed_node.iter().chain(&settings.excluded_nodes) {
+            if !names.contains(saved) {
+                names.push(saved.clone());
+            }
+        }
+        if names.is_empty() {
+            self.line(tui!(language, no_subscription_nodes))?;
+            return self.pause();
+        }
+        if choice == 2 {
+            let default = names
+                .iter()
+                .position(|name| Some(name) == settings.fixed_node.as_ref())
+                .unwrap_or(0);
+            if let Some(i) = self.select(tui!(language, fixed_prompt), &names, default)? {
+                settings.excluded_nodes.retain(|name| name != &names[i]);
+                settings.fixed_node = Some(names[i].clone());
+            }
+        } else {
+            let (height, width) = self.terminal.size();
+            let labels: Vec<_> = names.iter().map(|name| menu_line(name, width)).collect();
+            let defaults: Vec<_> = names
+                .iter()
+                .map(|name| settings.excluded_nodes.contains(name))
+                .collect();
+            if let Some(indices) = MultiSelect::with_theme(&self.theme)
+                .with_prompt(tui!(language, excluded_prompt))
+                .items(&labels)
+                .defaults(&defaults)
+                .max_length(usize::from(height.saturating_sub(5).clamp(1, 12)))
+                .interact_on_opt(&self.terminal)?
+            {
+                settings.fixed_node = None;
+                settings.excluded_nodes = indices.into_iter().map(|i| names[i].clone()).collect();
+            }
+        }
+        Ok(())
+    }
+
+    fn show_node_selection(&self, settings: &Settings) -> Result<()> {
+        if let Some(name) = &settings.fixed_node {
+            self.line(&tui!(self.language, fixed_summary, display_text(name)))?;
+        } else if !settings.excluded_nodes.is_empty() {
+            self.line(&tui!(
+                self.language,
+                excluded_summary,
+                settings.excluded_nodes.len()
+            ))?;
+        }
         Ok(())
     }
 
@@ -1064,19 +1197,21 @@ impl Interface {
         Ok(())
     }
 
-    fn status(&self, settings: &Settings, state: &State) -> Result<()> {
+    fn status(&self, settings: &Settings, state: &State, running: bool) -> Result<()> {
         self.line(&display_text(&settings.instance_name))?;
         self.line(&ports_label(settings.http_port, settings.socks_port))?;
+        self.show_node_selection(settings)?;
         if state.updated_at == 0 {
             self.line(tui!(self.language, no_state))?;
             return Ok(());
         }
         let status = match state.status.as_str() {
+            _ if !running => tui!(self.language, stopped),
             "starting" => tui!(self.language, starting),
             "healthy" => tui!(self.language, healthy),
             "degraded" => tui!(self.language, degraded),
             "outage" => tui!(self.language, outage),
-            "stopped" => tui!(self.language, stopped),
+            "stopped" => tui!(self.language, starting),
             _ => tui!(self.language, unknown),
         };
         self.line(&tui!(

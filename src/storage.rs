@@ -94,6 +94,8 @@ pub struct Settings {
     pub instance_description: String,
     pub subscription_url: String,
     pub subscription_hwid: crate::subscription_identity::HwidMode,
+    pub fixed_node: Option<String>,
+    pub excluded_nodes: Vec<String>,
     pub http_port: Option<u16>,
     pub socks_port: Option<u16>,
     pub check_url: String,
@@ -122,6 +124,8 @@ impl Default for Settings {
             instance_description: String::new(),
             subscription_url: String::new(),
             subscription_hwid: crate::subscription_identity::HwidMode::default(),
+            fixed_node: None,
+            excluded_nodes: Vec::new(),
             http_port: Some(10809),
             socks_port: Some(10808),
             check_url: PRESETS[0].1.into(),
@@ -149,6 +153,11 @@ fn valid_label(value: &str, limit: usize) -> bool {
 }
 
 impl Settings {
+    pub fn allows_node(&self, name: &str) -> bool {
+        self.fixed_node.as_deref().is_none_or(|fixed| fixed == name)
+            && !self.excluded_nodes.iter().any(|excluded| excluded == name)
+    }
+
     // Pre-existing configurations with a malformed Telegram token can still use SMTP.
     pub fn validate_for_save(&self) -> Result<()> {
         self.validate()?;
@@ -164,6 +173,16 @@ impl Settings {
                 && valid_label(&self.instance_name, 64)
                 && valid_label(&self.instance_description, 160),
             message!(invalid_labels)
+        );
+        let mut names = std::collections::HashSet::new();
+        ensure!(
+            self.excluded_nodes.len() <= 512
+                && self
+                    .fixed_node
+                    .iter()
+                    .chain(&self.excluded_nodes)
+                    .all(|name| crate::subscription::valid_node_name(name) && names.insert(name)),
+            message!(invalid_node_selection)
         );
         self.subscription_hwid.validate()?;
         crate::subscription::subscription_url(

@@ -93,6 +93,13 @@ pub fn external_bind_issues(
     {
         return issues;
     }
+    if let Some(bound) = crate::stop::bound_ports(paths) {
+        issues.retain(|issue| {
+            issue.kind != io::ErrorKind::AddrInUse || !bound.contains(&Some(issue.port))
+        });
+        return issues;
+    }
+    // Older monitors have no control endpoint. Linux can still verify their open sockets.
     let pid = lock_owner_pid(paths).or_else(|| {
         UserService::installed(paths.directory(), explicit_directory)
             .filter(|service| service.active())
@@ -171,7 +178,11 @@ pub fn verify_route(settings: &Settings) -> Result<()> {
     let interrupt = InterruptGuard::begin()?;
     let subscription = subscription::fetch(&settings.subscription_url, &settings.subscription_hwid)
         .map_err(|_| anyhow!(message!(handover_probe)))?;
-    for node in &subscription.nodes {
+    for node in subscription
+        .nodes
+        .iter()
+        .filter(|node| settings.allows_node(&node.name))
+    {
         ensure!(!interrupt.interrupted(), message!(handover_probe));
         let Ok(engine) = Engine::start(settings, node) else {
             continue;

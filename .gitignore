@@ -8,3 +8,4 @@
 /delivery.json
 /subscription.json
 /daemon.lock
+/daemon.stop

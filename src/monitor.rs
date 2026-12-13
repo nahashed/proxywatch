@@ -32,6 +32,13 @@ impl Cache {
     }
 }
 
+pub fn cached_subscription(paths: &Paths, settings: &Settings) -> Result<Option<Subscription>> {
+    Ok(paths
+        .read::<Cache>("subscription.json")?
+        .filter(|cache| cache.matches(&settings.subscription_url, &settings.subscription_hwid))
+        .map(|cache| cache.data))
+}
+
 fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
@@ -158,6 +165,7 @@ struct Current<E> {
 
 struct Round<'a> {
     nodes: &'a [Node],
+    settings: &'a Settings,
     scan_reserves: bool,
     threshold: u32,
     stop: &'a AtomicBool,
@@ -179,10 +187,15 @@ impl Round<'_> {
             .map(|(name, health)| (name.clone(), health.available))
             .collect();
         let previous_preference = state.preferred.clone();
+        let mut ordered: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|node| self.settings.allows_node(&node.name))
+            .collect();
         state
             .nodes
-            .retain(|name, _| self.nodes.iter().any(|node| node.name == *name));
-        for node in self.nodes {
+            .retain(|name, _| ordered.iter().any(|node| node.name == *name));
+        for node in &ordered {
             state.nodes.entry(node.name.clone()).or_default();
         }
         if state
@@ -194,7 +207,7 @@ impl Round<'_> {
         }
         let mut checked = None;
         if let Some(current) = active {
-            let keep = if self.nodes.contains(&current.node) {
+            let keep = if ordered.contains(&&current.node) {
                 let health = state.nodes.entry(current.node.name.clone()).or_default();
                 checked = Some(current.node.name.clone());
                 observe(
@@ -215,7 +228,6 @@ impl Round<'_> {
         let needs_route = active.is_none();
         let full = needs_route || self.scan_reserves || state.preferred.is_none();
         let mut best: Option<(Current<E>, u64)> = None;
-        let mut ordered: Vec<_> = self.nodes.iter().collect();
         ordered.sort_by_key(|node| {
             (
                 state.preferred.as_ref() != Some(&node.name),
@@ -494,12 +506,19 @@ impl NotificationSchedule {
 }
 
 pub fn run(paths: &Paths) -> Result<()> {
-    let _lock = paths.lock()?;
+    let lock = paths.lock()?;
+    lock.set_len(0)?;
     let mut settings = paths.load_settings()?;
     crate::xray_binary::select_for_run(&mut settings.xray_binary);
     let timeout = Duration::from_secs(settings.timeout_seconds);
     let stop = Arc::new(AtomicBool::new(false));
     let (wake, sleep) = mpsc::sync_channel(1);
+    let stop_flag = Arc::clone(&stop);
+    let stop_wake = wake.clone();
+    let _stop_endpoint = crate::stop::Endpoint::listen(paths, move || {
+        stop_flag.store(true, Ordering::Relaxed);
+        let _ = stop_wake.try_send(());
+    })?;
     let interrupted = Arc::clone(&stop);
     ctrlc::set_handler(move || {
         interrupted.store(true, Ordering::Relaxed);
@@ -507,11 +526,20 @@ pub fn run(paths: &Paths) -> Result<()> {
     })
     .context(message!(install_signal_handler))?;
     let relay = Relay::open(settings.http_port, settings.socks_port)?;
+    serde_json::to_writer(&lock, &[settings.http_port, settings.socks_port])?;
     let mut state = paths.load_state()?;
-    let mut data = paths
-        .read::<Cache>("subscription.json")?
-        .filter(|cache| cache.matches(&settings.subscription_url, &settings.subscription_hwid))
-        .map(|c| c.data);
+    // The first refresh can take time. Do not advertise a previous route outside the new policy.
+    state.nodes.retain(|name, _| settings.allows_node(name));
+    state.preferred = state.preferred.filter(|name| settings.allows_node(name));
+    if state
+        .active
+        .as_deref()
+        .is_some_and(|name| !settings.allows_node(name))
+    {
+        state.active = None;
+        state.last_probe = None;
+    }
+    let mut data = cached_subscription(paths, &settings)?;
     let cached_route = data
         .as_ref()
         .and_then(|subscription| {
@@ -577,6 +605,7 @@ pub fn run(paths: &Paths) -> Result<()> {
             state.skipped = data.as_ref().map_or_else(Vec::new, |d| d.skipped.clone());
             let full = Round {
                 nodes,
+                settings: &settings,
                 scan_reserves: tick >= probes.reserves,
                 threshold: settings.failure_threshold,
                 stop: &stop,
@@ -677,6 +706,7 @@ mod tests {
 
     #[derive(Default)]
     struct Scenario {
+        settings: Settings,
         state: State,
         active: Option<Current<String>>,
         routes: Vec<Option<String>>,
@@ -698,6 +728,7 @@ mod tests {
             self.probes.clear();
             Round {
                 nodes: &inventory,
+                settings: &self.settings,
                 scan_reserves: full,
                 threshold: 2,
                 stop: &AtomicBool::new(false),
@@ -823,6 +854,55 @@ mod tests {
             assert_eq!(scenario.state.pending[0].kind, kind);
             assert_eq!(scenario.state.pending[0].changes.len(), 3);
         }
+    }
+
+    #[test]
+    fn exclusions_filter_probes_failover_and_refreshed_inventory() {
+        let mut scenario = Scenario::default();
+        let healthy = [
+            ("excluded", Some(1)),
+            ("allowed", Some(3)),
+            ("backup", Some(4)),
+        ];
+        scenario.check(&healthy, true);
+        scenario.settings.excluded_nodes = vec!["excluded".into()];
+        scenario.check(&healthy, true);
+        assert_eq!(scenario.state.active.as_deref(), Some("allowed"));
+        assert!(!scenario.probes.iter().any(|name| name == "excluded"));
+        assert!(!scenario.state.nodes.contains_key("excluded"));
+        scenario.check(&[("excluded", Some(1)), ("backup", Some(4))], true);
+        assert_eq!(scenario.state.active.as_deref(), Some("backup"));
+        scenario.check(&[("excluded", Some(1))], true);
+        assert!(scenario.state.outage && scenario.probes.is_empty());
+        assert_eq!(scenario.routes.last(), Some(&None));
+        scenario.check(&[("excluded", Some(1)), ("new", Some(5))], true);
+        assert_eq!(scenario.state.active.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn missing_or_failed_fixed_node_never_falls_back() {
+        let mut scenario = Scenario::default();
+        scenario.settings.fixed_node = Some("fixed".into());
+        let healthy = [("other", Some(1)), ("fixed", Some(50))];
+        scenario.check(&healthy, true);
+        assert_eq!(scenario.probes, ["fixed"]);
+        assert_eq!(scenario.state.active.as_deref(), Some("fixed"));
+        let failed = [("other", Some(1)), ("fixed", None)];
+        scenario.check(&failed, false);
+        scenario.check(&failed, false);
+        assert!(scenario.state.outage && scenario.state.active.is_none());
+        scenario.check(&[("renamed", Some(1))], true);
+        assert!(scenario.state.outage && scenario.probes.is_empty());
+        scenario.check(&healthy, true);
+        assert_eq!(scenario.probes, ["fixed"]);
+        assert_eq!(scenario.state.active.as_deref(), Some("fixed"));
+        assert!(
+            scenario
+                .routes
+                .iter()
+                .flatten()
+                .all(|route| route == "fixed")
+        );
     }
 
     #[test]

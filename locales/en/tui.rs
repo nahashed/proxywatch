@@ -5,6 +5,11 @@ macro_rules! tui_en {
     (nodes) => { "Nodes" };
     (history) => { "Event history" };
     (settings) => { "Settings" };
+    (stop_monitor) => { "Stop Proxywatch" };
+    (confirm_stop) => { "Stop Proxywatch and close its local proxy ports?" };
+    (start_service) => { "Start the Proxywatch service" };
+    (start_terminal) => { "Run Proxywatch in this terminal" };
+    (start_failed) => { "Could not start the Proxywatch service. Check the service status." };
     (close) => { "Close menu" };
     (yes) => { "Yes" };
     (no) => { "No" };
@@ -24,6 +29,15 @@ macro_rules! tui_en {
     (check_summary) => { "Check {} · every {} s · failure threshold {}" };
     (save) => { "Save" };
     (subscription) => { "Subscription" };
+    (node_selection) => { "Route selection" };
+    (use_all_nodes) => { "Automatic, use all nodes" };
+    (exclude_nodes) => { "Automatic, exclude selected nodes" };
+    (fix_node) => { "Use a single fixed node" };
+    (fixed_prompt) => { "Choose the only node allowed to carry traffic" };
+    (excluded_prompt) => { "Exclude nodes (Space to mark, Enter to save selection)" };
+    (fixed_summary) => { "Fixed route: {}" };
+    (excluded_summary) => { "Excluded nodes: {}" };
+    (no_subscription_nodes) => { "The subscription contains no supported nodes." };
     (local_ports) => { "Local ports" };
     (checks) => { "Checks and intervals" };
     (notifications) => { "Notifications" };

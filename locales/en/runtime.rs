@@ -76,6 +76,7 @@ macro_rules! text {
     (invalid_quic_rate) => { "Invalid QUIC bandwidth" };
     (unknown_quic_unit) => { "Unknown QUIC bandwidth unit" };
     (unknown_fingerprint) => { "Unknown or unsupported fingerprint for Xray 26.7.28" };
+    (invalid_node_selection) => { "Use unique subscription node names. A fixed node cannot also be excluded." };
     (invalid_labels) => { "Use up to 64 characters for the name and 160 for the description. Omit links and control characters." };
     (invalid_urls) => { "Use complete HTTP(S) URLs for the subscription and probes." };
     (enable_listener) => { "Enable at least one local listener" };

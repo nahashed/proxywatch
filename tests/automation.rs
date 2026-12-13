@@ -63,6 +63,46 @@ fn configure_is_atomic_and_errors_do_not_echo_input() -> Result<()> {
 }
 
 #[test]
+fn route_selection_merges_atomically_with_legacy_settings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let file = path.join("settings.json");
+    fs::write(
+        &file,
+        br#"{"subscription_url":"https://example.invalid/sub","socks_port":17808}"#,
+    )?;
+    let merge = ["configure", "--stdin", "--merge"];
+    for patch in [
+        json!({"excluded_nodes":["blocked"]}),
+        json!({"fixed_node":"pinned"}),
+        json!({"fixed_node":null}),
+    ] {
+        assert!(
+            cli(path, &merge, &serde_json::to_vec(&patch)?)?
+                .status
+                .success()
+        );
+        let saved: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        assert_eq!(saved["excluded_nodes"], json!(["blocked"]));
+        assert_eq!(saved["fixed_node"], patch["fixed_node"]);
+        assert_eq!(saved["socks_port"], 17808);
+    }
+    let before = fs::read(&file)?;
+    for invalid in [
+        json!({"fixed_node":"blocked"}),
+        json!({"fixed_node":" "}),
+        json!({"excluded_nodes":["secret-canary","secret-canary"]}),
+        json!({"excluded_nodes":["secret-canary\n"]}),
+    ] {
+        let output = cli(path, &merge, &serde_json::to_vec(&invalid)?)?;
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("secret-canary"));
+        assert_eq!(fs::read(&file)?, before);
+    }
+    Ok(())
+}
+
+#[test]
 fn diagnostic_intervals_accept_legacy_urls_and_validate_edits() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path();
