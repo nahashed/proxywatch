@@ -139,7 +139,7 @@ impl Wizard {
     pub fn first_save(&mut self) -> Result<()> {
         self.choose("Русский", "k\r")?;
         self.choose(
-            "Mihomo YAML subscription URL",
+            "Subscription URL or node link",
             &format!("http://127.0.0.1:{DIRECT}/sub\r"),
         )?;
         for label in [

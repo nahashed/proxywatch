@@ -12,6 +12,7 @@ use crate::{
         DiagnosticResource, MAX_DIAGNOSTIC_INTERVAL_SECONDS, PRESETS, Paths, Settings, Smtp, State,
         Telegram,
     },
+    subscription::{Format, SkippedNode},
     subscription_identity::HwidMode,
 };
 
@@ -280,7 +281,18 @@ impl Interface {
             xray_binary: crate::xray_binary::setup_binary(),
             ..Settings::default()
         };
-        self.subscription(&mut settings)?;
+        let source = self.secret(tui!(self.language, first_source), "")?;
+        let source = source.trim();
+        if source.split_once("://").is_some_and(|(scheme, _)| {
+            !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http")
+        }) {
+            settings.manual_links.push(source.to_owned());
+        } else {
+            settings.subscription_url = source.to_owned();
+            if !self.hwid(&mut settings)? {
+                return Ok(false);
+            }
+        }
         self.identity(&mut settings)?;
         if !self.ports(&mut settings)? || !self.checks(&mut settings)? {
             return Ok(false);
@@ -741,10 +753,142 @@ impl Interface {
     }
 
     fn subscription(&self, settings: &mut Settings) -> Result<()> {
-        let subscription_url = self.secret(
-            tui!(self.language, subscription_url),
-            &settings.subscription_url,
-        )?;
+        let language = self.language;
+        let formats = [
+            Format::Auto,
+            Format::Mihomo,
+            Format::XrayJson,
+            Format::Links,
+        ];
+        let labels = [
+            tui!(language, detect_format),
+            "Mihomo YAML",
+            "Xray JSON",
+            tui!(language, link_format),
+        ];
+        loop {
+            let selected = match settings.subscription_format {
+                Format::Auto => 0,
+                Format::Mihomo => 1,
+                Format::XrayJson => 2,
+                Format::Links => 3,
+            };
+            let url_label = if settings.subscription_url.is_empty() {
+                tui!(language, add_subscription)
+            } else {
+                tui!(language, subscription_url)
+            };
+            let mut options = vec![
+                tui!(language, links_count, settings.manual_links.len()),
+                url_label.to_owned(),
+            ];
+            if !settings.subscription_url.is_empty() {
+                let agent = if settings.subscription_user_agent.is_some() {
+                    tui!(language, custom_agent)
+                } else {
+                    tui!(language, default_agent)
+                };
+                options.extend([
+                    tui!(language, format_summary, labels[selected]),
+                    tui!(
+                        language,
+                        fallback_count,
+                        settings.fallback_subscription_urls.len()
+                    ),
+                    format!("User-Agent · {agent}"),
+                    "HWID".to_owned(),
+                    tui!(language, remove_subscription).to_owned(),
+                ]);
+            }
+            options.push(tui!(language, return_to_settings).to_owned());
+            self.screen(tui!(language, subscription))?;
+            let Some(index) = self.select(tui!(language, action), &options, 0)? else {
+                return Ok(());
+            };
+            if index == options.len() - 1 {
+                return Ok(());
+            }
+            match index {
+                0 => self.source_list(tui!(language, node_link), &mut settings.manual_links)?,
+                1 => {
+                    let url =
+                        self.secret(tui!(language, subscription_url), &settings.subscription_url)?;
+                    if url.trim() != settings.subscription_url && self.hwid(settings)? {
+                        settings.subscription_url = url.trim().to_owned();
+                    }
+                }
+                2 => {
+                    if let Some(i) =
+                        self.select(tui!(language, format_choice), &labels, selected)?
+                    {
+                        settings.subscription_format = formats[i];
+                    }
+                }
+                3 => self.source_list(
+                    tui!(language, fallback_url),
+                    &mut settings.fallback_subscription_urls,
+                )?,
+                4 => {
+                    let value = Password::with_theme(&self.theme)
+                        .with_prompt(tui!(language, agent_prompt))
+                        .allow_empty_password(true)
+                        .interact_on(&self.terminal)?;
+                    settings.subscription_user_agent =
+                        (!value.trim().is_empty()).then(|| value.trim().to_owned());
+                }
+                5 => {
+                    self.hwid(settings)?;
+                }
+                6 => {
+                    if self.confirm(tui!(language, confirm_remove_subscription), false)? {
+                        settings.subscription_url.clear();
+                        settings.fallback_subscription_urls.clear();
+                        settings.subscription_user_agent = None;
+                        settings.subscription_format = Format::Auto;
+                        settings.subscription_hwid = HwidMode::default();
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn source_list(&self, title: &str, values: &mut Vec<String>) -> Result<()> {
+        let language = self.language;
+        loop {
+            let mut options = vec![tui!(language, add_source).to_owned()];
+            for index in 1..=values.len() {
+                options.push(format!("{title} {index}"));
+            }
+            options.push(tui!(language, back).to_owned());
+            let Some(index) = self.select(title, &options, 0)? else {
+                return Ok(());
+            };
+            if index == 0 {
+                values.push(self.secret(title, "")?.trim().to_owned());
+            } else if index > values.len() {
+                return Ok(());
+            } else {
+                let actions = [
+                    tui!(language, replace_source),
+                    tui!(language, remove_source),
+                    tui!(language, back),
+                ];
+                match self.select(&options[index], &actions, 0)? {
+                    Some(0) => {
+                        let item = &mut values[index - 1];
+                        *item = self.secret(title, item)?.trim().to_owned();
+                    }
+                    Some(1) => {
+                        values.remove(index - 1);
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+
+    fn hwid(&self, settings: &mut Settings) -> Result<bool> {
         let default = match settings.subscription_hwid {
             HwidMode::Toggle(false) => 0,
             HwidMode::Toggle(true) => 1,
@@ -760,7 +904,7 @@ impl Interface {
             default,
         )?
         else {
-            return Ok(());
+            return Ok(false);
         };
         let subscription_hwid = match choice {
             0 => HwidMode::Toggle(false),
@@ -775,9 +919,8 @@ impl Interface {
             }
             _ => unreachable!(),
         };
-        settings.subscription_url = subscription_url;
         settings.subscription_hwid = subscription_hwid;
-        Ok(())
+        Ok(true)
     }
 
     fn node_selection(&self, paths: &Paths, settings: &mut Settings) -> Result<()> {
@@ -1266,14 +1409,12 @@ impl Interface {
             self.line(&tui!(self.language, panel_notice, display_text(notice)))?;
         }
         for reason in &state.skipped {
-            let detail = display_text(&reason.text(self.language));
-            let line = match reason {
-                crate::subscription::SkippedNode::Warning { .. } => {
-                    tui!(self.language, warning_entry, detail)
-                }
-                _ => tui!(self.language, skipped_entry, detail),
-            };
-            self.line(&line)?;
+            let text = display_text(&reason.text(self.language));
+            if matches!(reason, SkippedNode::Warning { .. }) {
+                self.line(&tui!(self.language, warning_entry, text))?;
+            } else {
+                self.line(&tui!(self.language, skipped_entry, text))?;
+            }
         }
         Ok(())
     }
