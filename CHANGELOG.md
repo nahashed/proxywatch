@@ -4,6 +4,7 @@
 
 ## [0.7.0](https://github.com/nahashed/proxywatch/releases/tag/v0.7.0)
 
+- Fixed a readiness race during parallel startup. Internal port reservations no longer accept connections before Xray starts listening.
 - Change the selected node, refresh the subscription and follow live events with the local API or `pwch select`, `pwch refresh` and `pwch events`.
 - Pin a service to a node, pause automatic changes to the main route or check a URL through selected nodes.
 - Stream events over SSE, receive signed webhooks with SQLite-backed retries and export Prometheus metrics. The API defaults to an owner-only Unix socket.

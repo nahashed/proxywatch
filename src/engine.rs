@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Proxy, Url, blocking::Client, redirect::Policy};
 use std::{
     io::{Seek, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -34,10 +34,24 @@ pub(crate) fn authenticated_proxy(url: &str, auth: Option<&ProxyAuth>) -> Result
     })
 }
 
+// A listener inherited by a concurrent fork can survive until exec, even with
+// CLOEXEC. Reserve the address without listening so readiness probes cannot
+// connect to our own reservation before Xray has opened its inbound.
+pub(crate) fn reserve_port() -> Result<(socket2::Socket, SocketAddr)> {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+    socket.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())?;
+    let address = socket
+        .local_addr()?
+        .as_socket()
+        .context(message!(prepare_xray))?;
+    Ok((socket, address))
+}
+
 impl Engine {
     pub fn start(settings: &Settings, node: &Node) -> Result<Self> {
         let timeout = Duration::from_secs(settings.timeout_seconds);
-        let reserve = |_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+        let reserve = |_| reserve_port();
         let http_listener = settings
             .http_port
             .map(reserve)
@@ -53,18 +67,9 @@ impl Engine {
             .map(reserve)
             .transpose()
             .context(message!(reserve_mixed))?;
-        let http = http_listener
-            .as_ref()
-            .map(TcpListener::local_addr)
-            .transpose()?;
-        let socks = socks_listener
-            .as_ref()
-            .map(TcpListener::local_addr)
-            .transpose()?;
-        let mixed = mixed_listener
-            .as_ref()
-            .map(TcpListener::local_addr)
-            .transpose()?;
+        let http = http_listener.as_ref().map(|(_, address)| *address);
+        let socks = socks_listener.as_ref().map(|(_, address)| *address);
+        let mixed = mixed_listener.as_ref().map(|(_, address)| *address);
         let endpoints = [http, socks, mixed];
         let mut config = listener_config(
             node,

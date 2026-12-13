@@ -202,3 +202,17 @@ fn authenticated_udp_associate_advertises_a_loopback_socket_on_both_listeners() 
     }
     Ok(())
 }
+
+#[test]
+fn reserved_port_cannot_signal_readiness_before_xray_binds() -> Result<()> {
+    use std::net::{TcpListener, TcpStream};
+    let (reservation, address) = crate::engine::reserve_port()?;
+    let inherited = reservation.try_clone()?;
+    drop(reservation);
+    assert!(TcpListener::bind(address).is_err());
+    assert!(TcpStream::connect(address).is_err());
+    drop(inherited);
+    let _listener = TcpListener::bind(address)?;
+    assert!(TcpStream::connect(address).is_ok());
+    Ok(())
+}

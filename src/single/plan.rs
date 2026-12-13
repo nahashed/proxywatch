@@ -12,10 +12,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
-};
+use std::{collections::BTreeMap, net::SocketAddr};
 
 #[derive(Clone)]
 pub(super) struct Probe {
@@ -53,13 +50,12 @@ pub(super) struct Plan {
     pub inbounds: Vec<Value>,
     pub outbounds: Vec<Value>,
     pub rules: Vec<Value>,
-    reservations: Vec<TcpListener>,
+    reservations: Vec<socket2::Socket>,
 }
 
 impl Plan {
     fn reserve(&mut self) -> Result<SocketAddr> {
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context(message!(prepare_xray))?;
-        let address = socket.local_addr()?;
+        let (socket, address) = crate::engine::reserve_port().context(message!(prepare_xray))?;
         self.reservations.push(socket);
         Ok(address)
     }
