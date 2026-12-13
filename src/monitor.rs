@@ -2,7 +2,7 @@ use crate::runtime_text::message;
 use crate::{
     engine::Engine,
     notifications,
-    relay::Relay,
+    relay::{Drain, Relay},
     storage::{DiagnosticResource, Event, NodeHealth, NotificationMode, Paths, Settings, State},
     subscription::{self, Node, Subscription},
 };
@@ -189,6 +189,15 @@ struct Current<E> {
     engine: E,
 }
 
+fn can_drain(node: &Node, inventory: &[Node], settings: &Settings, state: &State) -> bool {
+    settings.allows_node(&node.name)
+        && inventory.contains(node)
+        && state
+            .nodes
+            .get(&node.name)
+            .is_some_and(|health| health.available == Some(true))
+}
+
 struct Round<'a> {
     nodes: &'a [Node],
     settings: &'a Settings,
@@ -204,7 +213,7 @@ impl Round<'_> {
         active: &mut Option<Current<E>>,
         mut probe_active: impl FnMut(&E) -> Option<u64>,
         mut probe_new: impl FnMut(&Node) -> Option<Measurement<E>>,
-        mut set_route: impl FnMut(Option<&E>) -> Result<()>,
+        mut set_route: impl FnMut(Option<&E>, Option<Current<E>>) -> Result<()>,
         clock: impl Fn() -> Result<u64>,
     ) -> Result<bool> {
         let before = state
@@ -247,7 +256,8 @@ impl Round<'_> {
                 false
             };
             if !keep {
-                set_route(None)?;
+                // Failed or revoked routes must never enter the drain queue.
+                set_route(None, None)?;
                 active.take();
             }
         }
@@ -287,7 +297,7 @@ impl Round<'_> {
                 if let Some(preferred) = &state.preferred {
                     // A known priority lets us restore traffic before the remaining probes finish.
                     if active.is_none() || preferred == &node.name {
-                        set_route(Some(&measured.engine))?;
+                        set_route(Some(&measured.engine), active.take())?;
                         *active = Some(Current {
                             node: node.clone(),
                             engine: measured.engine,
@@ -329,7 +339,7 @@ impl Round<'_> {
         if let Some((candidate, _)) = best
             && (active.is_none() || state.preferred.as_ref() == Some(&candidate.node.name))
         {
-            set_route(Some(&candidate.engine))?;
+            set_route(Some(&candidate.engine), active.take())?;
             *active = Some(candidate);
         }
         record(
@@ -551,8 +561,18 @@ pub fn run(paths: &Paths) -> Result<()> {
         let _ = wake.try_send(());
     })
     .context(message!(install_signal_handler))?;
-    let relay = Relay::open(settings.http_port, settings.socks_port)?;
-    serde_json::to_writer(&lock, &[settings.http_port, settings.socks_port])?;
+    let relay = Relay::open(
+        settings.listen_address,
+        settings.http_port,
+        settings.socks_port,
+    )?;
+    serde_json::to_writer(
+        &lock,
+        &(
+            settings.listen_address,
+            [settings.http_port, settings.socks_port],
+        ),
+    )?;
     let mut state = paths.load_state()?;
     // The first refresh can take time. Do not advertise a previous route outside the new policy.
     state.nodes.retain(|name, _| settings.allows_node(name));
@@ -601,6 +621,8 @@ pub fn run(paths: &Paths) -> Result<()> {
     };
     let mut refresh = Instant::now();
     let mut active: Option<Current<Engine>> = None;
+    let mut draining: Vec<(Node, Drain)> = Vec::new();
+    let drain_timeout = Duration::from_secs(settings.drain_seconds);
     let mut previously_failed_refresh = false;
     while !stop.load(Ordering::Relaxed) {
         if Instant::now() >= refresh {
@@ -660,6 +682,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         let tick = Instant::now();
         if tick >= probes.next_round() {
             let nodes = data.as_ref().map_or(&[][..], |d| d.nodes.as_slice());
+            draining.retain(|(node, task)| {
+                !task.finished() && can_drain(node, nodes, &settings, &state)
+            });
             if let Some(current) = &data {
                 state.skipped.clone_from(&current.skipped);
             }
@@ -679,9 +704,20 @@ pub fn run(paths: &Paths) -> Result<()> {
                     let latency = latency(&engine, &settings.check_url, timeout)?;
                     Some(Measurement { engine, latency })
                 },
-                |engine| relay.set(engine.map(|engine| engine.route)),
+                |engine, previous| {
+                    let retired = relay.set(engine.map(|engine| engine.route))?;
+                    if let (Some(current), Some(retired)) = (previous, retired)
+                        && let Some(task) = retired.drain(current.engine, drain_timeout)
+                    {
+                        draining.push((current.node, task));
+                    }
+                    Ok(())
+                },
                 now,
             )?;
+            draining.retain(|(node, task)| {
+                !task.finished() && can_drain(node, nodes, &settings, &state)
+            });
             if stop.load(Ordering::Relaxed) {
                 state = paths.load_state()?;
                 break;
@@ -735,6 +771,7 @@ pub fn run(paths: &Paths) -> Result<()> {
         }
     }
     relay.set(None)?;
+    drop(draining);
     drop(active);
     state.status = "stopped".into();
     state.updated_at = now()?;
@@ -789,6 +826,7 @@ mod tests {
         state: State,
         active: Option<Current<String>>,
         routes: Vec<Option<String>>,
+        retired: Vec<String>,
         probes: Vec<String>,
         tick: u64,
     }
@@ -823,7 +861,10 @@ mod tests {
                         latency,
                     })
                 },
-                |route| {
+                |route, previous| {
+                    if let Some(current) = previous {
+                        self.retired.push(current.engine);
+                    }
                     self.routes.push(route.cloned());
                     Ok(())
                 },
@@ -864,6 +905,7 @@ mod tests {
         assert!(scenario.probes.is_empty());
         scenario.check(&failed, false);
         assert_eq!(scenario.state.active.as_deref(), Some("backup"));
+        assert!(scenario.retired.is_empty());
         assert_eq!(scenario.probes, ["backup", "standby"]);
         let event = scenario.state.history.last().unwrap();
         assert_eq!(event.kind, "switch");
@@ -875,9 +917,52 @@ mod tests {
         assert_eq!(scenario.state.active.as_deref(), Some("primary"));
         let event = scenario.state.history.last().unwrap();
         assert_eq!(event.kind, "failback");
+        assert_eq!(scenario.retired, ["backup"]);
         assert_eq!(event.changes, [("primary".into(), true)]);
         scenario.check(&healthy, true);
         assert_eq!(scenario.state.history.len(), 3);
+    }
+
+    #[test]
+    fn retired_routes_require_an_unchanged_allowed_healthy_profile() {
+        let mut scenario = Scenario::default();
+        let both = [("A", Some(1)), ("B", Some(2))];
+        scenario.check(&both, true);
+        let first = scenario.active.as_ref().unwrap().node.clone();
+        assert!(can_drain(
+            &first,
+            std::slice::from_ref(&first),
+            &scenario.settings,
+            &scenario.state
+        ));
+        assert!(!can_drain(&first, &[], &scenario.settings, &scenario.state));
+        let changed = Node {
+            name: first.name.clone(),
+            outbound: serde_json::json!({}),
+        };
+        assert!(!can_drain(
+            &first,
+            &[changed],
+            &scenario.settings,
+            &scenario.state
+        ));
+        scenario.settings.excluded_nodes = vec![first.name.clone()];
+        assert!(!can_drain(
+            &first,
+            std::slice::from_ref(&first),
+            &scenario.settings,
+            &scenario.state
+        ));
+        scenario.check(&both, true);
+        assert!(scenario.retired.is_empty());
+        scenario.settings.excluded_nodes.clear();
+        scenario.check(&[("A", None), ("B", Some(2))], true);
+        assert!(!can_drain(
+            &first,
+            std::slice::from_ref(&first),
+            &scenario.settings,
+            &scenario.state
+        ));
     }
 
     #[test]
@@ -992,6 +1077,7 @@ mod tests {
         assert_eq!(scenario.state.preferred.as_deref(), Some("C"));
         assert_eq!(scenario.state.history.last().unwrap().kind, "switch");
         assert!(!scenario.state.nodes.contains_key("A"));
+        assert!(scenario.retired.is_empty());
     }
 }
 

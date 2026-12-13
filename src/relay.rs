@@ -2,12 +2,14 @@ use crate::runtime_text::message;
 use anyhow::{Context, Result, ensure};
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{IpAddr, SocketAddr, TcpListener},
     thread,
+    time::Duration,
 };
 use tokio::{
     io::copy_bidirectional,
     net::TcpStream,
+    runtime::Handle,
     sync::{oneshot, watch},
     task::JoinSet,
 };
@@ -18,8 +20,49 @@ pub struct Route {
     pub socks: Option<SocketAddr>,
 }
 
+struct Slot {
+    route: Route,
+    clients: watch::Sender<()>,
+}
+
+pub struct Retired {
+    clients: watch::Sender<()>,
+    runtime: Handle,
+}
+
+// Dropping this token forces a retired route to close before its deadline.
+pub struct Drain(oneshot::Sender<()>);
+
+impl Drain {
+    pub fn finished(&self) -> bool {
+        self.0.is_closed()
+    }
+}
+
+impl Retired {
+    pub fn drain(self, engine: impl Send + 'static, timeout: Duration) -> Option<Drain> {
+        if timeout.is_zero() || self.clients.is_closed() {
+            return None;
+        }
+        let (cancel, cancelled) = oneshot::channel();
+        // The monitor can be blocked probing a long list of reserves. Keep the deadline
+        // on the relay runtime and reap the child off the socket I/O thread.
+        self.runtime.spawn(async move {
+            tokio::select! {
+                _ = self.clients.closed() => {}
+                _ = tokio::time::sleep(timeout) => {}
+                _ = cancelled => {}
+            }
+            drop(self.clients);
+            tokio::task::spawn_blocking(move || drop(engine));
+        });
+        Some(Drain(cancel))
+    }
+}
+
 pub struct Relay {
-    route: watch::Sender<Option<Route>>,
+    route: watch::Sender<Option<Slot>>,
+    runtime: Handle,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
 }
@@ -27,7 +70,7 @@ pub struct Relay {
 async fn serve(
     listener: TcpListener,
     http: bool,
-    route: watch::Receiver<Option<Route>>,
+    route: watch::Receiver<Option<Slot>>,
 ) -> io::Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let mut clients = JoinSet::new();
@@ -35,11 +78,22 @@ async fn serve(
         tokio::select! {
             accepted = listener.accept() => {
                 let (mut client, _) = accepted?;
-                if let Some(endpoint) = route.borrow().and_then(|route| if http { route.http } else { route.socks }) {
+                // Subscribe under the route lock so a swap cannot miss this connection.
+                let selected = route.borrow().as_ref().and_then(|slot| {
+                    let endpoint = if http { slot.route.http } else { slot.route.socks }?;
+                    Some((endpoint, slot.clients.subscribe()))
+                });
+                if let Some((endpoint, mut lease)) = selected {
                     clients.spawn(async move {
-                        let mut upstream = TcpStream::connect(endpoint).await?;
-                        copy_bidirectional(&mut client, &mut upstream).await?;
-                        io::Result::Ok(())
+                        tokio::select! {
+                            biased;
+                            _ = lease.changed() => Ok(()),
+                            result = async {
+                                let mut upstream = TcpStream::connect(endpoint).await?;
+                                copy_bidirectional(&mut client, &mut upstream).await?;
+                                io::Result::Ok(())
+                            } => result,
+                        }
                     });
                 }
             }
@@ -54,19 +108,24 @@ async fn serve(
 }
 
 impl Relay {
-    pub fn open(http: Option<u16>, socks: Option<u16>) -> Result<Self> {
+    pub fn open(address: IpAddr, http: Option<u16>, socks: Option<u16>) -> Result<Self> {
         let mut listeners = Vec::new();
         for (port, is_http) in [(http, true), (socks, false)] {
             if let Some(port) = port {
-                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                let listener = TcpListener::bind((address, port))
                     .with_context(|| message!(port_unavailable, port))?;
                 listener.set_nonblocking(true)?;
                 listeners.push((listener, is_http));
             }
         }
+        Self::start(listeners)
+    }
+
+    fn start(listeners: Vec<(TcpListener, bool)>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        let handle = runtime.handle().clone();
         let (route, changes) = watch::channel(None);
         let (stop, stopped) = oneshot::channel();
         let worker = thread::Builder::new().name("proxywatch-relay".into()).spawn(move || runtime.block_on(async move {
@@ -81,18 +140,25 @@ impl Relay {
         }))?;
         Ok(Self {
             route,
+            runtime: handle,
             stop: Some(stop),
             worker: Some(worker),
         })
     }
 
-    pub fn set(&self, route: Option<Route>) -> Result<()> {
+    pub fn set(&self, route: Option<Route>) -> Result<Option<Retired>> {
         ensure!(
             !self.worker.as_ref().is_some_and(|w| w.is_finished()),
             message!(listeners_stopped)
         );
-        self.route.send_replace(route);
-        Ok(())
+        let slot = route.map(|route| Slot {
+            route,
+            clients: watch::channel(()).0,
+        });
+        Ok(self.route.send_replace(slot).map(|slot| Retired {
+            clients: slot.clients,
+            runtime: self.runtime.clone(),
+        }))
     }
 }
 
@@ -108,3 +174,7 @@ impl Drop for Relay {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/relay.rs"]
+mod tests;

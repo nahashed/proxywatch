@@ -1,0 +1,133 @@
+use super::*;
+use std::{
+    io::{Read, Write},
+    net::{Ipv4Addr, TcpStream},
+    sync::mpsc,
+    time::Instant,
+};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+fn listener() -> io::Result<TcpListener> {
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+fn route(proxy: &TcpListener) -> io::Result<Route> {
+    let address = Some(proxy.local_addr()?);
+    Ok(Route {
+        http: address,
+        socks: address,
+    })
+}
+
+fn connect(front: SocketAddr, backend: &TcpListener) -> io::Result<(TcpStream, TcpStream)> {
+    let client = TcpStream::connect_timeout(&front, WAIT)?;
+    let until = Instant::now() + WAIT;
+    let upstream = loop {
+        match backend.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    upstream.set_nonblocking(false)?;
+    for socket in [&client, &upstream] {
+        socket.set_read_timeout(Some(WAIT))?;
+        socket.set_write_timeout(Some(WAIT))?;
+    }
+    Ok((client, upstream))
+}
+
+fn transfer((client, upstream): &mut (TcpStream, TcpStream), byte: u8) -> io::Result<()> {
+    let mut buf = [0];
+    client.write_all(&[byte])?;
+    upstream.read_exact(&mut buf)?;
+    assert_eq!(buf[0], byte);
+    upstream.write_all(&[byte + 1])?;
+    client.read_exact(&mut buf)?;
+    assert_eq!(buf[0], byte + 1);
+    Ok(())
+}
+
+#[test]
+fn old_http_and_socks_sessions_survive_until_the_last_client_leaves() -> Result<()> {
+    let http = listener()?;
+    let socks = listener()?;
+    let http_address = http.local_addr()?;
+    let socks_address = socks.local_addr()?;
+    let relay = Relay::start(vec![(http, true), (socks, false)])?;
+    let first = listener()?;
+    let second = listener()?;
+    relay.set(Some(route(&first)?))?;
+    let mut old_http = connect(http_address, &first)?;
+    let mut old_socks = connect(socks_address, &first)?;
+    transfer(&mut old_http, 1)?;
+    let (engine, retired) = mpsc::channel::<()>();
+    let _drain = relay
+        .set(Some(route(&second)?))?
+        .unwrap()
+        .drain(engine, WAIT)
+        .unwrap();
+    let mut new_http = connect(http_address, &second)?;
+    let mut new_socks = connect(socks_address, &second)?;
+    transfer(&mut new_http, 2)?;
+    transfer(&mut new_socks, 3)?;
+    transfer(&mut old_http, 4)?;
+    drop(old_http);
+    transfer(&mut old_socks, 5)?;
+    assert_eq!(retired.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(old_socks);
+    assert_eq!(
+        retired.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    transfer(&mut new_http, 6)?;
+    Ok(())
+}
+
+#[test]
+fn timeout_cancellation_and_shutdown_close_both_halves_even_on_idle_clients() -> Result<()> {
+    for case in ["disabled", "deadline", "revoked", "shutdown"] {
+        let http = listener()?;
+        let front = http.local_addr()?;
+        let relay = Relay::start(vec![(http, true)])?;
+        let first = listener()?;
+        relay.set(Some(route(&first)?))?;
+        let (mut client, mut upstream) = connect(front, &first)?;
+        let timeout = match case {
+            "disabled" => Duration::ZERO,
+            "deadline" => Duration::from_millis(30),
+            _ => Duration::from_secs(600),
+        };
+        let (engine, retired) = mpsc::channel::<()>();
+        let drain = relay.set(None)?.unwrap().drain(engine, timeout);
+        assert_eq!(drain.is_none(), case == "disabled");
+        match case {
+            "revoked" => drop(drain),
+            "shutdown" => drop(relay),
+            _ => (),
+        }
+        assert_eq!(
+            retired.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            "{case}"
+        );
+        for socket in [&mut client, &mut upstream] {
+            assert_eq!(socket.read(&mut [0])?, 0, "{case}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unused_route_needs_no_grace_period() -> Result<()> {
+    let relay = Relay::open(Ipv4Addr::LOCALHOST.into(), Some(0), None)?;
+    let first = listener()?;
+    relay.set(Some(route(&first)?))?;
+    assert!(relay.set(None)?.unwrap().drain((), WAIT).is_none());
+    Ok(())
+}
