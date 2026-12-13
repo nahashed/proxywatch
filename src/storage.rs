@@ -108,6 +108,45 @@ impl ProxyAuth {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RefreshRoute {
+    #[default]
+    Auto,
+    Direct,
+    Proxy,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SubscriptionAlerts {
+    pub expire_days: Vec<u64>,
+    pub traffic_percent: Vec<u64>,
+}
+
+impl Default for SubscriptionAlerts {
+    fn default() -> Self {
+        Self {
+            expire_days: vec![7, 3, 1],
+            traffic_percent: vec![80, 95],
+        }
+    }
+}
+
+impl SubscriptionAlerts {
+    fn valid(&self) -> bool {
+        [(&self.expire_days, 3650), (&self.traffic_percent, 100)]
+            .into_iter()
+            .all(|(values, max)| {
+                values.len() <= 32
+                    && values
+                        .iter()
+                        .enumerate()
+                        .all(|(i, v)| (1..=max).contains(v) && !values[..i].contains(v))
+            })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -133,6 +172,10 @@ pub struct Settings {
     pub reserve_interval_seconds: u64,
     pub failure_threshold: u32,
     pub timeout_seconds: u64,
+    pub honor_profile_update_interval: bool,
+    pub refresh_route: RefreshRoute,
+    pub device_model: Option<String>,
+    pub subscription_alerts: SubscriptionAlerts,
     pub refresh_seconds: u64,
     pub xray_binary: String,
     pub notification_interval_seconds: u64,
@@ -170,6 +213,10 @@ impl Default for Settings {
             reserve_interval_seconds: 900,
             failure_threshold: 3,
             timeout_seconds: 8,
+            honor_profile_update_interval: true,
+            refresh_route: RefreshRoute::Auto,
+            device_model: None,
+            subscription_alerts: SubscriptionAlerts::default(),
             refresh_seconds: 3600,
             xray_binary: crate::xray_binary::default_binary(),
             notification_interval_seconds: 1800,
@@ -231,6 +278,18 @@ impl Settings {
         ensure!(
             self.drain_seconds <= MAX_DRAIN_SECONDS,
             message!(invalid_drain, MAX_DRAIN_SECONDS)
+        );
+        ensure!(
+            self.subscription_alerts.valid(),
+            message!(invalid_subscription_alerts)
+        );
+        ensure!(
+            self.device_model
+                .as_ref()
+                .is_none_or(|model| !model.trim().is_empty()
+                    && model.len() <= 255
+                    && !model.chars().any(char::is_control)),
+            message!(invalid_device_model)
         );
         crate::subscription::validate_sources(self)?;
         for raw in std::iter::once(self.check_url.as_str())
@@ -313,6 +372,10 @@ pub struct Event {
     pub available: usize,
     pub total: usize,
     pub started_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<crate::subscription::Metadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<u64>,
     pub changes: Vec<(String, bool)>,
 }
 
@@ -346,6 +409,8 @@ pub struct State {
     pub pending: Vec<Event>,
     pub notification_attempted_at: Option<u64>,
     pub skipped: Vec<crate::subscription::SkippedNode>,
+    pub subscription: Option<crate::subscription::Metadata>,
+    pub subscription_alerts: crate::monitor::SubscriptionWatch,
     pub subscription_notices: Vec<String>,
 }
 

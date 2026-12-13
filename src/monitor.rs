@@ -1,3 +1,4 @@
+mod subscription_watch;
 use crate::runtime_text::message;
 use crate::{
     engine::Engine,
@@ -17,6 +18,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub use subscription_watch::SubscriptionWatch;
 
 #[derive(Serialize, Deserialize)]
 struct Cache {
@@ -485,6 +487,7 @@ struct NotificationSchedule {
     mode: NotificationMode,
     interval: Duration,
     next: Instant,
+    panel_next: Instant,
 }
 
 impl NotificationSchedule {
@@ -497,20 +500,28 @@ impl NotificationSchedule {
             // Older versions stored each undelivered transition separately.
             state.pending = vec![node_summary(state, timestamp)];
         }
-        let delay = state.notification_attempted_at.map_or(0, |last| {
-            seconds.saturating_sub(timestamp.saturating_sub(last))
-        });
+        let delay = |attempt: Option<u64>| {
+            attempt.map_or(0, |last| {
+                seconds.saturating_sub(timestamp.saturating_sub(last))
+            })
+        };
         Self {
             enabled,
             mode: settings.notification_mode,
             interval: Duration::from_secs(seconds),
-            next: tick + Duration::from_secs(delay),
+            next: tick + Duration::from_secs(delay(state.notification_attempted_at)),
+            panel_next: tick + Duration::from_secs(delay(state.subscription_alerts.attempted_at)),
         }
     }
 
     fn deadline(&self, state: &State) -> Option<Instant> {
-        (self.enabled && (self.mode == NotificationMode::Summary || !state.pending.is_empty()))
-            .then_some(self.next)
+        if !self.enabled {
+            return None;
+        }
+        let nodes = (self.mode == NotificationMode::Summary || !state.pending.is_empty())
+            .then_some(self.next);
+        let panel = (!state.subscription_alerts.pending.is_empty()).then_some(self.panel_next);
+        nodes.into_iter().chain(panel).min()
     }
 
     fn deliver_due(
@@ -519,9 +530,27 @@ impl NotificationSchedule {
         state: &mut State,
         tick: Instant,
         timestamp: u64,
-        send: impl FnOnce(&Event) -> Result<()>,
+        mut send: impl FnMut(&Event) -> Result<()>,
     ) -> Result<()> {
         if self.deadline(state).is_none_or(|deadline| tick < deadline) {
+            return Ok(());
+        }
+        // Subscription alerts must survive node summary coalescing and service restarts.
+        if tick >= self.panel_next && !state.subscription_alerts.pending.is_empty() {
+            state.subscription_alerts.attempted_at = Some(timestamp);
+            self.panel_next = tick + self.interval;
+            paths.save_state(state)?;
+            while let Some(event) = state.subscription_alerts.pending.first() {
+                if send(event).is_err() {
+                    eprintln!("{}", message!(delivery_retry));
+                    break;
+                }
+                state.subscription_alerts.pending.remove(0);
+                paths.save_state(state)?;
+            }
+        }
+        if tick < self.next || (self.mode == NotificationMode::Changes && state.pending.is_empty())
+        {
             return Ok(());
         }
         if self.mode == NotificationMode::Summary || state.pending[0].kind == "snapshot" {
@@ -585,11 +614,22 @@ pub fn run(paths: &Paths) -> Result<()> {
         state.active = None;
         state.last_probe = None;
     }
+    state.restore_watch(&settings);
     let mut data = cached_subscription(paths, &settings)?;
     if data.is_none() {
         state.subscription_notices.clear();
         state.skipped.clear();
     }
+    if data.is_none() && !settings.manual_links.is_empty() {
+        data = Some(Subscription {
+            metadata: None,
+            nodes: subscription::manual_nodes(&settings)?,
+            skipped: Vec::new(),
+        });
+    }
+    let mut bootstrap = data.is_some()
+        && !settings.subscription_url.is_empty()
+        && settings.refresh_route != crate::storage::RefreshRoute::Direct;
     let cached_route = data
         .as_ref()
         .and_then(|subscription| {
@@ -625,9 +665,10 @@ pub fn run(paths: &Paths) -> Result<()> {
     let drain_timeout = Duration::from_secs(settings.drain_seconds);
     let mut previously_failed_refresh = false;
     while !stop.load(Ordering::Relaxed) {
-        if Instant::now() >= refresh {
+        if !bootstrap && Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
-            let fresh = subscription::load(&settings).and_then(|fresh| {
+            let route = active.as_ref().map(|current| current.engine.route);
+            let fresh = subscription::load_via(&settings, route).and_then(|fresh| {
                 if fresh.nodes.is_empty() {
                     if data.is_none() {
                         state.skipped = fresh.skipped;
@@ -641,7 +682,10 @@ pub fn run(paths: &Paths) -> Result<()> {
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes) {
                         probes.reserves = Instant::now();
                     }
-                    let notices = fresh.take_notices();
+                    if let Some(meta) = &fresh.metadata {
+                        delay = meta.refresh_seconds(&settings);
+                    }
+                    let notices = (fresh.take_notices(), fresh.metadata.clone());
                     let cache = Cache {
                         source: settings.subscription_url.clone(),
                         options: source_options(&settings),
@@ -654,12 +698,6 @@ pub fn run(paths: &Paths) -> Result<()> {
                     Some(notices)
                 }
                 Err(error) => {
-                    if data.is_none() && !settings.manual_links.is_empty() {
-                        data = Some(Subscription {
-                            nodes: subscription::manual_nodes(&settings)?,
-                            skipped: state.skipped.clone(),
-                        });
-                    }
                     if !previously_failed_refresh {
                         eprintln!("{} {error}", message!(subscription_retry));
                     }
@@ -668,17 +706,16 @@ pub fn run(paths: &Paths) -> Result<()> {
                     error
                         .downcast::<subscription::PanelNotices>()
                         .ok()
-                        .map(|panel| panel.0)
+                        .map(|panel| (panel.0, panel.1))
                 }
             };
-            if let Some(notices) = notices
-                && notices != state.subscription_notices
-            {
-                state.subscription_notices = notices;
+            if let Some((notices, metadata)) = notices {
+                state.update_panel(&settings, metadata, notices, now()?);
                 paths.save_state(&mut state)?;
             }
             refresh = Instant::now() + Duration::from_secs(delay);
         }
+        bootstrap = false;
         let tick = Instant::now();
         if tick >= probes.next_round() {
             let nodes = data.as_ref().map_or(&[][..], |d| d.nodes.as_slice());
@@ -730,6 +767,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 state.pending.clear();
             }
             state.updated_at = now()?;
+            state.check_expiry(&settings, state.updated_at);
             diagnostics.select_route(
                 active.as_ref().map(|current| &current.node),
                 &mut state,
@@ -1088,3 +1126,7 @@ mod diagnostic_schedule_tests;
 #[cfg(test)]
 #[path = "../tests/unit/notification_schedule.rs"]
 mod notification_schedule_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/subscription_watch.rs"]
+mod subscription_watch_tests;

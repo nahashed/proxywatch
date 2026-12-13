@@ -105,7 +105,7 @@ fn check_panel_notice(cached: bool) -> Result<()> {
     loop {
         let output = command(path).args(["status", "--json"]).output()?;
         let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-        if report["status"] == "outage" {
+        if report["status"] == "outage" && report["subscription_notices"] != json!([]) {
             assert_eq!(report["nodes_total"], usize::from(cached));
             assert_eq!(report["subscription_notices"], json!(["Expired"]));
             break;

@@ -20,5 +20,18 @@
   "utc_event": "1970-01-01 00:03 UTC",
   "utc_start": "1970-01-01 00:01 UTC",
   "server_label": "Server time:",
-  "node_states": "Node status"
+  "node_states": "Node status",
+  "subscription_expiring": "Subscription expiry reminder",
+  "subscription_quota": "Subscription traffic threshold reached",
+  "subscription_rejected": "Subscription rejected this device",
+  "subscription_notice": "Subscription provider notice",
+  "traffic_usage": "Traffic used: 8.5 GiB of 10.0 GiB (85%)",
+  "quota_threshold": "Alert threshold: 80%",
+  "expiry_date": "1970-01-04 00:00 UTC",
+  "expiry_threshold": "Days remaining: 3",
+  "hwid_reached": "Device limit reached.",
+  "hwid_unsupported": "The provider does not support this HWID.",
+  "device_limit": "Device limit: 4",
+  "refill_date": "1970-01-02 00:00 UTC",
+  "notice_hidden": "Open the subscription panel to read the notice."
 }

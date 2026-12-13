@@ -20,5 +20,18 @@
   "utc_event": "01.01.1970 00:03 UTC",
   "utc_start": "01.01.1970 00:01 UTC",
   "server_label": "На сервере:",
-  "node_states": "Состояние узлов"
+  "node_states": "Состояние узлов",
+  "subscription_expiring": "Напоминание о сроке подписки",
+  "subscription_quota": "Достигнут порог расхода трафика",
+  "subscription_rejected": "Сервис подписки отклонил устройство",
+  "subscription_notice": "Сообщение поставщика подписки",
+  "traffic_usage": "Использовано трафика: 8,5 ГиБ из 10,0 ГиБ (85%)",
+  "quota_threshold": "Порог уведомления: 80%",
+  "expiry_date": "04.01.1970 00:00 UTC",
+  "expiry_threshold": "Дней до окончания: 3",
+  "hwid_reached": "Достигнут лимит устройств.",
+  "hwid_unsupported": "Сервис не поддерживает этот HWID.",
+  "device_limit": "Лимит устройств: 4",
+  "refill_date": "02.01.1970 00:00 UTC",
+  "notice_hidden": "Откройте панель подписки, чтобы прочитать сообщение."
 }

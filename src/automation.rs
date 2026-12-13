@@ -59,7 +59,11 @@ pub fn status(paths: &Paths, mut output: impl Write) -> Result<()> {
         "active_is_preferred": state.active.as_ref().zip(state.preferred.as_ref()).map(|(active, preferred)| active == preferred),
         "nodes_total": state.nodes.len(),
         "nodes_available": state.nodes.values().filter(|node| node.available == Some(true)).count(),
-        "pending_notifications": state.pending.len(),
+        "pending_notifications": state.pending.len() + state.subscription_alerts.pending.len(),
+        "subscription": state.subscription.as_ref().map(|meta| json!({
+            "title": meta.title, "expire_at": meta.expire_at, "used_bytes": meta.used_bytes,
+            "total_bytes": meta.total_bytes, "refill_at": meta.refill_at
+        })),
         "subscription_notices": state.subscription_notices,
     });
     serde_json::to_writer(&mut output, &summary).map_err(|_| anyhow!(text().write_status))?;

@@ -10,12 +10,12 @@ use reqwest::Url;
 
 use crate::{
     i18n::Language,
-    notifications::{Alert, event_label, timestamp},
+    notifications::{Alert, event_label, timestamp, traffic_size},
     storage::{
         DiagnosticResource, MAX_DIAGNOSTIC_INTERVAL_SECONDS, MAX_DRAIN_SECONDS, PRESETS, Paths,
-        ProxyAuth, Settings, Smtp, State, Telegram,
+        ProxyAuth, RefreshRoute, Settings, Smtp, State, Telegram,
     },
-    subscription::{Format, SkippedNode},
+    subscription::{Format, Metadata, SkippedNode},
     subscription_identity::HwidMode,
 };
 
@@ -847,6 +847,7 @@ impl Interface {
                     ),
                     format!("User-Agent · {agent}"),
                     "HWID".to_owned(),
+                    tui!(language, subscription_controls).to_owned(),
                     tui!(language, remove_subscription).to_owned(),
                 ]);
             }
@@ -889,17 +890,114 @@ impl Interface {
                 5 => {
                     self.hwid(settings)?;
                 }
-                6 => {
+                6 => self.subscription_controls(settings)?,
+                7 => {
                     if self.confirm(tui!(language, confirm_remove_subscription), false)? {
                         settings.subscription_url.clear();
                         settings.fallback_subscription_urls.clear();
                         settings.subscription_user_agent = None;
                         settings.subscription_format = Format::Auto;
                         settings.subscription_hwid = HwidMode::default();
+                        settings.device_model = None;
                     }
                 }
                 _ => unreachable!(),
             }
+        }
+    }
+
+    fn subscription_controls(&self, settings: &mut Settings) -> Result<()> {
+        let lang = self.language;
+        let routes = [
+            tui!(lang, refresh_auto),
+            tui!(lang, refresh_direct),
+            tui!(lang, refresh_proxy),
+        ];
+        let intervals = [tui!(lang, panel_interval), tui!(lang, local_interval)];
+        loop {
+            self.screen(tui!(lang, subscription_controls))?;
+            let route = match settings.refresh_route {
+                RefreshRoute::Auto => 0,
+                RefreshRoute::Direct => 1,
+                RefreshRoute::Proxy => 2,
+            };
+            let interval = usize::from(!settings.honor_profile_update_interval);
+            let model = if settings.device_model.is_some() {
+                tui!(lang, custom_model)
+            } else {
+                tui!(lang, instance_name)
+            };
+            let items = [
+                tui!(lang, route_summary, routes[route]),
+                tui!(lang, interval_summary, intervals[interval]),
+                tui!(lang, model_summary, model),
+                tui!(
+                    lang,
+                    days_summary,
+                    threshold_label(lang, &settings.subscription_alerts.expire_days)
+                ),
+                tui!(
+                    lang,
+                    traffic_summary,
+                    threshold_label(lang, &settings.subscription_alerts.traffic_percent)
+                ),
+                tui!(lang, back).to_owned(),
+            ];
+            match self.select(tui!(lang, action), &items, 0)? {
+                Some(0) => {
+                    if let Some(i) = self.select(tui!(lang, refresh_choice), &routes, route)? {
+                        settings.refresh_route = match i {
+                            0 => RefreshRoute::Auto,
+                            1 => RefreshRoute::Direct,
+                            _ => RefreshRoute::Proxy,
+                        };
+                    }
+                }
+                Some(1) => {
+                    if let Some(i) =
+                        self.select(tui!(lang, interval_choice), &intervals, interval)?
+                    {
+                        settings.honor_profile_update_interval = i == 0;
+                    }
+                }
+                Some(2) => {
+                    self.line(tui!(lang, model_hint))?;
+                    let value = self.text(tui!(lang, model_prompt), "", true)?;
+                    settings.device_model = (!value.is_empty()).then_some(value);
+                }
+                Some(3) => {
+                    settings.subscription_alerts.expire_days = self.thresholds(
+                        tui!(lang, days_prompt),
+                        &settings.subscription_alerts.expire_days,
+                    )?;
+                }
+                Some(4) => {
+                    settings.subscription_alerts.traffic_percent = self.thresholds(
+                        tui!(lang, traffic_prompt),
+                        &settings.subscription_alerts.traffic_percent,
+                    )?;
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn thresholds(&self, title: &str, current: &[u64]) -> Result<Vec<u64>> {
+        self.line(tui!(self.language, threshold_hint))?;
+        let mut input = threshold_list(current);
+        loop {
+            input = self.text(title, &input, true)?;
+            if input.is_empty() {
+                return Ok(Vec::new());
+            }
+            if let Ok(values) = input
+                .split(',')
+                .map(|v| v.trim().parse::<u64>())
+                .collect::<std::result::Result<Vec<_>, _>>()
+            {
+                return Ok(values);
+            }
+            self.line(tui!(self.language, threshold_error))?;
         }
     }
 
@@ -1000,7 +1098,7 @@ impl Interface {
 
         let inventory = match crate::monitor::cached_subscription(paths, settings)? {
             Some(data) => data,
-            None => match crate::subscription::load(settings) {
+            None => match crate::subscription::load_for_menu(paths, settings) {
                 Ok(data) => data,
                 Err(error) => {
                     self.line(&error.to_string())?;
@@ -1506,8 +1604,15 @@ impl Interface {
                 probe_label(self.language, *passed)
             ))?;
         }
+        if let Some(subscription) = &state.subscription {
+            for line in subscription_lines(self.language, subscription) {
+                self.line(&line)?;
+            }
+        }
         for notice in &state.subscription_notices {
-            self.line(&tui!(self.language, panel_notice, display_text(notice)))?;
+            if let Some(text) = panel_text(notice) {
+                self.line(&tui!(self.language, panel_notice, text))?;
+            }
         }
         for reason in &state.skipped {
             let text = display_text(&reason.text(self.language));
@@ -1648,6 +1753,76 @@ fn service_label(language: Language, scope: crate::user_service::Scope) -> &'sta
 
 fn menu_line(text: &str, width: u16) -> String {
     truncate_str(text, usize::from(width.saturating_sub(4)).max(1), "…").into_owned()
+}
+
+fn threshold_list(values: &[u64]) -> String {
+    values
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn threshold_label(language: Language, values: &[u64]) -> String {
+    if values.is_empty() {
+        tui!(language, thresholds_off).to_owned()
+    } else {
+        threshold_list(values)
+    }
+}
+
+fn panel_text(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let lower = text.to_ascii_lowercase();
+    if text.is_empty()
+        || lower.contains("www.")
+        || lower.contains("base64:")
+        || lower.contains("//")
+        || lower
+            .split_whitespace()
+            .any(|token| token.contains('.') && token.contains('/'))
+        || text.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(display_text(text))
+}
+
+fn subscription_lines(lang: Language, metadata: &Metadata) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(title) = metadata.title.as_deref().and_then(panel_text) {
+        lines.push(tui!(lang, profile_title, title));
+    }
+    let used = metadata.used_bytes.map(|n| traffic_size(lang, n));
+    let total = metadata
+        .total_bytes
+        .filter(|&n| n != 0)
+        .map(|n| traffic_size(lang, n));
+    match (used, total) {
+        (Some(used), Some(total)) => lines.push(tui!(lang, traffic_usage, used, total)),
+        (Some(used), None) => lines.push(tui!(lang, traffic_used, used)),
+        (None, Some(total)) => lines.push(tui!(lang, traffic_limit, total)),
+        _ => (),
+    }
+    if let Some(at) = metadata.expire_at.filter(|&at| at != 0) {
+        lines.push(tui!(lang, expires_at, timestamp(lang, at)));
+    }
+    if let Some(at) = metadata.refill_at.filter(|&at| at != 0) {
+        lines.push(tui!(lang, refills_at, timestamp(lang, at)));
+    }
+    if let Some(limit) = metadata.hwid_limit.filter(|&n| n != 0) {
+        lines.push(tui!(lang, device_limit, limit));
+    }
+    if metadata.hwid_max_devices_reached {
+        lines.push(tui!(lang, device_limit_reached).to_owned());
+    }
+    if metadata.hwid_not_supported {
+        lines.push(tui!(lang, hwid_unsupported).to_owned());
+    }
+    if let Some(text) = metadata.announce.as_deref().and_then(panel_text) {
+        lines.push(tui!(lang, panel_notice, text));
+    }
+    lines
 }
 
 #[cfg(any(target_os = "android", test))]

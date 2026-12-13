@@ -118,6 +118,10 @@ macro_rules! text {
     (open_file) => { "Could not open {}" };
     (lock_unavailable) => { "A service is already running in this directory or the lock file is unavailable" };
     (install_signal_handler) => { "Could not install the shutdown handler" };
+    (refresh_proxy_unavailable) => { "A working proxy is required to refresh this subscription." };
+    (hwid_rejected) => { "The provider rejected this device." };
+    (invalid_subscription_alerts) => { "Use up to 32 distinct thresholds per list, 1 to 3650 days or 1 to 100 percent." };
+    (invalid_device_model) => { "Enter a device model of up to 255 bytes without control characters." };
     (subscription_retry) => { "Could not refresh the subscription. A retry is scheduled." };
     (conflict_invalid_request) => { "Choose distinct nonzero HTTP and SOCKS5 ports on Linux." };
     (conflict_systemctl) => { "systemctl is unavailable at /usr/bin/systemctl." };

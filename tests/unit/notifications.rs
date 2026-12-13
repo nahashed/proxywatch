@@ -436,3 +436,167 @@ fn legacy_malformed_token_falls_back_to_smtp_before_a_telegram_request() -> Resu
     );
     Ok(())
 }
+
+fn subscription_event(kind: &str) -> Event {
+    Event {
+        at: 1,
+        kind: kind.to_owned(),
+        started_at: 120,
+        active: Some("Primary".into()),
+        threshold: match kind {
+            "subscription_quota" => Some(80),
+            "subscription_expiring" => Some(7),
+            _ => None,
+        },
+        subscription: Some(crate::subscription::Metadata {
+            title: Some("Test <b> & team".into()),
+            announce: Some("Heads <up> & team".into()),
+            used_bytes: Some(17 << 29),
+            total_bytes: Some(10 << 30),
+            expire_at: Some(3 * 86_400),
+            refill_at: Some(86_400),
+            hwid_limit: Some(4),
+            hwid_max_devices_reached: true,
+            support_url: Some("https://example.invalid/private-canary".into()),
+            profile_web_page_url: Some("https://example.invalid/private-canary".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn renders_only_relevant_subscription_details_in_both_languages_and_channels() -> Result<()> {
+    for language in [Language::En, Language::Ru] {
+        let expected = test_fixtures::messages(language);
+        let settings = Settings {
+            language,
+            ..Settings::default()
+        };
+        for (kind, fields) in [
+            (
+                "subscription_expiring",
+                &["expiry_date", "expiry_threshold"][..],
+            ),
+            (
+                "subscription_quota",
+                &["traffic_usage", "quota_threshold", "refill_date"],
+            ),
+            ("subscription_rejected", &["device_limit", "hwid_reached"]),
+            ("subscription_notice", &[]),
+        ] {
+            let event = subscription_event(kind);
+            let alert = Alert::from_event(&settings, &event, false)?;
+            let html = alert.html();
+            let plain = alert.text();
+            assert_eq!(visible_html(&html), plain);
+            assert_eq!(alert.summary, expected[kind]);
+            assert!(html.contains("Test &lt;b&gt; &amp; team"));
+            assert!(plain.contains(&expected["event_heading"]));
+            assert!(!plain.contains(&expected["start_heading"]));
+            assert!(!plain.contains(&expected["normal_route"]));
+            assert!(!plain.contains("private-canary"));
+            assert_eq!(
+                html.contains("Heads &lt;up&gt; &amp; team"),
+                kind == "subscription_notice"
+            );
+            for field in fields {
+                assert!(plain.contains(&expected[*field]), "{plain}");
+            }
+        }
+        let mut event = subscription_event("subscription_rejected");
+        let profile = event.subscription.as_mut().unwrap();
+        profile.hwid_max_devices_reached = false;
+        profile.hwid_not_supported = true;
+        let text = Alert::from_event(&settings, &event, false)?.text();
+        assert!(text.contains(&expected["hwid_unsupported"]));
+        assert!(!text.contains(&expected["hwid_reached"]));
+    }
+    Ok(())
+}
+
+#[test]
+fn hides_sensitive_panel_text_in_both_channels() -> Result<()> {
+    let settings = Settings::default();
+    for raw in [
+        "https://example.invalid/private-canary",
+        "example.invalid/private-canary",
+        "base64:private-canary",
+        "hidden\u{202e}private-canary",
+        "hidden\nprivate-canary",
+    ] {
+        let mut event = subscription_event("subscription_notice");
+        let profile = event.subscription.as_mut().unwrap();
+        profile.announce = Some(raw.into());
+        profile.title = Some(raw.into());
+        let alert = Alert::from_event(&settings, &event, false)?;
+        assert!(
+            alert
+                .text()
+                .contains(&test_fixtures::messages(settings.language)["notice_hidden"])
+        );
+        assert!(!alert.text().contains("private-canary"));
+        assert!(!alert.html().contains("private-canary"));
+    }
+    Ok(())
+}
+
+#[test]
+fn routes_subscription_events_in_summary_and_changes_modes() -> Result<()> {
+    use crate::storage::NotificationMode;
+    let client = Client::builder().no_proxy().build()?;
+    for notification_mode in [NotificationMode::Summary, NotificationMode::Changes] {
+        let settings = Settings {
+            notification_mode,
+            telegram: Some(Telegram {
+                token: "fixture".into(),
+                chat_id: "room".into(),
+            }),
+            smtp: Some(Smtp {
+                host: "example.invalid".into(),
+                port: 465,
+                username: String::new(),
+                password: String::new(),
+                from: "from@example.invalid".into(),
+                to: "to@example.invalid".into(),
+            }),
+            ..Settings::default()
+        };
+        for kind in [
+            "subscription_expiring",
+            "subscription_quota",
+            "subscription_rejected",
+            "subscription_notice",
+        ] {
+            let event = subscription_event(kind);
+            let expected = event_label(settings.language, kind).unwrap();
+            let mut telegram_sent = false;
+            let mut mail_sent = false;
+            deliver_with(
+                &settings,
+                &event,
+                Some(&client),
+                |_, actual, alert, _| {
+                    assert!(std::ptr::eq(actual, &client));
+                    assert_eq!(alert.summary, expected);
+                    telegram_sent = true;
+                    Ok(())
+                },
+                |_, _, _| panic!("duplicate email"),
+            )?;
+            deliver_with(
+                &settings,
+                &event,
+                None,
+                |_, _, _, _| panic!("direct Telegram"),
+                |_, alert, _| {
+                    assert_eq!(alert.summary, expected);
+                    mail_sent = true;
+                    Ok(())
+                },
+            )?;
+            assert!(telegram_sent && mail_sent);
+        }
+    }
+    Ok(())
+}

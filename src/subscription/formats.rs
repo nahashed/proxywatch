@@ -128,6 +128,7 @@ pub(super) fn link_node(link: &str) -> NodeResult<Node> {
 
 fn inventory(entries: impl Iterator<Item = NodeResult<Node>>) -> Result<Subscription> {
     let mut result = Subscription {
+        metadata: None,
         nodes: Vec::new(),
         skipped: Vec::new(),
     };

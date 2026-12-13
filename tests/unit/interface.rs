@@ -81,3 +81,52 @@ fn android_setup_suggests_distinct_ephemeral_ports() -> Result<()> {
     assert_ne!(socks, 0);
     Ok(())
 }
+
+#[test]
+fn subscription_status_formats_traffic_and_dates_in_both_languages() {
+    let data = Metadata {
+        title: Some("Test account".into()),
+        used_bytes: Some(1536),
+        total_bytes: Some(2 * 1024 * 1024),
+        expire_at: Some(1_735_689_600),
+        refill_at: Some(1_735_603_200),
+        announce: Some("Renew soon".into()),
+        hwid_max_devices_reached: true,
+        hwid_limit: Some(3),
+        ..Metadata::default()
+    };
+    for (language, usage) in [
+        (Language::En, "1.5 KiB of 2.0 MiB"),
+        (Language::Ru, "1,5 КиБ из 2,0 МиБ"),
+    ] {
+        let output = subscription_lines(language, &data).join("\n");
+        assert!(output.contains(usage));
+        assert!(output.contains("01.01.2025"));
+        assert!(output.contains("31.12.2024"));
+        assert!(output.contains("Renew soon"));
+        assert!(output.contains(tui!(language, device_limit_reached)));
+    }
+}
+
+#[test]
+fn subscription_status_suppresses_private_links_and_empty_dates() {
+    let data = Metadata {
+        title: Some("https://example.invalid/private-canary".into()),
+        announce: Some("base64:???".into()),
+        support_url: Some("https://example.invalid/help".into()),
+        profile_web_page_url: Some("https://example.invalid/private".into()),
+        expire_at: Some(0),
+        total_bytes: Some(0),
+        ..Metadata::default()
+    };
+    for language in [Language::En, Language::Ru] {
+        assert!(subscription_lines(language, &data).is_empty());
+        assert_eq!(threshold_label(language, &[7, 3, 1]), "7, 3, 1");
+        assert_eq!(
+            threshold_label(language, &[]),
+            tui!(language, thresholds_off)
+        );
+    }
+    assert!(panel_text("Visit example.invalid/private-canary").is_none());
+    assert!(panel_text("Test\u{1b}[0m").is_none());
+}

@@ -1,12 +1,15 @@
 mod formats;
+mod metadata;
 pub use formats::Format;
+pub use metadata::Metadata;
 #[path = "../data/mihomo-fields.rs"]
 mod mihomo_fields;
 
 use crate::i18n::Language;
 use crate::profile::validate_outbound;
+use crate::relay::Route;
 use crate::runtime_text::{self, NodeError, NodeResult, message, node_error, require};
-use crate::storage::Settings;
+use crate::storage::{Paths, RefreshRoute, Settings};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Url, blocking::Client};
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,8 @@ pub struct Node {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Subscription {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Metadata>,
     pub nodes: Vec<Node>,
     pub skipped: Vec<SkippedNode>,
 }
@@ -53,11 +58,19 @@ impl SkippedNode {
     }
 }
 
-#[derive(Debug)]
-pub struct PanelNotices(pub Vec<String>);
+pub struct PanelNotices(pub Vec<String>, pub Option<Metadata>);
+
+impl std::fmt::Debug for PanelNotices {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
+}
 
 impl std::fmt::Display for PanelNotices {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_empty() {
+            return formatter.write_str(message!(hwid_rejected));
+        }
         formatter.write_str(&message!(panel_notice, self.0.join(" · ")))
     }
 }
@@ -96,22 +109,40 @@ pub fn subscription_url(address: &str, hwid: bool) -> Result<Url> {
 
 type Download = reqwest::blocking::Response;
 
-fn fetch(
-    address: &str,
-    hwid: &crate::subscription_identity::HwidMode,
-    agent: &str,
-) -> Result<Download> {
+fn fetch(address: &str, settings: &Settings, route: Option<Route>) -> Result<Download> {
+    let hwid = &settings.subscription_hwid;
     let url = subscription_url(address, hwid.enabled())?;
-    let client = Client::builder()
+    let mut client = Client::builder()
+        .no_proxy()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(20))
-        .user_agent(agent)
+        .user_agent(
+            settings
+                .subscription_user_agent
+                .as_deref()
+                .unwrap_or(DEFAULT_AGENT),
+        )
         .referer(false)
-        .redirect(crate::subscription_hwid::redirect_policy(hwid.enabled()))
+        .redirect(crate::subscription_hwid::redirect_policy(hwid.enabled()));
+    if let Some(route) = route {
+        let endpoint = match (route.http, route.socks) {
+            (Some(address), _) => format!("http://{address}"),
+            (_, Some(address)) => format!("socks5h://{address}"),
+            _ => anyhow::bail!(message!(refresh_proxy_unavailable)),
+        };
+        client = client.proxy(crate::engine::authenticated_proxy(
+            &endpoint,
+            settings.proxy_auth.as_ref(),
+        )?);
+    }
+    let client = client
         .build()
         .context(message!(create_subscription_client))?;
-    let request = crate::subscription_hwid::request(&client, url, hwid)?;
-    request
+    let model = settings
+        .device_model
+        .as_deref()
+        .unwrap_or(&settings.instance_name);
+    crate::subscription_hwid::device_request(&client, url, hwid, model)?
         .send()
         .map_err(|_| anyhow::anyhow!(message!(download_subscription)))
 }
@@ -176,17 +207,63 @@ pub(crate) fn manual_nodes(settings: &Settings) -> Result<Vec<Node>> {
 }
 
 pub fn load(settings: &Settings) -> Result<Subscription> {
+    load_via(settings, None)
+}
+
+pub fn load_for_menu(paths: &Paths, settings: &Settings) -> Result<Subscription> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    if settings.refresh_route == RefreshRoute::Direct || settings.subscription_url.is_empty() {
+        return load(settings);
+    }
+    let Some((address, [http, socks])) = crate::stop::bound_ports(paths) else {
+        return load(settings);
+    };
+    let address = match address {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    let endpoint = |port| SocketAddr::new(address, port);
+    let route = Route {
+        http: http.map(endpoint),
+        socks: socks.map(endpoint),
+    };
+    // Only send the saved proxy credentials to the live daemon, never a draft password.
+    let mut draft = settings.clone();
+    draft.proxy_auth = paths.load_settings()?.proxy_auth;
+    load_via(&draft, Some(route))
+}
+
+pub fn load_via(settings: &Settings, route: Option<Route>) -> Result<Subscription> {
     let manual = manual_nodes(settings)?;
     if settings.subscription_url.is_empty() {
         ensure!(!manual.is_empty(), message!(invalid_subscription_url));
         return Ok(Subscription {
+            metadata: None,
             nodes: manual,
             skipped: Vec::new(),
         });
     }
+    let route = match settings.refresh_route {
+        RefreshRoute::Direct => None,
+        RefreshRoute::Proxy if route.is_none() => {
+            anyhow::bail!(message!(refresh_proxy_unavailable))
+        }
+        _ => route,
+    };
     let mut primary = None;
     for address in addresses(settings) {
-        match from_source(address, settings) {
+        let mut result = from_source(address, settings, route);
+        if route.is_some()
+            && settings.refresh_route == RefreshRoute::Auto
+            && match &result {
+                Ok(data) => data.nodes.is_empty(),
+                Err(error) => !error.is::<PanelNotices>(),
+            }
+        {
+            result = from_source(address, settings, None);
+        }
+        match result {
             Ok(mut data) if !data.nodes.is_empty() => {
                 ensure!(
                     data.nodes.len() + manual.len() <= 512,
@@ -209,15 +286,34 @@ pub fn load(settings: &Settings) -> Result<Subscription> {
     primary.context(message!(download_subscription))?
 }
 
-fn from_source(address: &str, settings: &Settings) -> Result<Subscription> {
-    let response = fetch(
-        address,
-        &settings.subscription_hwid,
-        settings
-            .subscription_user_agent
-            .as_deref()
-            .unwrap_or(DEFAULT_AGENT),
-    )?;
+fn from_source(address: &str, settings: &Settings, route: Option<Route>) -> Result<Subscription> {
+    let response = fetch(address, settings, route)?;
+    let metadata = Metadata::read(response.headers());
+    let rejected = metadata.as_ref().is_some_and(Metadata::rejected);
+    let result = parse_response(response, settings.subscription_format);
+    match result {
+        Err(error) if error.is::<PanelNotices>() => {
+            let mut panel = error.downcast::<PanelNotices>()?;
+            panel.1 = metadata;
+            Err(panel.into())
+        }
+        _ if rejected => {
+            let messages = metadata
+                .as_ref()
+                .and_then(|m| m.announce.clone())
+                .into_iter()
+                .collect();
+            Err(PanelNotices(messages, metadata).into())
+        }
+        parsed => {
+            let mut data = parsed?;
+            data.metadata = metadata;
+            Ok(data)
+        }
+    }
+}
+
+fn parse_response(response: Download, format: Format) -> Result<Subscription> {
     let status = response.status();
     ensure!(
         status.is_success(),
@@ -232,7 +328,7 @@ fn from_source(address: &str, settings: &Settings) -> Result<Subscription> {
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| anyhow::anyhow!(message!(read_subscription)))?;
-    formats::parse_body(&body, settings.subscription_format)
+    formats::parse_body(&body, format)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Subscription> {
@@ -248,6 +344,7 @@ pub fn parse(bytes: &[u8]) -> Result<Subscription> {
         message!(subscription_node_limit)
     );
     let mut result = Subscription {
+        metadata: None,
         nodes: Vec::new(),
         skipped: Vec::new(),
     };
@@ -298,7 +395,7 @@ pub fn parse(bytes: &[u8]) -> Result<Subscription> {
     if has_panel_entries && result.nodes.is_empty() {
         let notices = result.take_notices();
         ensure!(!notices.is_empty(), message!(invalid_node_name));
-        return Err(PanelNotices(notices).into());
+        return Err(PanelNotices(notices, None).into());
     }
     Ok(result)
 }
@@ -775,3 +872,7 @@ fn hysteria(fields: &Map<String, Value>, server: &str, port: u64) -> NodeResult<
 #[cfg(test)]
 #[path = "../tests/unit/subscription.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/subscription_sources.rs"]
+mod source_tests;

@@ -177,3 +177,43 @@ fn disabled_channels_do_not_schedule_attempts_or_keep_the_legacy_queue() {
     assert!(state.pending.is_empty());
     assert!(schedule.deadline(&state).is_none());
 }
+
+#[test]
+fn failed_subscription_alert_survives_a_summary_and_restart() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(temp.path().to_owned()))?;
+    let config = settings(NotificationMode::Summary);
+    let mut state = paths.load_state()?;
+    state.restore_watch(&config);
+    state.update_panel(&config, None, vec!["New plan".into()], 100);
+    let tick = Instant::now();
+    let mut schedule = NotificationSchedule::restore(&config, &mut state, tick, 100);
+    let mut sent = Vec::new();
+    schedule.deliver_due(&paths, &mut state, tick, 100, |event| {
+        sent.push(event.kind.clone());
+        if event.kind == "subscription_notice" {
+            anyhow::bail!("offline")
+        }
+        Ok(())
+    })?;
+    assert_eq!(sent, ["subscription_notice", "snapshot"]);
+    let mut state = paths.load_state()?;
+    assert_eq!(state.subscription_alerts.pending.len(), 1);
+    assert!(state.pending.is_empty());
+    let mut schedule = NotificationSchedule::restore(&config, &mut state, tick, 200);
+    schedule.deliver_due(&paths, &mut state, tick, 200, |_| panic!("early retry"))?;
+    sent.clear();
+    schedule.deliver_due(
+        &paths,
+        &mut state,
+        tick + Duration::from_secs(1700),
+        1900,
+        |event| {
+            sent.push(event.kind.clone());
+            Ok(())
+        },
+    )?;
+    assert_eq!(sent, ["subscription_notice", "snapshot"]);
+    assert!(paths.load_state()?.subscription_alerts.pending.is_empty());
+    Ok(())
+}

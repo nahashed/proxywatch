@@ -32,7 +32,62 @@ fn allows_redirect(next: &Url, previous: &[Url], enabled: bool) -> bool {
                 .is_some_and(|source| next.scheme() == "https" && next.origin() == source.origin()))
 }
 
-pub fn request(client: &Client, url: Url, mode: &HwidMode) -> Result<RequestBuilder> {
+#[cfg(any(target_os = "android", target_os = "macos"))]
+fn os_version() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let (command, argument) = ("/usr/bin/sw_vers", "-productVersion");
+    #[cfg(target_os = "android")]
+    let (command, argument) = ("/system/bin/getprop", "ro.build.version.release");
+    let output = std::process::Command::new(command)
+        .arg(argument)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+fn os_version() -> Option<String> {
+    fs::read_to_string("/etc/os-release")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("VERSION_ID="))
+        .map(|s| s.trim().trim_matches(['"', '\'']).to_owned())
+}
+
+pub fn device_request(
+    client: &Client,
+    url: Url,
+    mode: &HwidMode,
+    model: &str,
+) -> Result<RequestBuilder> {
+    let mut request = request(client, url, mode)?;
+    if !mode.enabled() {
+        return Ok(request);
+    }
+    static VERSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "android" => "Android",
+        _ => "Linux",
+    };
+    for (name, value) in [
+        ("x-device-os", Some(os)),
+        ("x-device-model", Some(model)),
+        ("x-ver-os", VERSION.get_or_init(os_version).as_deref()),
+    ] {
+        if let Some(text) = value.filter(|s| !s.is_empty()) {
+            let mut header = HeaderValue::from_bytes(text.as_bytes())?;
+            header.set_sensitive(true);
+            request = request.header(name, header);
+        }
+    }
+    Ok(request)
+}
+
+fn request(client: &Client, url: Url, mode: &HwidMode) -> Result<RequestBuilder> {
     match mode {
         HwidMode::Toggle(false) => Ok(client.get(url)),
         HwidMode::Custom(value) => {

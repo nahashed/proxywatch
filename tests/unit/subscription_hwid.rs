@@ -226,16 +226,16 @@ fn custom_hwid_reaches_a_local_https_subscription_unchanged() -> Result<()> {
             let (socket, _) = listener.accept()?;
             let connection = rustls::ServerConnection::new(Arc::new(tls))?;
             let mut stream = rustls::StreamOwned::new(connection, socket);
-            let mut hwid = None;
+            let mut device = std::collections::HashMap::new();
             for line in BufReader::new(&mut stream).lines() {
                 let line = line?;
                 if line.is_empty() {
                     break;
                 }
                 if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("x-hwid")
+                    && name.starts_with("x-")
                 {
-                    hwid = Some(value.trim().to_owned());
+                    device.insert(name.to_ascii_lowercase(), value.trim().to_owned());
                 }
             }
             let body = b"proxies: []\n";
@@ -246,9 +246,9 @@ fn custom_hwid_reaches_a_local_https_subscription_unchanged() -> Result<()> {
             )?;
             stream.write_all(body)?;
             stream.flush()?;
-            Ok(hwid)
+            Ok(device)
         });
-        let response = request(&client, url, &mode)?.send()?;
+        let response = device_request(&client, url, &mode, "Мой ноутбук")?.send()?;
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         assert!(
             crate::subscription::parse(&response.bytes()?)?
@@ -257,7 +257,15 @@ fn custom_hwid_reaches_a_local_https_subscription_unchanged() -> Result<()> {
         );
         server.join().expect("TLS fixture panicked")
     })?;
-    assert_eq!(received.as_deref(), Some("my-x-hwid-01"));
+    assert_eq!(received["x-hwid"], "my-x-hwid-01");
+    assert_eq!(received["x-device-model"], "Мой ноутбук");
+    assert!(matches!(
+        received["x-device-os"].as_str(),
+        "Android" | "macOS" | "Linux"
+    ));
+    if let Some(version) = os_version().filter(|v| !v.is_empty()) {
+        assert_eq!(received["x-ver-os"], version);
+    }
     Ok(())
 }
 
@@ -274,6 +282,33 @@ fn installation_seed_is_stable_and_private() -> std::io::Result<()> {
             .mode()
             & 0o077,
         0
+    );
+    Ok(())
+}
+
+#[test]
+fn device_details_share_the_hwid_privacy_boundary() -> Result<()> {
+    let client = Client::new();
+    let url = Url::parse("https://example.invalid/sub")?;
+    let disabled =
+        device_request(&client, url.clone(), &HwidMode::Toggle(false), "fixture")?.build()?;
+    let enabled = HwidMode::Custom("my-x-hwid-01".into());
+    let request = device_request(&client, url.clone(), &enabled, "fixture")?.build()?;
+    for name in ["x-hwid", "x-device-os", "x-device-model", "x-ver-os"] {
+        assert!(!disabled.headers().contains_key(name));
+        if let Some(value) = request.headers().get(name) {
+            assert!(value.is_sensitive());
+        }
+    }
+    assert!(device_request(&client, url, &enabled, "fixture\r\nextra: x").is_err());
+    assert!(
+        device_request(
+            &client,
+            Url::parse("http://example.invalid/sub")?,
+            &enabled,
+            "fixture"
+        )
+        .is_err()
     );
     Ok(())
 }

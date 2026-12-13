@@ -1,4 +1,4 @@
-use crate::alert_text::alerts;
+use crate::alert_text::{AlertText, alerts};
 use crate::i18n::Language;
 use crate::i18n::language;
 use crate::storage::{Event, Settings, Smtp, Telegram};
@@ -73,80 +73,16 @@ impl Alert {
                 safe_label(&settings.instance_description, words.unspecified),
             ));
         }
-        let route = if event.kind == "outage" {
-            words.stopped.into()
+        let mut sections = vec![vec![Line::Heading(summary)], identity];
+        let subscription_event = event.kind.starts_with("subscription_");
+        if subscription_event {
+            subscription_details(lang, event, &mut sections);
         } else {
-            match (&event.from, &event.to) {
-                (Some(previous), Some(next))
-                    if matches!(event.kind.as_str(), "switch" | "failback") && previous != next =>
-                {
-                    format!(
-                        "{} → {}",
-                        safe_label(previous, words.unnamed),
-                        safe_label(next, words.unnamed)
-                    )
-                }
-                _ => event.active.as_deref().or(event.to.as_deref()).map_or_else(
-                    || words.stopped.into(),
-                    |node| safe_label(node, words.unnamed),
-                ),
-            }
-        };
-        let mut nodes = Vec::new();
-        if event.total != 0 || event.started_at != 0 {
-            nodes.push(Line::Field(
-                words.available,
-                format!("{} {} {}", event.available, words.of, event.total),
-            ));
+            node_details(words, event, &mut sections);
         }
-        nodes.push(Line::Field(words.route, route));
-        if event.active.is_some() && event.active_probe == Some(false) {
-            nodes.push(Line::Text(words.route_probe_failed.into()));
-        }
-        let mut sections = vec![vec![Line::Heading(summary)], identity, nodes];
-
-        let repeats_active = event.kind == "snapshot"
-            && event.total == 1
-            && event.available == 1
-            && matches!(event.changes.as_slice(), [(name, true)] if Some(name) == event.active.as_ref().or(event.to.as_ref()));
-        if !event.changes.is_empty() && !repeats_active {
-            let heading = if event.kind == "snapshot" {
-                words.node_states
-            } else {
-                words.changed_nodes
-            };
-            let mut details = vec![Line::Heading(heading)];
-            for (name, available) in event.changes.iter().take(5) {
-                let state = if *available { words.up } else { words.down };
-                details.push(Line::Text(format!(
-                    "{}: {state}",
-                    safe_label(name, words.unnamed)
-                )));
-            }
-            if event.changes.len() > 5 {
-                details.push(Line::Field(
-                    words.more,
-                    (event.changes.len() - 5).to_string(),
-                ));
-            }
-            sections.push(details);
-        }
-
-        let time_block = |label, seconds| {
-            let mut block = vec![Line::Heading(label)];
-            if let Some((utc, local)) = crate::server_time::event_times(lang, seconds) {
-                block.push(Line::Text(utc));
-                if let Some(local) = local {
-                    block.push(Line::Field(words.server_time, local));
-                }
-            } else {
-                block.push(Line::Text(words.unknown_time.into()));
-            }
-            block
-        };
-        sections.push(time_block(words.event, event.at));
-        if event.started_at != 0 && event.started_at / 60 != event.at / 60 {
-            sections.push(time_block(words.start, event.started_at));
+        sections.push(time_block(lang, words.event, event.at));
+        if !subscription_event && event.started_at != 0 && event.started_at / 60 != event.at / 60 {
+            sections.push(time_block(lang, words.start, event.started_at));
         }
         Ok(Self {
             title,
@@ -178,6 +114,81 @@ impl Alert {
     }
 }
 
+fn node_details(words: &AlertText, event: &Event, sections: &mut Vec<Vec<Line>>) {
+    let route = if event.kind == "outage" {
+        words.stopped.into()
+    } else {
+        match (&event.from, &event.to) {
+            (Some(previous), Some(next))
+                if matches!(event.kind.as_str(), "switch" | "failback") && previous != next =>
+            {
+                format!(
+                    "{} → {}",
+                    safe_label(previous, words.unnamed),
+                    safe_label(next, words.unnamed)
+                )
+            }
+            _ => event.active.as_deref().or(event.to.as_deref()).map_or_else(
+                || words.stopped.into(),
+                |node| safe_label(node, words.unnamed),
+            ),
+        }
+    };
+    let mut nodes = Vec::new();
+    if event.total != 0 || event.started_at != 0 {
+        nodes.push(Line::Field(
+            words.available,
+            format!("{} {} {}", event.available, words.of, event.total),
+        ));
+    }
+    nodes.push(Line::Field(words.route, route));
+    if event.active.is_some() && event.active_probe == Some(false) {
+        nodes.push(Line::Text(words.route_probe_failed.into()));
+    }
+    sections.push(nodes);
+
+    let repeats_active = event.kind == "snapshot"
+        && event.total == 1
+        && event.available == 1
+        && matches!(event.changes.as_slice(), [(name, true)] if Some(name) == event.active.as_ref().or(event.to.as_ref()));
+    if !event.changes.is_empty() && !repeats_active {
+        let heading = if event.kind == "snapshot" {
+            words.node_states
+        } else {
+            words.changed_nodes
+        };
+        let mut details = vec![Line::Heading(heading)];
+        for (name, available) in event.changes.iter().take(5) {
+            let state = if *available { words.up } else { words.down };
+            details.push(Line::Text(format!(
+                "{}: {state}",
+                safe_label(name, words.unnamed)
+            )));
+        }
+        if event.changes.len() > 5 {
+            details.push(Line::Field(
+                words.more,
+                (event.changes.len() - 5).to_string(),
+            ));
+        }
+        sections.push(details);
+    }
+}
+
+fn time_block(lang: Language, label: &'static str, seconds: u64) -> Vec<Line> {
+    let words = alerts(lang);
+    let mut block = vec![Line::Heading(label)];
+    if let Some((utc, local)) = crate::server_time::event_times(lang, seconds) {
+        block.push(Line::Text(utc));
+        if let Some(local) = local {
+            block.push(Line::Field(words.server_time, local));
+        }
+    } else {
+        block.push(Line::Text(words.unknown_time.into()));
+    }
+    block
+}
+
 pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
     let words = alerts(lang);
     Some(match kind {
@@ -187,11 +198,126 @@ pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
         "failback" => words.failback,
         "outage" => words.outage,
         "recovery" => words.recovery,
+        "subscription_expiring" => words.subscription_expiring,
+        "subscription_quota" => words.subscription_quota,
+        "subscription_rejected" => words.subscription_rejected,
+        "subscription_notice" => words.subscription_notice,
         _ => return None,
     })
 }
 
+pub(crate) fn traffic_size(lang: Language, bytes: u64) -> String {
+    let units = alerts(lang).volume_units;
+    let mut amount = bytes as f64;
+    let mut unit = 0;
+    while amount >= 1024.0 && unit + 1 < units.len() {
+        amount /= 1024.0;
+        unit += 1;
+    }
+    let value = if unit == 0 {
+        bytes.to_string()
+    } else {
+        let value = format!("{amount:.1}");
+        match lang {
+            Language::En => value,
+            Language::Ru => value.replace('.', ","),
+        }
+    };
+    format!("{value} {}", units[unit])
+}
+
+fn subscription_details(lang: Language, event: &Event, sections: &mut Vec<Vec<Line>>) {
+    let words = alerts(lang);
+    let Some(profile) = &event.subscription else {
+        return;
+    };
+    let mut details = Vec::new();
+    if let Some(title) = &profile.title {
+        details.push(Line::Field(
+            words.profile_title,
+            panel_label(title, words.unspecified, 100),
+        ));
+    }
+    let mut date = None;
+    match event.kind.as_str() {
+        "subscription_expiring" => {
+            if let Some(days) = profile
+                .expire_at
+                .filter(|&at| at != 0)
+                .map(|at| at.saturating_sub(event.at).div_ceil(86_400))
+                .or(event.threshold)
+            {
+                details.push(Line::Field(words.expiry_days, days.to_string()));
+            }
+            date = profile.expire_at.map(|at| (words.expiry, at));
+        }
+        "subscription_quota" => {
+            let mut threshold = event.threshold;
+            if let Some(used) = profile.used_bytes {
+                let mut usage = traffic_size(lang, used);
+                if let Some(total) = profile.total_bytes.filter(|&n| n != 0) {
+                    let percent = u128::from(used) * 100 / u128::from(total);
+                    threshold = threshold.filter(|&n| u128::from(n) != percent);
+                    usage = format!(
+                        "{usage} {} {} ({percent}%)",
+                        words.of,
+                        traffic_size(lang, total)
+                    );
+                }
+                details.push(Line::Field(words.quota, usage));
+            }
+            if let Some(threshold) = threshold {
+                details.push(Line::Field(words.quota_threshold, format!("{threshold}%")));
+            }
+            date = profile.refill_at.map(|at| (words.refill, at));
+        }
+        "subscription_rejected" => {
+            if profile.hwid_not_supported {
+                details.push(Line::Text(words.hwid_unsupported.into()));
+            }
+            if profile.hwid_max_devices_reached {
+                details.push(Line::Text(words.hwid_reached.into()));
+            }
+            if let Some(limit) = profile.hwid_limit.filter(|&n| n != 0) {
+                details.push(Line::Field(words.device_limit, limit.to_string()));
+            }
+        }
+        "subscription_notice" => {
+            details.push(Line::Text(panel_label(
+                profile.announce.as_deref().unwrap_or_default(),
+                words.notice_hidden,
+                512,
+            )));
+        }
+        _ => (),
+    }
+    if !details.is_empty() {
+        sections.push(details);
+    }
+    if let Some((label, at)) = date.filter(|&(_, at)| at != 0) {
+        sections.push(time_block(lang, label, at));
+    }
+}
+
+fn panel_label(value: &str, fallback: &str, limit: usize) -> String {
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("www.")
+        || lower.contains("base64:")
+        || lower.contains("//")
+        || lower
+            .split_whitespace()
+            .any(|token| token.contains('.') && token.contains('/'))
+    {
+        return fallback.to_owned();
+    }
+    safe_text(value, fallback, limit)
+}
+
 fn safe_label(value: &str, fallback: &str) -> String {
+    safe_text(value, fallback, 100)
+}
+
+fn safe_text(value: &str, fallback: &str, limit: usize) -> String {
     let value = value.trim();
     if value.is_empty()
         || value.contains("://")
@@ -202,7 +328,7 @@ fn safe_label(value: &str, fallback: &str) -> String {
     {
         return fallback.into();
     }
-    value.chars().take(100).collect()
+    value.chars().take(limit).collect()
 }
 
 pub(crate) fn timestamp(lang: Language, seconds: u64) -> String {
