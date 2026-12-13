@@ -86,7 +86,9 @@ pub fn subscription_url(address: &str, hwid: bool) -> Result<Url> {
     Ok(url)
 }
 
-pub fn fetch(address: &str, hwid: &crate::subscription_identity::HwidMode) -> Result<Subscription> {
+type Download = reqwest::blocking::Response;
+
+fn fetch(address: &str, hwid: &crate::subscription_identity::HwidMode) -> Result<Download> {
     let url = subscription_url(address, hwid.enabled())?;
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(8))
@@ -97,23 +99,28 @@ pub fn fetch(address: &str, hwid: &crate::subscription_identity::HwidMode) -> Re
         .build()
         .context(message!(create_subscription_client))?;
     let request = crate::subscription_hwid::request(&client, url, hwid)?;
-    let response = request
+    request
         .send()
-        .map_err(|_| anyhow::anyhow!(message!(download_subscription)))?;
+        .map_err(|_| anyhow::anyhow!(message!(download_subscription)))
+}
+
+pub fn load(settings: &crate::storage::Settings) -> Result<Subscription> {
+    let response = fetch(&settings.subscription_url, &settings.subscription_hwid)?;
+    let status = response.status();
     ensure!(
-        response.status().is_success(),
-        message!(subscription_status, response.status().as_u16())
+        status.is_success(),
+        message!(subscription_status, status.as_u16())
     );
     ensure!(
         response.content_length().unwrap_or(0) <= MAX_BYTES as u64,
         message!(subscription_size)
     );
-    let mut bytes = Vec::new();
+    let mut body = Vec::new();
     response
         .take((MAX_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
+        .read_to_end(&mut body)
         .map_err(|_| anyhow::anyhow!(message!(read_subscription)))?;
-    parse(&bytes)
+    parse(&body)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Subscription> {

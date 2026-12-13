@@ -578,10 +578,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     while !stop.load(Ordering::Relaxed) {
         if Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
-            let notices = match subscription::fetch(
-                &settings.subscription_url,
-                &settings.subscription_hwid,
-            ) {
+            let notices = match subscription::load(&settings) {
                 Ok(mut fresh) => {
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes) {
                         probes.reserves = Instant::now();

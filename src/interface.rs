@@ -807,10 +807,7 @@ impl Interface {
 
         let inventory = match crate::monitor::cached_subscription(paths, settings)? {
             Some(data) => data,
-            None => match crate::subscription::fetch(
-                &settings.subscription_url,
-                &settings.subscription_hwid,
-            ) {
+            None => match crate::subscription::load(settings) {
                 Ok(data) => data,
                 Err(error) => {
                     self.line(&error.to_string())?;
