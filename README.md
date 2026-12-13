@@ -57,6 +57,10 @@ The main menu lets you start the monitor or stop a running instance after confir
 | --- | --- |
 | Open the terminal menu | `proxywatch` or `pwch` |
 | Stop the instance for the current configuration | `pwch stop` |
+| Pin a node until restart | `pwch select "Node name"` |
+| Restore automatic selection and save it | `pwch select auto --persist` |
+| Request a subscription refresh | `pwch refresh` |
+| Watch live events in JSON Lines format | `pwch events` |
 | Run the monitor in the current terminal | `proxywatch run` |
 | Show the installed version | `proxywatch --version` |
 | Read the last saved status as JSON | `proxywatch status --json` |
@@ -205,6 +209,25 @@ For a trial, choose a temporary handover. Both services keep their existing boot
 
 For a permanent handover, open `proxywatch` (or `pwch`) as root and open **Resolve port conflict** and choose the handover option. When the installed system service is eligible, select **Permanently, start Proxywatch at boot**. If another systemd unit can start Xray, the wizard explains why permanent handover is unavailable. Once traffic passes on the original ports, setup enables `proxywatch.service` and disables autostart for `xray.service`. If Xray already reclaimed the ports after a reboot, use the same menu with your saved settings. A persistent startup failure is rate-limited by systemd. To return ownership to Xray after a permanent handover, stop and disable the system Proxywatch service, then enable and start `xray.service`.
 
+### Optional systemd socket activation
+
+On Linux, systemd can hold the listening ports across service restarts and start Proxywatch on the first connection. The first client waits while Proxywatch selects a route. Established connections still close during a restart. Monitoring begins when the daemon starts.
+
+The installer leaves this feature off. For an already configured system service with the default ports, run these commands from the extracted Linux release directory. Switching modes briefly interrupts traffic.
+
+```bash
+sudo install -m 0644 deploy/proxywatch-http.socket deploy/proxywatch-socks.socket /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl disable --now proxywatch.service
+sudo systemctl enable --now proxywatch-http.socket proxywatch-socks.socket
+```
+
+For a user service, create `~/.config/systemd/user/`, install the files there and use `systemctl --user` without `sudo`. Use one manager only.
+
+Enable only the sockets you need. Each `ListenStream` must match the configured address and port. For a shared port, copy a template to `proxywatch-mixed.socket` and set `FileDescriptorName=mixed`. Disable and stop the socket units before changing ports or taking over from Xray.
+
+`proxywatch stop` stops both the service and its listening sockets. Start the socket units again to resume on demand. Stopping only `proxywatch.service` allows the next connection to start it again. To restore normal startup, run `sudo systemctl disable --now proxywatch-http.socket proxywatch-socks.socket`, then `sudo systemctl stop proxywatch.service` and `sudo systemctl enable --now proxywatch.service`.
+
 ## CLI for scripts and agents
 
 Run these commands as the account that owns the configuration. Restrict access to files containing credentials.
@@ -238,6 +261,36 @@ The `node_traffic` array lists available counters as `index`, `upload_bytes` and
 The `subscription` object contains `title`, `used_bytes`, `total_bytes`, `expire_at` and `refill_at`. Both dates are Unix timestamps in seconds. Missing values, unlimited data and an open-ended expiry appear as `null`. If there is no metadata, `subscription` itself is `null`.
 
 If the provider returns a message such as “Subscription expired” in place of nodes, Proxywatch shows it on the status screen and keeps using the last valid list. The `status --json` command returns these messages in the `subscription_notices` array.
+
+## Local API and events
+
+The `select`, `refresh` and `events` commands talk to a running monitor. The API defaults to an owner-only `api.sock` with mode `0600` in the settings directory. If the socket is unavailable, the monitor prints a warning and keeps running. The `status --json` command reads SQLite even with the API disabled.
+
+```sh
+sock="${XDG_CONFIG_HOME:-$HOME/.config}/proxywatch/api.sock"
+curl --unix-socket "$sock" http://localhost/v1/nodes
+curl --unix-socket "$sock" -X POST http://localhost/v1/refresh
+curl --unix-socket "$sock" -N http://localhost/v1/events
+```
+
+- `GET /v1/status`, `/v1/nodes` and `/v1/endpoints` return the status, node inventory and listener addresses. `GET /v1/events` streams new events over SSE. Read the status again after reconnecting.
+- `POST /v1/route` accepts `{"node":"auto","persist":true}`. Replace `auto` with an exact node name to pin it. The selection lasts until restart by default. Use `--persist` in the CLI to save it. For a service with an independent route, use `POST /v1/services/{name}/route` with a URL-encoded name. If its pinned node goes down, the service waits for recovery.
+- `POST /v1/pause` temporarily pins the current main route, `/v1/resume` resumes automatic switching and `/v1/refresh` requests a subscription refresh. A `202` response confirms acceptance. Check the status or events for the result.
+- `POST /v1/check` accepts `{"url":"https://example.org/","node":"active"}`. Choose `active`, `all` or an allowed node name. The `results` array reports availability and latency. Commands have a 16 KiB body limit and a 60-second response timeout.
+
+Set `{"api":{"listen":null}}` to disable the API. For TCP use `{"api":{"listen":"127.0.0.1:19090","token_file":"/etc/proxywatch/api.token"}}`. Supply an absolute path to a regular file with mode `0600` and send `Authorization: Bearer <token>`. Generate a random token with a command such as `openssl rand -hex 32`. For Prometheus set a separate address such as `{"metrics_listen":"127.0.0.1:19091"}`. Local processes can read `GET /metrics` without a token. Labels use numeric indexes.
+
+### Webhooks
+
+Replace the address and secret in this example for `configure --stdin --merge`, then restart the monitor.
+
+```json
+{"webhooks":[{"url":"https://example.org/hook","secret":"replace-me","events":["route.outage","route.recovered","endpoint.changed"],"route":"direct"}]}
+```
+
+An empty event list selects all events. Configure up to 16 HTTPS destinations. HTTP is allowed only on loopback. Delivery defaults to a direct connection. The `proxy` route waits for a working proxy. Use direct delivery for urgent outage alerts.
+
+Events contain `id`, `type`, `at` (Unix time), `instance` and `data`. The `X-Proxywatch-Signature` header contains `t=<seconds>,v1=<hex>`. Verify HMAC-SHA256 over the decimal timestamp, a period and the original request body bytes. Check the timestamp for freshness and deduplicate by `id`. Retries follow delays of 1, 5 and 15 minutes, then one hour until the event is a day old. SQLite holds up to 512 pending deliveries, dropping the oldest first.
 
 ## Build from source
 

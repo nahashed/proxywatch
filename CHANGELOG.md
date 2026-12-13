@@ -2,6 +2,14 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [0.7.0](https://github.com/nahashed/proxywatch/releases/tag/v0.7.0)
+
+- Change the selected node, refresh the subscription and follow live events with the local API or `pwch select`, `pwch refresh` and `pwch events`.
+- Pin a service to a node, pause automatic changes to the main route or check a URL through selected nodes.
+- Stream events over SSE, receive signed webhooks with SQLite-backed retries and export Prometheus metrics. The API defaults to an owner-only Unix socket.
+- On Linux, optional systemd socket units keep new connections queued while the service restarts. Both Linux archives include examples.
+- Restored the history of every release since 0.1.0. Packaging now checks the English and Russian changelogs together.
+
 ## [0.6.0](https://github.com/nahashed/proxywatch/releases/tag/v0.6.0)
 
 - Block destinations, use the main proxy or connect directly by domain, IP range or port. Geo rules use local Xray data files.
