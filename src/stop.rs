@@ -9,6 +9,7 @@ use nix::{
 use std::{
     fs::{self, File},
     io::{self, ErrorKind, Read, Write},
+    net::{IpAddr, Ipv4Addr},
     os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     thread::{self, JoinHandle},
@@ -98,13 +99,20 @@ pub fn running(paths: &Paths) -> io::Result<bool> {
 
 /// Report the listeners bound by the current monitor even where /proc is restricted.
 /// A stale lock file or a FIFO left behind after a crash cannot answer this check.
-pub fn bound_ports(paths: &Paths) -> Option<[Option<u16>; 2]> {
+pub fn bound_ports(paths: &Paths) -> Option<(IpAddr, [Option<u16>; 2])> {
     let lock = File::open(paths.directory().join("daemon.lock")).ok()?;
     if idle(&lock).ok()? {
         return None;
     }
     let _live = open_writer(&paths.directory().join(ENDPOINT)).ok()?;
-    serde_json::from_reader(lock.take(64)).ok()
+    let mut bytes = Vec::new();
+    lock.take(128).read_to_end(&mut bytes).ok()?;
+    // Releases through 0.2.0 only wrote the port pair and always used IPv4 loopback.
+    serde_json::from_slice(&bytes)
+        .or_else(|_| {
+            serde_json::from_slice(&bytes).map(|ports| (Ipv4Addr::LOCALHOST.into(), ports))
+        })
+        .ok()
 }
 
 pub fn request(paths: &Paths, explicit_directory: bool) -> Result<&'static str> {

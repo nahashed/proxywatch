@@ -8,6 +8,7 @@ use std::{
     env, fs,
     fs::File,
     io::Write,
+    net::{IpAddr, Ipv4Addr},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
     time::Duration,
@@ -86,6 +87,27 @@ pub enum NotificationMode {
     Changes,
 }
 
+pub const MAX_DRAIN_SECONDS: u64 = 86_400;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyAuth {
+    pub username: String,
+    pub password: String,
+}
+
+impl ProxyAuth {
+    fn valid(&self) -> bool {
+        // RFC 1929 uses single-byte lengths. HTTP Basic reserves ':' in the username.
+        !self.username.contains(':')
+            && [&self.username, &self.password].into_iter().all(|value| {
+                value.len() <= 255
+                    && !value.trim().is_empty()
+                    && !value.chars().any(char::is_control)
+            })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -100,6 +122,9 @@ pub struct Settings {
     pub subscription_hwid: crate::subscription_identity::HwidMode,
     pub fixed_node: Option<String>,
     pub excluded_nodes: Vec<String>,
+    pub listen_address: IpAddr,
+    pub proxy_auth: Option<ProxyAuth>,
+    pub drain_seconds: u64,
     pub http_port: Option<u16>,
     pub socks_port: Option<u16>,
     pub check_url: String,
@@ -134,6 +159,9 @@ impl Default for Settings {
             subscription_hwid: crate::subscription_identity::HwidMode::default(),
             fixed_node: None,
             excluded_nodes: Vec::new(),
+            listen_address: Ipv4Addr::LOCALHOST.into(),
+            proxy_auth: None,
+            drain_seconds: 600,
             http_port: Some(10809),
             socks_port: Some(10808),
             check_url: PRESETS[0].1.into(),
@@ -191,6 +219,18 @@ impl Settings {
                     .chain(&self.excluded_nodes)
                     .all(|name| crate::subscription::valid_node_name(name) && names.insert(name)),
             message!(invalid_node_selection)
+        );
+        ensure!(
+            self.listen_address.is_loopback() || self.proxy_auth.is_some(),
+            message!(proxy_auth_required)
+        );
+        ensure!(
+            self.proxy_auth.as_ref().is_none_or(ProxyAuth::valid),
+            message!(invalid_proxy_auth)
+        );
+        ensure!(
+            self.drain_seconds <= MAX_DRAIN_SECONDS,
+            message!(invalid_drain, MAX_DRAIN_SECONDS)
         );
         crate::subscription::validate_sources(self)?;
         for raw in std::iter::once(self.check_url.as_str())

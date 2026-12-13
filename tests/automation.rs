@@ -498,3 +498,72 @@ fn source_settings_merge_and_reject_secrets_atomically() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn listener_settings_require_auth_outside_loopback_and_merge_atomically() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("settings.json");
+    let patch = |input: Value| {
+        cli(
+            dir.path(),
+            &["configure", "--stdin", "--merge"],
+            &serde_json::to_vec(&input)?,
+        )
+    };
+    let secret = "private-canary";
+    let original = json!({"subscription_url":"https://example.invalid/sub","socks_port":17808});
+    fs::write(&file, serde_json::to_vec(&original)?)?;
+    assert!(patch(json!({}))?.status.success());
+    let default: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    assert_eq!(default["listen_address"], "127.0.0.1");
+    assert_eq!(default["drain_seconds"], 600);
+    assert!(default["proxy_auth"].is_null());
+    for address in ["::1", "127.0.0.2"] {
+        assert!(
+            patch(json!({"listen_address":address,"drain_seconds":0}))?
+                .status
+                .success()
+        );
+    }
+    for address in [
+        "0.0.0.0",
+        "::",
+        "192.0.2.123",
+        "2001:db8::1",
+        "::ffff:192.0.2.1",
+    ] {
+        assert!(
+            !patch(json!({"listen_address":address,"proxy_auth":null}))?
+                .status
+                .success()
+        );
+        let output = patch(
+            json!({"listen_address":address,"proxy_auth":{"username":"nahashed","password":secret},"drain_seconds":86400}),
+        )?;
+        assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    }
+    let saved = fs::read(&file)?;
+    for invalid in [
+        json!({"proxy_auth":null}),
+        json!({"proxy_auth":{"username":"user:name"}}),
+        json!({"proxy_auth":{"username":" "}}),
+        json!({"proxy_auth":{"password":""}}),
+        json!({"proxy_auth":{"password":"private-canary\n"}}),
+        json!({"proxy_auth":{"password":"я".repeat(128)}}),
+        json!({"proxy_auth":{"username":"x".repeat(256)}}),
+        json!({"listen_address":"private-canary"}),
+        json!({"drain_seconds":86401}),
+    ] {
+        let error = patch(invalid)?;
+        assert_eq!(error.status.code(), Some(1));
+        assert!(error.stdout.is_empty() && !String::from_utf8(error.stderr)?.contains(secret));
+        assert_eq!(fs::read(&file)?, saved);
+    }
+    let status = cli(dir.path(), &["status", "--json"], b"")?;
+    assert!(!String::from_utf8(status.stdout)?.contains(secret));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved)?["socks_port"],
+        17808
+    );
+    Ok(())
+}

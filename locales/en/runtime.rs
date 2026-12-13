@@ -1,4 +1,7 @@
 macro_rules! text {
+    (proxy_auth_required) => { "A non-loopback listener requires a proxy username and password" };
+    (invalid_proxy_auth) => { "Use 1 to 255 bytes per credential. Avoid control characters and colons in the username." };
+    (invalid_drain) => { "Choose a connection timeout between 0 and {} seconds" };
     (no_usable_profiles) => { "The subscription contains no usable nodes" };
     (invalid_agent) => { "User-Agent must contain 1 to 512 printable ASCII characters" };
     (duplicate_source) => { "Duplicate subscription URL" };

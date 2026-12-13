@@ -1,11 +1,23 @@
-use crate::{profile::validate_outbound, runtime_text::message, subscription::Node};
+use crate::{
+    profile::validate_outbound, runtime_text::message, storage::ProxyAuth, subscription::Node,
+};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
+#[cfg(test)]
 pub fn private_config(
     node: &Node,
     http_port: Option<u16>,
     socks_port: Option<u16>,
+) -> Result<Value> {
+    listener_config(node, http_port, socks_port, None)
+}
+
+pub fn listener_config(
+    node: &Node,
+    http_port: Option<u16>,
+    socks_port: Option<u16>,
+    auth: Option<&ProxyAuth>,
 ) -> Result<Value> {
     ensure!(
         http_port != Some(0) && socks_port != Some(0) && http_port != socks_port,
@@ -22,7 +34,13 @@ pub fn private_config(
     }
     if let Some(port) = socks_port {
         tags.push("socks");
-        inbounds.push(json!({"tag": "socks", "listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"auth":"noauth", "udp": false}}));
+        let mode = if auth.is_some() { "password" } else { "noauth" };
+        inbounds.push(json!({"tag": "socks", "listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"auth":mode, "udp": false}}));
+    }
+    if let Some(auth) = auth {
+        for inbound in &mut inbounds {
+            inbound["settings"]["accounts"] = json!([{"user":auth.username, "pass":auth.password}]);
+        }
     }
     Ok(json!({
         "log": {"loglevel": "none"},

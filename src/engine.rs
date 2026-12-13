@@ -1,5 +1,10 @@
 use crate::runtime_text::message;
-use crate::{config::private_config, relay::Route, storage::Settings, subscription::Node};
+use crate::{
+    config::listener_config,
+    relay::Route,
+    storage::{ProxyAuth, Settings},
+    subscription::Node,
+};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Proxy, Url, blocking::Client, redirect::Policy};
 use std::{
@@ -14,6 +19,19 @@ pub struct Engine {
     child: Child,
     pub route: Route,
     pub client: Client,
+}
+
+pub(crate) fn authenticated_proxy(url: &str, auth: Option<&ProxyAuth>) -> Result<Proxy> {
+    let proxy = Proxy::all(url)?;
+    Ok(match auth {
+        // reqwest stores both HTTP and SOCKS credentials in URL userinfo. A literal
+        // percent must survive the proxy matcher's percent-decoding step.
+        Some(auth) => proxy.basic_auth(
+            &auth.username.replace('%', "%25"),
+            &auth.password.replace('%', "%25"),
+        ),
+        None => proxy,
+    })
 }
 
 impl Engine {
@@ -38,10 +56,11 @@ impl Engine {
             .as_ref()
             .map(TcpListener::local_addr)
             .transpose()?;
-        let mut config = private_config(
+        let mut config = listener_config(
             node,
             http.map(|addr| addr.port()),
             socks.map(|addr| addr.port()),
+            settings.proxy_auth.as_ref(),
         )?;
         crate::profile::adapt_udp_hop(&mut config, &settings.xray_binary);
         let proxy = match (http, socks) {
@@ -55,7 +74,7 @@ impl Engine {
         input.rewind()?;
         let client = Client::builder()
             .no_proxy()
-            .proxy(Proxy::all(proxy)?)
+            .proxy(authenticated_proxy(&proxy, settings.proxy_auth.as_ref())?)
             .redirect(Policy::none())
             .user_agent("Proxywatch/0.1")
             .build()

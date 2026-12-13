@@ -11,7 +11,7 @@ use nix::{
     sys::signal::{Signal, killpg},
     unistd::Pid,
 };
-use reqwest::{Proxy, blocking::Client, redirect::Policy};
+use reqwest::{blocking::Client, redirect::Policy};
 use std::{
     env, fs,
     io::{self, Write},
@@ -59,7 +59,7 @@ fn bind_issues(settings: &Settings) -> Vec<BindIssue> {
         .into_iter()
         .flatten()
         .filter_map(|port| {
-            TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            TcpListener::bind((settings.listen_address, port))
                 .err()
                 .map(|error| BindIssue {
                     port,
@@ -93,10 +93,16 @@ pub fn external_bind_issues(
     {
         return issues;
     }
-    if let Some(bound) = crate::stop::bound_ports(paths) {
+    if let Some((address, bound)) = crate::stop::bound_ports(paths) {
+        if address != settings.listen_address && !address.is_unspecified() {
+            return issues;
+        }
         issues.retain(|issue| {
             issue.kind != io::ErrorKind::AddrInUse || !bound.contains(&Some(issue.port))
         });
+        return issues;
+    }
+    if settings.listen_address != Ipv4Addr::LOCALHOST {
         return issues;
     }
     // Older monitors have no control endpoint. Linux can still verify their open sockets.
@@ -482,7 +488,10 @@ fn wait_for_route(
             clients.push(
                 Client::builder()
                     .no_proxy()
-                    .proxy(Proxy::all(format!("{scheme}://127.0.0.1:{port}"))?)
+                    .proxy(crate::engine::authenticated_proxy(
+                        &format!("{scheme}://127.0.0.1:{port}"),
+                        settings.proxy_auth.as_ref(),
+                    )?)
                     .redirect(Policy::none())
                     .timeout(Duration::from_secs(settings.timeout_seconds.min(3)))
                     .build()?,
@@ -533,7 +542,9 @@ pub fn cutover(
     boot: Option<&BootPlan>,
 ) -> Result<()> {
     ensure!(
-        available(paths, false) && !inspected.busy,
+        settings.listen_address == Ipv4Addr::LOCALHOST
+            && available(paths, false)
+            && !inspected.busy,
         message!(handover_changed)
     );
     let interrupt = InterruptGuard::begin()?;
@@ -604,4 +615,29 @@ pub fn cutover(
         let _ = writeln!(io::stderr().lock(), "{}", message!(handover_returned));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+    use std::net::Ipv6Addr;
+
+    #[test]
+    fn bind_conflicts_are_scoped_to_the_requested_address() -> Result<()> {
+        let ipv4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = ipv4.local_addr()?.port();
+        let mut settings = Settings {
+            http_port: Some(port),
+            socks_port: None,
+            ..Settings::default()
+        };
+        assert_eq!(conflicts(&settings), [port]);
+        settings.listen_address = Ipv6Addr::LOCALHOST.into();
+        if let Ok(ipv6) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            assert_eq!(conflicts(&settings), [port]);
+            drop(ipv6);
+            assert!(conflicts(&settings).is_empty());
+        }
+        Ok(())
+    }
 }
