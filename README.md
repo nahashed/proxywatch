@@ -5,54 +5,21 @@ English | [Русский](README.ru.md)
 [![Latest release](https://img.shields.io/github/v/release/nahashed/proxywatch)](https://github.com/nahashed/proxywatch/releases/latest)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 
-Proxywatch gives applications a stable local HTTP or SOCKS5 proxy. It checks whether each upstream can reach the service you use. If the active route fails, new connections use a healthy backup on the same local port.
+Proxywatch turns a Mihomo YAML subscription into a local HTTP or SOCKS5 proxy. If the active node loses access to the service you use, new connections switch to a healthy backup on the same local port.
 
 ## Install or update
 
-Use this command to install or update Proxywatch on Linux x86_64 or ARM64.
+Run this in a Linux or macOS terminal, or in Termux on Android ARM64.
 
 ```sh
-curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh &&
-  sudo bash install.sh
+curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh && bash install.sh
 ```
 
-If you are already root, run `bash install.sh` without `sudo`.
-
-### Android ARM64 in Termux
-
-Open Termux and run the installer as the app user.
-
-```sh
-curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh &&
-  bash install.sh
-```
-
-The installer verifies SHA-256 and installs `proxywatch` and the shortcut `pwch`, when available, in `$PREFIX/bin`. It reuses a compatible Xray or installs a verified Android binary in `$PREFIX/lib/proxywatch/xray`. Updates preserve the subscription, ports, and history. Existing Script Runner commands that use `$HOME/bin/proxywatch run` keep working.
-
-Use `pwch` to open the menu. For Script Runner, use `exec "$PREFIX/bin/proxywatch" run`. Stop that instance with `pwch stop`. When upgrading a running 0.1.5 instance, stop it once in its original terminal or launcher, then use the same button to start the update.
-
-### macOS on Apple Silicon and Intel
-
-Download the archive for your Mac and verify its checksum.
-
-```sh
-arch=$(uname -m)
-[ "$arch" != arm64 ] || arch=aarch64
-base=https://github.com/nahashed/proxywatch/releases/download/v0.1.6
-name=proxywatch-0.1.6-macos-$arch
-curl -fsSLO "$base/$name.tar.gz" &&
-  curl -fsSLO "$base/SHA256SUMS" &&
-  awk -v file="$name.tar.gz" '$2 == file { print; found++ } END { exit found != 1 }' SHA256SUMS > "$name.sha256" &&
-  shasum -a 256 -c "$name.sha256" &&
-  tar -xzf "$name.tar.gz" &&
-  "./$name/proxywatch" --version
-```
-
-Install Xray-core 26.7.28 or later for your architecture. Open `"./$name/proxywatch"` for setup and enter the Xray path if it is outside `PATH`. Use `"./$name/proxywatch" run` to run in the terminal. Replacing the binary preserves your settings and database in your user directory.
+The installer detects your OS and architecture, verifies SHA-256, and finds or installs a compatible Xray. Run the same command to update. Your subscription, ports, and history are preserved.
 
 ### First run
 
-1. If the installer did not open the wizard, run `proxywatch` as the same user who ran the installer.
+1. If the installer did not open the wizard, run `proxywatch` as your usual user.
 2. Enter the Mihomo YAML subscription URL and select a service to check, such as Telegram. Choose HTTP, SOCKS5, or both.
 3. Save and point your application at the selected local proxy. The wizard can start a systemd user service. In a root console without a user manager, it can start the system service with the configuration from `/root/.config/proxywatch`. If systemd is unavailable, the wizard can start Proxywatch in the current terminal.
 
@@ -70,11 +37,13 @@ curl -fsSI --noproxy '' --max-time 15 --proxy socks5h://127.0.0.1:10808 https://
 
 If Xray already occupies a port, see [Reusing ports from an existing Xray](#reusing-ports-from-an-existing-xray).
 
-### Linux installer behavior
+### Where the commands are installed
 
-The installer checks SHA-256 and uses an existing compatible [Xray-core](https://github.com/XTLS/Xray-core) (26.7.28 or later). If Xray is missing or too old, it installs a verified copy of 26.7.28 in `/usr/local/lib/proxywatch/xray` automatically. The system copy stays available to other applications. On Debian or Ubuntu, the online installer uses APT to install `unzip` if both `unzip` and Python 3 are missing. Use `--non-interactive` for unattended installation. See `bash install.sh --help` for offline installation or a specific version.
+- **Linux** uses `/usr/local/bin`. The installer requests `sudo` when needed and restarts the active packaged systemd service on update.
+- **macOS** uses `~/.local/bin`. If your shell cannot find the command yet, open the menu with `~/.local/bin/proxywatch`.
+- **Termux** uses `$PREFIX/bin`. Use `exec "$PREFIX/bin/proxywatch" run` in Script Runner. Existing buttons that use `$HOME/bin/proxywatch` also work.
 
-Updates preserve settings and the database. An identical release leaves the installed application and its running service untouched. When files change, the installer restarts the invoking account’s active packaged service if available and reports when a manual restart is needed. The primary command is `proxywatch`. The installer adds the shortcut `pwch` when available. It also makes the commands available in minimal root shells such as Proxmox `pct enter` through free names in `/usr/bin`. The installed binary is `/usr/local/bin/proxywatch`.
+The installer adds the `pwch` shortcut when the name is free. Run `bash install.sh --help` for offline installation or a specific version.
 
 ## Common commands
 
@@ -143,7 +112,7 @@ proxywatch status --json
 
 A minimal settings file is `{"subscription_url":"https://example.invalid/subscription"}`. The first command writes a complete configuration and fills omitted fields with defaults. Use `--merge` to change selected fields in an existing configuration. Nested objects are merged and arrays are replaced. For example, `{"socks_port":null}` disables SOCKS5 while keeping the HTTP settings. Input is validated before saving. Restart a running daemon after changing settings from the CLI.
 
-For providers that require device identification, set `subscription_hwid` to `true` for an automatic ID derived from the Linux machine ID and provider origin, or to a custom string such as `"my-x-hwid-01"`. Automatic IDs are 64 hexadecimal characters (HMAC-SHA256). A custom ID accepts 10 to 64 ASCII letters, digits, hyphens, or equals signs. Use custom values where you have permission to assign the identifier. The default is `false`. When enabled, Proxywatch sends `x-hwid` with HTTPS subscription requests to the configured origin.
+For providers that require device identification, set `subscription_hwid` to `true` for an automatic ID scoped to the provider origin and derived from the Linux machine ID or a persistent local seed on Android and macOS, or to a custom string such as `"my-x-hwid-01"`. Automatic IDs are 64 hexadecimal characters (HMAC-SHA256). A custom ID accepts 10 to 64 ASCII letters, digits, hyphens, or equals signs. Use custom values where you have permission to assign the identifier. The default is `false`. When enabled, Proxywatch sends `x-hwid` with HTTPS subscription requests to the configured origin.
 
 For a summary every half hour, use `proxywatch configure --stdin --merge` with `{"notification_mode":"summary","notification_interval_seconds":1800}`. Use `"changes"` to send only when something changes.
 
