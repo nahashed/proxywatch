@@ -1,4 +1,8 @@
 macro_rules! text {
+    (subscription_format) => { "Expected Mihomo YAML, Xray JSON or a list of proxy links" };
+    (chained_proxy) => { "Proxy chains are unsupported" };
+    (invalid_share_link) => { "Invalid proxy link" };
+    (vmess_aead_only) => { "VMess requires AEAD with alterId set to zero" };
     (save_settings) => { "Could not save the Proxywatch settings" };
     (distinct_local_ports) => { "Two distinct local ports are required" };
     (reserve_http) => { "Could not reserve an HTTP port for Xray" };
@@ -29,7 +33,6 @@ macro_rules! text {
     (subscription_status) => { "The subscription returned HTTP {}" };
     (subscription_size) => { "The subscription exceeds 4 MiB" };
     (read_subscription) => { "Could not read the subscription" };
-    (subscription_format) => { "Expected Mihomo YAML with a proxies list" };
     (subscription_node_limit) => { "The subscription contains more than 512 nodes" };
     (duplicate_node) => { "Duplicate node name" };
     (skipped_node) => { "Node {}. {}" };

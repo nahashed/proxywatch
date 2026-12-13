@@ -1088,6 +1088,7 @@ dependencies = [
  "hostname",
  "lettre",
  "nix 0.31.4",
+ "percent-encoding",
  "rcgen",
  "reqwest",
  "ring",

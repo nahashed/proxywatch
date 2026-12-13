@@ -1,3 +1,5 @@
+mod formats;
+pub use formats::Format;
 #[path = "../data/mihomo-fields.rs"]
 mod mihomo_fields;
 
@@ -125,7 +127,7 @@ pub fn load(settings: &crate::storage::Settings) -> Result<Subscription> {
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| anyhow::anyhow!(message!(read_subscription)))?;
-    parse(&body)
+    formats::parse_body(&body, Format::Auto)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Subscription> {

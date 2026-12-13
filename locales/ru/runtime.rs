@@ -1,4 +1,8 @@
 macro_rules! text {
+    (subscription_format) => { "Ожидается Mihomo YAML, Xray JSON или список ссылок на узлы" };
+    (chained_proxy) => { "Цепочки прокси не поддерживаются" };
+    (invalid_share_link) => { "Некорректная ссылка на узел" };
+    (vmess_aead_only) => { "Для VMess требуется AEAD с нулевым alterId" };
     (save_settings) => { "Не удалось сохранить настройки Proxywatch" };
     (distinct_local_ports) => { "Требуются два разных локальных порта" };
     (reserve_http) => { "Не удалось выделить HTTP-порт Xray" };
@@ -29,7 +33,6 @@ macro_rules! text {
     (subscription_status) => { "Подписка вернула HTTP {}" };
     (subscription_size) => { "Подписка превышает 4 МиБ" };
     (read_subscription) => { "Не удалось прочитать подписку" };
-    (subscription_format) => { "Подписка должна содержать Mihomo YAML со списком proxies" };
     (subscription_node_limit) => { "Подписка содержит больше 512 узлов" };
     (duplicate_node) => { "Имя узла повторяется" };
     (skipped_node) => { "Узел {}. {}" };
