@@ -1,3 +1,7 @@
+mod control;
+use crate::webhooks;
+use control::{Action, checkpoint, inventory};
+use serde_json::json;
 mod services;
 mod sessions;
 mod subscription_watch;
@@ -622,6 +626,8 @@ pub fn run(paths: &Paths) -> Result<()> {
         stop_flag.store(true, Ordering::Relaxed);
         let _ = stop_wake.try_send(());
     })?;
+    let server = crate::api::Server::start(paths, &settings, wake.clone())?;
+    let mut controls = control::Control::default();
     let interrupted = Arc::clone(&stop);
     ctrlc::set_handler(move || {
         interrupted.store(true, Ordering::Relaxed);
@@ -684,8 +690,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         .cloned();
     let started = Instant::now();
     let timestamp = now()?;
+    let diagnostic_urls = settings.diagnostic_urls.clone();
     let mut diagnostics = Diagnostics::restore(
-        &settings.diagnostic_urls,
+        &diagnostic_urls,
         settings.interval_seconds,
         cached_route,
         &mut state,
@@ -697,7 +704,17 @@ pub fn run(paths: &Paths) -> Result<()> {
     state.status = "starting".into();
     state.started_at = timestamp;
     state.updated_at = timestamp;
-    paths.save_state(&mut state)?;
+    state.paused = false;
+    state.webhooks.reconcile(&settings, timestamp);
+    let handover = crate::handover::take_handover(paths, &settings);
+    let mut events = webhooks::endpoints(&settings, &mut state.endpoints, timestamp, handover);
+    events.push(webhooks::event(
+        &settings,
+        "proxywatch.started",
+        timestamp,
+        json!({}),
+    ));
+    checkpoint(paths, &server, &settings, &mut state, &data, events)?;
     let mut probes = ProbeDeadlines {
         active: started,
         reserves: started,
@@ -724,11 +741,26 @@ pub fn run(paths: &Paths) -> Result<()> {
             state.active = None;
             state.status = "degraded".into();
             state.updated_at = now()?;
-            paths.save_state(&mut state)?;
+            checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
             continue;
         }};
     }
     while !stop.load(Ordering::Relaxed) {
+        for _ in 0..16 {
+            let Some(command) = server.try_command() else {
+                break;
+            };
+            match controls.command(command, paths, &mut settings, &mut state, inventory(&data)) {
+                Action::Refresh => refresh = Instant::now(),
+                Action::Rescan => {
+                    probes.active = Instant::now();
+                    probes.reserves = probes.active;
+                    inventory_changed = true;
+                }
+                Action::Services => reset_services = true,
+                Action::None => {}
+            }
+        }
         if !bootstrap && Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
             // A strict proxy refresh must not inherit a direct or service rule.
@@ -801,14 +833,23 @@ pub fn run(paths: &Paths) -> Result<()> {
             };
             if let Some((notices, metadata)) = notices {
                 state.update_panel(&settings, metadata, notices, now()?);
-                paths.save_state(&mut state)?;
+                let mut events = Vec::new();
+                if !previously_failed_refresh && !settings.subscription_url.is_empty() {
+                    events.push(webhooks::event(
+                        &settings,
+                        "subscription.updated",
+                        now()?,
+                        json!({"nodes":inventory(&data).len()}),
+                    ));
+                }
+                checkpoint(paths, &server, &settings, &mut state, &data, events)?;
             }
             refresh = Instant::now() + Duration::from_secs(delay);
         }
         bootstrap = false;
         let tick = Instant::now();
         if tick >= probes.next_round() {
-            let nodes = data.as_ref().map_or(&[][..], |d| d.nodes.as_slice());
+            let nodes = inventory(&data);
             draining.retain(|(node, task)| {
                 !task.finished() && can_drain(node, nodes, &settings, &state)
             });
@@ -827,9 +868,10 @@ pub fn run(paths: &Paths) -> Result<()> {
             let single = pool.single.as_ref();
             let mut api_failure = false;
             let blocked = single.is_none() && crate::routing::requires_single(&settings);
+            let paused = controls.paused_settings(&settings);
             let checked = Round {
                 nodes: if blocked { &[] } else { nodes },
-                settings: &settings,
+                settings: paused.as_ref().unwrap_or(&settings),
                 scan_reserves: tick >= probes.reserves,
                 threshold: settings.failure_threshold,
                 stop: &stop,
@@ -891,12 +933,12 @@ pub fn run(paths: &Paths) -> Result<()> {
                 Instant::now(),
             );
             probes.active = Instant::now() + Duration::from_secs(settings.interval_seconds);
-            paths.save_state(&mut state)?;
+            checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
         }
         if !stop.load(Ordering::Relaxed) {
             if !settings.services.is_empty() {
                 let before = state.services.clone();
-                let nodes = data.as_ref().map_or(&[][..], |d| d.nodes.as_slice());
+                let nodes = inventory(&data);
                 let changes = services.check(
                     &mut state,
                     &settings,
@@ -920,7 +962,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                             state.history.push(event);
                         }
                         if changed {
-                            paths.save_state(&mut state)?;
+                            checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
                         }
                     }
                     Err(_) => restart!(),
@@ -933,6 +975,13 @@ pub fn run(paths: &Paths) -> Result<()> {
             notifications.deliver_due(paths, &mut state, Instant::now(), now()?, |event| {
                 notifications::deliver(&settings, event, proxy)
             })?;
+            let timestamp = now()?;
+            if state.webhooks.deadline().is_some_and(|t| t <= timestamp) {
+                state.webhooks.deliver_one(&settings, proxy, timestamp);
+                paths.save_state(&mut state)?;
+            }
+            controls.probe(&settings, &pool, inventory(&data));
+            server.update(&state, inventory(&data));
         }
         // Return to the primary deadlines between diagnostic requests, even if several are overdue.
         if !stop.load(Ordering::Relaxed)
@@ -954,6 +1003,13 @@ pub fn run(paths: &Paths) -> Result<()> {
             if let Some(deadline) = notifications.deadline(&state) {
                 next = next.min(deadline);
             }
+            if controls.pending() {
+                continue;
+            }
+            if let Some(deadline) = state.webhooks.deadline() {
+                next =
+                    next.min(Instant::now() + Duration::from_secs(deadline.saturating_sub(now()?)));
+            }
             match sleep.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -962,10 +1018,32 @@ pub fn run(paths: &Paths) -> Result<()> {
     }
     relay.set(None)?;
     drop(draining);
-    drop(active);
     state.status = "stopped".into();
+    state.paused = false;
     state.updated_at = now()?;
-    paths.save_state(&mut state)
+    let stopping = webhooks::event(
+        &settings,
+        "proxywatch.stopping",
+        state.updated_at,
+        json!({}),
+    );
+    checkpoint(paths, &server, &settings, &mut state, &data, vec![stopping])?;
+    // Bound shutdown time even when a receiver is offline. Other deliveries survive restart.
+    let until = Instant::now() + Duration::from_secs(3);
+    settings.timeout_seconds = settings.timeout_seconds.min(1);
+    while Instant::now() < until {
+        let timestamp = now()?;
+        if state.webhooks.deadline().is_none_or(|due| due > timestamp) {
+            break;
+        }
+        state.webhooks.deliver_one(
+            &settings,
+            active.as_ref().map(|a| &a.engine.client),
+            timestamp,
+        );
+        paths.save_state(&mut state)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

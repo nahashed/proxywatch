@@ -1,5 +1,13 @@
 macro_rules! text {
     (invalid_activation) => { "Check systemd socket names and addresses against the configured HTTP, SOCKS5 and shared ports." };
+    (api_address) => { "Use unix or 127.0.0.1 with a free port for the API. Metrics require a separate port on 127.0.0.1." };
+    (api_token) => { "TCP control requires an absolute path to a 0600 token file containing one Bearer token" };
+    (api_unavailable) => { "The private Unix API socket is unavailable. Proxywatch will continue without the control API." };
+    (api_start) => { "Could not start the local control or metrics listener" };
+    (too_many_webhooks) => { "Configure at most 16 webhooks" };
+    (webhook_url) => { "Use a unique HTTPS webhook URL without credentials or fragments. HTTP is allowed only on loopback." };
+    (webhook_secret) => { "Set a nonempty webhook secret of up to 512 bytes without control characters" };
+    (webhook_events) => { "Choose known webhook event types without duplicates" };
     (routing_requires_single) => { "Routing rules and independent service routes require the single Xray engine" };
     (invalid_route_rule) => { "Enter a domain rule, an IP address, a CIDR, geoip or port followed by a valid value" };
     (invalid_service) => { "Use at most 16 services. Give each a unique name, an HTTP(S) check URL and a check interval from 1 to 2592000 seconds." };

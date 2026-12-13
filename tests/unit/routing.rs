@@ -7,6 +7,7 @@ fn example() -> Service {
         domains: vec!["domain:example.org".into()],
         interval_seconds: 60,
         own_route: true,
+        fixed_node: None,
         allow_direct: false,
     }
 }

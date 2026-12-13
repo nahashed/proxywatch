@@ -552,6 +552,23 @@ fn matches_listeners(settings: &Settings, http: Option<u16>, socks: Option<u16>)
     settings.ports() == [http, socks, None]
 }
 
+const HANDOVER_MARKER: &str = "handover.pending";
+
+pub(crate) fn take_handover(paths: &Paths, settings: &Settings) -> Option<bool> {
+    let marker = paths.directory().join(HANDOVER_MARKER);
+    let metadata = fs::symlink_metadata(&marker).ok()?;
+    if !metadata.is_file() || metadata.len() > 256 {
+        return None;
+    }
+    let contents = paths.read::<(std::net::IpAddr, [Option<u16>; 3], bool)>(HANDOVER_MARKER);
+    fs::remove_file(marker).ok()?;
+    let (address, ports, permanent) = contents.ok()??;
+    (address == settings.listen_address
+        && ports == settings.ports()
+        && metadata.modified().ok()?.elapsed().ok()? <= Duration::from_secs(90))
+    .then_some(permanent)
+}
+
 pub fn cutover(
     paths: &Paths,
     settings: &Settings,
@@ -598,11 +615,18 @@ pub fn cutover(
                 !interrupt.interrupted() && conflicts(settings).is_empty(),
                 message!(handover_changed)
             );
+            paths.write(
+                HANDOVER_MARKER,
+                &(settings.listen_address, settings.ports(), boot.is_some()),
+            )?;
             new_attempted = true;
             ensure!(target.start(), message!(handover_start));
             wait_for_route(&mut target, settings, &interrupt)?;
             Ok(())
         })();
+        if new_attempted {
+            let _ = fs::remove_file(paths.directory().join(HANDOVER_MARKER));
+        }
         let boot_result = if attempt.is_ok() {
             match (boot, &target) {
                 (Some(plan), Target::Service(service)) => plan.commit(service, &interrupt),
@@ -640,6 +664,29 @@ pub fn cutover(
 mod address_tests {
     use super::*;
     use std::net::Ipv6Addr;
+
+    #[test]
+    fn handover_marker_is_consumed_once_for_matching_ports_only() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let paths = Paths::resolve(Some(tmp.path().to_owned()))?;
+        let mut settings = Settings::default();
+        for permanent in [false, true] {
+            paths.write(
+                HANDOVER_MARKER,
+                &(settings.listen_address, settings.ports(), permanent),
+            )?;
+            assert_eq!(take_handover(&paths, &settings), Some(permanent));
+            assert_eq!(take_handover(&paths, &settings), None);
+        }
+        paths.write(
+            HANDOVER_MARKER,
+            &(settings.listen_address, settings.ports(), true),
+        )?;
+        std::mem::swap(&mut settings.http_port, &mut settings.socks_port);
+        assert_eq!(take_handover(&paths, &settings), None);
+        assert!(!paths.directory().join(HANDOVER_MARKER).exists());
+        Ok(())
+    }
 
     #[test]
     fn bind_conflicts_are_scoped_to_the_requested_address() -> Result<()> {

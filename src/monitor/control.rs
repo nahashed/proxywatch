@@ -1,0 +1,308 @@
+use super::{Node, Paths, Pool, Settings, State, Subscription, sessions};
+use crate::{
+    api::{Command, Server},
+    webhooks,
+};
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+
+pub(super) fn inventory(data: &Option<Subscription>) -> &[Node] {
+    data.as_ref().map_or(&[], |d| &d.nodes)
+}
+
+// Commit queued deliveries together with the events they describe, before notifying SSE readers.
+pub(super) fn checkpoint(
+    paths: &Paths,
+    server: &Server,
+    settings: &Settings,
+    state: &mut State,
+    data: &Option<Subscription>,
+    mut events: Vec<Value>,
+) -> Result<()> {
+    for entry in &state.history[state.saved_history..] {
+        events.extend(webhooks::from_history(settings, entry));
+    }
+    for event in &events {
+        state.webhooks.enqueue(settings, event);
+    }
+    paths.save_state(state)?;
+    server.update(state, inventory(data));
+    for event in events {
+        server.emit(&event);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouteRequest {
+    node: String,
+    #[serde(default)]
+    persist: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckRequest {
+    node: String,
+    url: String,
+}
+
+struct Check {
+    command: Command,
+    url: String,
+    remaining: VecDeque<String>,
+    results: Vec<Value>,
+}
+
+#[derive(Default)]
+pub(super) struct Control {
+    pause: Option<(String, Option<String>)>,
+    check: Option<Check>,
+}
+
+pub(super) enum Action {
+    Refresh,
+    Rescan,
+    Services,
+    None,
+}
+
+fn assign(settings: &mut Settings, service: Option<&str>, node: Option<String>) -> Option<()> {
+    if let Some(name) = service {
+        let route = settings
+            .services
+            .iter_mut()
+            .find(|s| s.own_route && s.name == name)?;
+        route.fixed_node = node;
+    } else {
+        settings.fixed_node = node;
+    }
+    Some(())
+}
+
+fn allowed(settings: &Settings, nodes: &[Node], name: &str) -> bool {
+    nodes.iter().any(|n| n.name == name) && !settings.excluded_nodes.iter().any(|n| n == name)
+}
+
+impl Control {
+    pub fn paused_settings(&self, settings: &Settings) -> Option<Settings> {
+        let (name, _) = self.pause.as_ref()?;
+        let mut frozen = settings.clone();
+        frozen.fixed_node = Some(name.clone());
+        Some(frozen)
+    }
+
+    pub fn command(
+        &mut self,
+        cmd: Command,
+        paths: &Paths,
+        settings: &mut Settings,
+        state: &mut State,
+        nodes: &[Node],
+    ) -> Action {
+        if cmd.reply.is_closed() {
+            return Action::None;
+        }
+        if cmd.path == "/v1/check" {
+            return match self.prepare_check(settings, state, nodes, &cmd.body) {
+                Ok((url, remaining)) => {
+                    self.check = Some(Check {
+                        command: cmd,
+                        url,
+                        remaining,
+                        results: Vec::new(),
+                    });
+                    Action::None
+                }
+                Err((code, reason)) => {
+                    let _ = cmd.reply.send((code, json!({"error":reason})));
+                    Action::None
+                }
+            };
+        }
+        match self.change(&cmd.path, cmd.body, paths, settings, state, nodes) {
+            Ok(action) => {
+                let _ = cmd.reply.send((202, json!({"accepted":true})));
+                action
+            }
+            Err((code, reason)) => {
+                let _ = cmd.reply.send((code, json!({"error":reason})));
+                Action::None
+            }
+        }
+    }
+
+    fn change(
+        &mut self,
+        path: &str,
+        body: Value,
+        paths: &Paths,
+        settings: &mut Settings,
+        state: &mut State,
+        nodes: &[Node],
+    ) -> Result<Action, (u16, &'static str)> {
+        let empty = body == json!({});
+        match path {
+            "/v1/refresh" if empty => Ok(Action::Refresh),
+            "/v1/pause" if empty => {
+                if self.pause.is_none() {
+                    let active = state
+                        .active
+                        .clone()
+                        .filter(|_| state.status == "healthy" || state.status == "degraded")
+                        .ok_or((409, "no_route"))?;
+                    self.pause = Some((active, state.preferred.clone()));
+                    state.paused = true;
+                }
+                Ok(Action::Rescan)
+            }
+            "/v1/resume" if empty => {
+                if let Some((_, preferred)) = self.pause.take() {
+                    state.preferred = preferred;
+                    state.paused = false;
+                }
+                Ok(Action::Rescan)
+            }
+            _ => {
+                let service = path
+                    .strip_prefix("/v1/services/")
+                    .and_then(|p| p.strip_suffix("/route"));
+                if path != "/v1/route" && service.is_none() {
+                    return Err((400, "invalid_request"));
+                }
+                let req: RouteRequest =
+                    serde_json::from_value(body).map_err(|_| (400, "invalid_request"))?;
+                let node = (req.node != "auto").then_some(req.node);
+                if node.as_deref().is_some_and(|n| {
+                    !allowed(settings, nodes, n) || service.is_some() && !settings.allows_node(n)
+                }) {
+                    return Err((404, "unknown_node"));
+                }
+                let mut updated = settings.clone();
+                assign(&mut updated, service, node.clone()).ok_or((404, "unknown_service"))?;
+                if req.persist {
+                    paths
+                        .update_settings(|| {
+                            let mut current = paths.load_settings()?;
+                            assign(&mut current, service, node).ok_or_else(|| {
+                                anyhow::anyhow!(crate::runtime_text::message!(invalid_service))
+                            })?;
+                            Ok(current)
+                        })
+                        .map_err(|_| (409, "save_failed"))?;
+                }
+                *settings = updated;
+                if let Some(name) = service {
+                    if let Some(status) = state.services.get_mut(name) {
+                        status.preferred = None;
+                    }
+                    Ok(Action::Services)
+                } else {
+                    self.pause = None;
+                    state.paused = false;
+                    state.preferred = None;
+                    Ok(Action::Rescan)
+                }
+            }
+        }
+    }
+
+    fn prepare_check(
+        &self,
+        settings: &Settings,
+        state: &State,
+        nodes: &[Node],
+        body: &Value,
+    ) -> Result<(String, VecDeque<String>), (u16, &'static str)> {
+        if self.check.is_some() {
+            return Err((409, "busy"));
+        }
+        let req: CheckRequest =
+            serde_json::from_value(body.clone()).map_err(|_| (400, "invalid_request"))?;
+        if req.url.chars().any(char::is_control)
+            || !reqwest::Url::parse(&req.url).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.has_host()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+        {
+            return Err((400, "invalid_url"));
+        }
+        let selected = match req.node.as_str() {
+            "all" => None,
+            "active" => Some(state.active.as_deref().ok_or((409, "no_route"))?),
+            name => Some(name),
+        };
+        let remaining: VecDeque<_> = nodes
+            .iter()
+            .filter(|n| settings.allows_node(&n.name) && selected.is_none_or(|name| name == n.name))
+            .map(|n| n.name.clone())
+            .collect();
+        if remaining.is_empty() {
+            return Err((404, "unknown_node"));
+        }
+        Ok((req.url, remaining))
+    }
+
+    pub fn pending(&self) -> bool {
+        self.check.is_some()
+    }
+
+    // Run at most one batch per monitor round. Re-check permissions after inventory changes.
+    pub fn probe(&mut self, settings: &Settings, pool: &Pool, nodes: &[Node]) {
+        let Some(mut check) = self.check.take() else {
+            return;
+        };
+        if check.command.reply.is_closed() {
+            return;
+        }
+        let mut config = settings.clone();
+        config.check_url.clone_from(&check.url);
+        let names: Vec<_> = check
+            .remaining
+            .drain(..check.remaining.len().min(4))
+            .collect();
+        let batch: Vec<_> = names
+            .iter()
+            .filter_map(|name| {
+                nodes
+                    .iter()
+                    .find(|n| n.name == *name && settings.allows_node(name))
+            })
+            .collect();
+        if batch.len() != names.len()
+            || pool.single.is_none() && crate::routing::requires_single(settings)
+        {
+            let _ = check
+                .command
+                .reply
+                .send((409, json!({"error":"route_unavailable"})));
+            return;
+        }
+        for (node, result) in
+            batch
+                .iter()
+                .zip(sessions::measure(&batch, &config, pool.single.as_ref()))
+        {
+            let name =
+                (!node.name.contains("://") && !node.name.contains('?')).then_some(&node.name);
+            check.results.push(json!({"node":name,"available":result.is_some(),"latency_ms":result.map(|m|m.latency)}));
+        }
+        if check.remaining.is_empty() {
+            let _ = check
+                .command
+                .reply
+                .send((200, json!({"results":check.results})));
+        } else {
+            self.check = Some(check);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/control.rs"]
+mod tests;

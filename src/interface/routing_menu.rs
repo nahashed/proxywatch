@@ -16,6 +16,7 @@ fn new_service(index: usize, interval_seconds: u64) -> Service {
         domains: domains.iter().map(|s| (*s).to_owned()).collect(),
         interval_seconds,
         own_route: !domains.is_empty(),
+        fixed_node: None,
         allow_direct: false,
     }
 }
@@ -239,6 +240,9 @@ impl Interface {
                     self.line(tui!(lang, direct_warning))?;
                     if let Some(index) = self.select(tui!(lang, service_route), &mode, selected)? {
                         service.own_route = index != 0;
+                        if !service.own_route {
+                            service.fixed_node = None;
+                        }
                         service.allow_direct = index == 2;
                     }
                 }

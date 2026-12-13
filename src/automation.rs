@@ -46,14 +46,22 @@ pub fn status(paths: &Paths, mut output: impl Write) -> Result<()> {
     let state = paths
         .read_snapshot()
         .map_err(|_| anyhow!(text().read_state))?;
+    let summary = summary(&state, paths.has_settings());
+    serde_json::to_writer(&mut output, &summary).map_err(|_| anyhow!(text().write_status))?;
+    writeln!(output).map_err(|_| anyhow!(text().write_status))?;
+    Ok(())
+}
+
+pub fn summary(state: &crate::storage::State, configured: bool) -> Value {
     let status = match state.status.as_str() {
         value @ ("starting" | "healthy" | "degraded" | "outage" | "stopped") => value,
         _ => "unknown",
     };
     // Subscription labels, diagnostic URLs and queued messages may contain credentials.
-    let summary = json!({
+    json!({
         "schema_version": 1,
-        "configured": paths.has_settings(),
+        "configured": configured,
+        "paused": state.paused,
         "status": status,
         "updated_at": state.updated_at,
         "active_is_preferred": state.active.as_ref().zip(state.preferred.as_ref()).map(|(active, preferred)| active == preferred),
@@ -65,14 +73,11 @@ pub fn status(paths: &Paths, mut output: impl Write) -> Result<()> {
         }).collect::<Vec<_>>(),
         "nodes_total": state.nodes.len(),
         "nodes_available": state.nodes.values().filter(|node| node.available == Some(true)).count(),
-        "pending_notifications": state.pending.len() + state.subscription_alerts.pending.len() + state.pending_services.len(),
+        "pending_notifications": state.pending.len() + state.subscription_alerts.pending.len() + state.pending_services.len() + state.webhooks.len(),
         "subscription": state.subscription.as_ref().map(|meta| json!({
             "title": meta.title, "expire_at": meta.expire_at, "used_bytes": meta.used_bytes,
             "total_bytes": meta.total_bytes, "refill_at": meta.refill_at
         })),
         "subscription_notices": state.subscription_notices,
-    });
-    serde_json::to_writer(&mut output, &summary).map_err(|_| anyhow!(text().write_status))?;
-    writeln!(output).map_err(|_| anyhow!(text().write_status))?;
-    Ok(())
+    })
 }

@@ -7,6 +7,7 @@ fn service() -> Service {
         domains: vec!["domain:example.invalid".into()],
         interval_seconds: 42,
         own_route: true,
+        fixed_node: None,
         allow_direct: false,
     }
 }
@@ -245,4 +246,21 @@ fn completed_background_request_wakes_monitor_without_polling() -> Result<()> {
     sleep.recv_timeout(timeout)?;
     assert!(watch.tasks[0].result.try_recv()?.is_some());
     Ok(())
+}
+
+#[test]
+fn pinned_service_never_uses_reserves_or_direct_on_failure() {
+    let settings = Settings::default();
+    let nodes = inventory();
+    let mut pinned = service();
+    pinned.allow_direct = true;
+    pinned.fixed_node = Some("B".into());
+    let scan = || Scan::new(&pinned, None, &nodes, &settings, Some(&nodes[0]), true);
+    let healthy = finish(scan(), &nodes, [Some(1), Some(80), Some(5)]);
+    assert_eq!(healthy.active.as_deref(), Some("B"));
+    let offline = finish(scan(), &nodes, [Some(1), None, Some(5)]);
+    assert!(!offline.available && !offline.direct);
+    pinned.fixed_node = Some("missing".into());
+    let missing = Scan::new(&pinned, None, &nodes, &settings, Some(&nodes[0]), true);
+    assert!(missing.finished() && missing.best.is_none());
 }

@@ -1,0 +1,113 @@
+use super::*;
+
+fn inventory_nodes() -> Vec<Node> {
+    ["A", "B", "Excluded"]
+        .map(|name| Node {
+            name: name.to_owned(),
+            outbound: Value::Null,
+        })
+        .to_vec()
+}
+
+#[test]
+fn pinning_is_scoped_and_respects_exclusions_and_concurrent_settings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(dir.path().into()))?;
+    let nodes = inventory_nodes();
+    let mut settings = Settings {
+        subscription_url: "https://example.org/list".into(),
+        excluded_nodes: vec!["Excluded".into()],
+        services: vec![crate::routing::Service {
+            name: "Example".into(),
+            check_url: "https://example.org/".into(),
+            domains: vec!["domain:example.org".into()],
+            interval_seconds: 30,
+            own_route: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut on_disk = settings.clone();
+    on_disk.instance_name = "Someone changed this".into();
+    paths.save_settings(&on_disk)?;
+    let mut state = State::default();
+    let mut controls = Control::default();
+    let mut select = |path: &str, name: &str, persist: bool| {
+        controls.change(
+            path,
+            json!({"node":name,"persist":persist}),
+            &paths,
+            &mut settings,
+            &mut state,
+            &nodes,
+        )
+    };
+    assert!(select("/v1/route", "Excluded", true).is_err());
+    assert!(select("/v1/route", "unknown", true).is_err());
+    assert!(select("/v1/services/Example/route", "Excluded", true).is_err());
+    assert!(select("/v1/services/Example/route", "B", true).is_ok());
+    assert!(select("/v1/route", "A", false).is_ok());
+    assert!(select("/v1/route", "auto", false).is_ok());
+    assert!(settings.fixed_node.is_none());
+    on_disk.services[0].fixed_node = Some("B".into());
+    assert!(paths.load_settings()? == on_disk);
+    Ok(())
+}
+
+#[test]
+fn pause_preserves_priority_and_check_rejects_urls_with_credentials() -> Result<()> {
+    let nodes = inventory_nodes();
+    let mut settings = Settings::default();
+    let mut state = State {
+        active: Some("B".into()),
+        preferred: Some("A".into()),
+        status: "healthy".into(),
+        ..Default::default()
+    };
+    let mut controls = Control::default();
+    let dir = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(dir.path().into()))?;
+    assert!(
+        controls
+            .change(
+                "/v1/pause",
+                json!({}),
+                &paths,
+                &mut settings,
+                &mut state,
+                &nodes
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        controls.paused_settings(&settings).unwrap().fixed_node,
+        state.active
+    );
+    state.preferred = None;
+    assert!(
+        controls
+            .change(
+                "/v1/resume",
+                json!({}),
+                &paths,
+                &mut settings,
+                &mut state,
+                &nodes
+            )
+            .is_ok()
+    );
+    assert!(!state.paused);
+    assert_eq!(state.preferred.as_deref(), Some("A"));
+    for url in [
+        "file:///etc/hosts",
+        "https://user:private@example.org",
+        "https://example.org/\n",
+    ] {
+        assert!(
+            controls
+                .prepare_check(&settings, &state, &nodes, &json!({"url":url,"node":"all"}))
+                .is_err()
+        );
+    }
+    Ok(())
+}

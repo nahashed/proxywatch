@@ -337,6 +337,7 @@ fn check_routing(
         interval_seconds: 60,
         domains: vec!["domain:service.invalid".into()],
         own_route: true,
+        fixed_node: None,
         allow_direct: false,
     }];
     let mut engine = Single::start(paths, settings, &nodes[..2])?;

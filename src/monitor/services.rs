@@ -61,6 +61,12 @@ impl Scan {
         if !shared {
             return scan;
         }
+        if let Some(name) = &service.fixed_node {
+            // A missing or unhealthy pin must not fall through to a reserve or direct access.
+            scan.preferred = index(name);
+            scan.candidates.extend(scan.preferred);
+            return scan;
+        }
         scan.allow_direct = service.allow_direct;
         // Warm checks need only the preferred node and, during failover, the active reserve.
         // A cold scan measures the entire permitted inventory before fixing the priority.

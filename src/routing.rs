@@ -35,6 +35,8 @@ pub struct Service {
     #[serde(default)]
     pub own_route: bool,
     #[serde(default)]
+    pub fixed_node: Option<String>,
+    #[serde(default)]
     pub allow_direct: bool,
 }
 
@@ -232,7 +234,13 @@ pub fn validate(settings: &Settings) -> Result<()> {
             message!(invalid_service)
         );
         ensure!(
-            (!service.allow_direct || service.own_route)
+            service
+                .fixed_node
+                .as_deref()
+                .is_none_or(|node| service.own_route
+                    && crate::subscription::valid_node_name(node)
+                    && !settings.excluded_nodes.iter().any(|n| n == node))
+                && (!service.allow_direct || service.own_route)
                 && (!service.own_route || !service.domains.is_empty()),
             message!(invalid_service_domains)
         );

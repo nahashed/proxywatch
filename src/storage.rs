@@ -158,6 +158,9 @@ impl SubscriptionAlerts {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub api: crate::api::Config,
+    pub metrics_listen: Option<String>,
+    pub webhooks: Vec<crate::webhooks::Webhook>,
     pub language: crate::i18n::Language,
     pub instance_name: String,
     pub instance_description: String,
@@ -201,6 +204,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            api: Default::default(),
+            metrics_listen: None,
+            webhooks: Vec::new(),
             language: crate::i18n::Language::default(),
             instance_name: hostname::get()
                 .ok()
@@ -287,6 +293,8 @@ impl Settings {
     }
 
     pub fn validate(&self) -> Result<()> {
+        crate::api::validate(self)?;
+        crate::webhooks::validate(self)?;
         ensure!(
             !self.instance_name.trim().is_empty()
                 && valid_label(&self.instance_name, 64)
@@ -444,6 +452,9 @@ pub struct ServiceState {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    pub paused: bool,
+    pub webhooks: crate::webhooks::Queue,
+    pub endpoints: Vec<serde_json::Value>,
     pub services: BTreeMap<String, ServiceState>,
     pub pending_services: Vec<Event>,
     pub service_attempted_at: Option<u64>,

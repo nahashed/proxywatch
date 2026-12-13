@@ -23,6 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub fn tag(node: &Node) -> Option<String> {
+    identity(node).ok().map(|(tag, _)| tag)
+}
+
 pub struct Single {
     child: Child,
     api: Api,
