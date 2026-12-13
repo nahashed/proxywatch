@@ -40,3 +40,47 @@
 - Show provider notices in the menu and `status --json`. Keep cached nodes if a refresh returns only notices.
 - Ship static PIE Linux builds for x86_64 and ARM64. Use native archive tools and update the private Xray to 26.11.9 while preserving system installations.
 - Moved license collection and port handover tests to Rust. CI checks formatting, Clippy and generated configurations with the minimum and current supported Xray.
+
+## [0.1.7](https://github.com/nahashed/proxywatch/releases/tag/v0.1.7)
+
+- One install and update command now covers Linux, macOS and Android ARM64 in Termux. The installer detects the operating system and architecture, verifies the archive against SHA-256 and requests privileges on Linux when needed.
+- On macOS the installer reuses a compatible Xray or installs a verified copy for Proxywatch.
+
+## [0.1.6](https://github.com/nahashed/proxywatch/releases/tag/v0.1.6)
+
+- Added macOS builds for Apple Silicon and Intel, and an Android ARM64 build for Termux. Termux requires neither root nor systemd. Updates keep ports, settings and Script Runner launch paths.
+- Start and stop the monitor from the terminal menu or stop the selected instance with `pwch stop`.
+- Exclude individual nodes from automatic selection or pin a single node. If a pinned node goes down, forwarding pauses until it recovers.
+
+## [0.1.5](https://github.com/nahashed/proxywatch/releases/tag/v0.1.5)
+
+- Port handover recognizes legacy HTTP timeout settings and explains when a separate systemd unit could restart Xray.
+- The wizard and `configure --stdin` validate the Telegram token format before saving. Existing settings remain readable so SMTP delivery can continue.
+- Both Linux archives include third-party licenses and notices.
+
+## [0.1.4](https://github.com/nahashed/proxywatch/releases/tag/v0.1.4)
+
+- When a port is busy, the menu shows its owner and the number of connected clients. Test a subscription on a temporary port while the previous proxy continues to serve traffic.
+- Retry handover once clients disconnect. Enabled services can recover after conflicts clear. Listener checks now match both address and port.
+
+## [0.1.3](https://github.com/nahashed/proxywatch/releases/tag/v0.1.3)
+
+- Node alerts default to a single summary every 30 minutes. Change the interval or choose changes only in the menu. Local history retains each event.
+- Hysteria2 profiles with a `client-fingerprint` field can now be imported.
+- Permanent Xray handover checks the new route before changing boot settings. Fixed command discovery in minimal Linux shells and user service restarts during upgrades.
+
+## [0.1.2](https://github.com/nahashed/proxywatch/releases/tag/v0.1.2)
+
+- Root installations in systemd containers can start a system service with existing settings even without a user session. The proxy keeps running after the console closes.
+- Each additional diagnostic resource can have its own check interval. Setup explains how to free busy Xray ports.
+
+## [0.1.1](https://github.com/nahashed/proxywatch/releases/tag/v0.1.1)
+
+- Rerun the installer to finish an interrupted setup. Proxywatch finds a compatible Xray or installs a private copy when needed, preserving the system binary.
+- Run the monitor in the foreground when the systemd user manager is unavailable. The wizard offers to take over local ports from a verified Xray service once its clients disconnect.
+
+## [0.1.0](https://github.com/nahashed/proxywatch/releases/tag/v0.1.0)
+
+- First release for Linux x86_64 and ARM64. Proxywatch reads a Mihomo YAML subscription with VLESS/REALITY/Vision and Hysteria2 nodes, launches Xray and serves HTTP, SOCKS5 or both.
+- Checks against the selected resource determine the preferred node. New connections switch to a backup on the same local port during an outage and return when the preferred node recovers.
+- Includes English and Russian setup, JSON configuration, `status --json`, optional HWID over HTTPS, SQLite history, and Telegram and SMTP alerts.
