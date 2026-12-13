@@ -9,3 +9,5 @@
 /subscription.json
 /daemon.lock
 /daemon.stop
+
+/tools/target/

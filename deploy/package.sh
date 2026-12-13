@@ -4,7 +4,7 @@ set -euo pipefail
 if [[ $# -lt 2 || $# -gt 3 ]]; then
     echo 'Usage (GNU/Linux): deploy/package.sh INPUT_DIR NEW_OUTPUT_DIR [PREPARED_LICENSE_DIR]' >&2
     echo 'Expected Linux (x86_64 and aarch64), Android ARM64, and both macOS binaries' >&2
-    echo 'Generate notices offline with Cargo and Python 3, or pass the output of deploy/collect-licenses.py.' >&2
+    echo 'Generate notices offline with Cargo, or pass a prepared collect-licenses output directory.' >&2
     exit 2
 fi
 
@@ -28,7 +28,7 @@ if [[ $# == 3 ]]; then
     notices=$(cd -- "$3" && pwd -P)
 else
     notices=$stage/notices
-    python3 "$source_root/deploy/collect-licenses.py" "$notices"
+    cargo run --quiet --locked --offline --manifest-path "$source_root/tools/Cargo.toml" --bin collect-licenses -- "$notices"
 fi
 [[ -s $notices/index.json && -s $notices/cargo-inputs.sha256 && -s $notices/SHA256SUMS ]] ||
     { echo 'Missing prepared dependency license index or checksums' >&2; exit 1; }
