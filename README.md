@@ -67,6 +67,7 @@ The main menu lets you start the monitor or stop a running instance after confir
 
 - Run HTTP and SOCKS5 on separate ports or share one port. Local SOCKS5 clients can also use UDP.
 - Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), and Hysteria2. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
+- Set a separate route for each service. Block destinations or let selected connections go directly to their destination.
 - Track subscription expiry and data usage when the provider reports them. Get reminders before your subscription expires or you run out of data.
 - Choose the preferred node by the fastest successful HTTP check. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops.
 - Receive a status summary every 30 minutes by default when a notification channel is configured. Telegram sends through the active proxy. Direct SMTP provides a fallback during a total outage or if Telegram delivery fails. Alerts show UTC and the server’s local time when it differs.
@@ -100,7 +101,7 @@ UDP is off by default. Enable **SOCKS5 UDP** under **Settings → Xray mode and 
 
 ### Xray mode and node traffic
 
-By default, one Xray process handles all eligible nodes (`engine_mode` set to `"single"`). Proxywatch checks up to four nodes at a time and can switch routes and update the node list without restarting Xray. If the shared process cannot start, Proxywatch falls back to separate processes. To use the previous mode explicitly, select **Separate Xray per node** under **Settings → Xray mode and UDP** or set `engine_mode` to `"per-node"`.
+By default, one Xray process handles all eligible nodes (`engine_mode` set to `"single"`). Proxywatch checks up to four nodes at a time and can switch routes and update the node list without restarting Xray. If the shared process cannot start, Proxywatch can fall back to separate processes only when no custom routing rules or independent service routes are configured. To use the previous mode explicitly, select **Separate Xray per node** under **Settings → Xray mode and UDP** or set `engine_mode` to `"per-node"`.
 
 In single mode, select a node in **Nodes** to see uploaded and downloaded data since Xray loaded that node. These counters include health checks and reset when Xray restarts. Identical profiles under different names share counters. Use the provider’s subscription totals to track your data allowance.
 
@@ -117,7 +118,7 @@ Proxywatch detects the format automatically. The menu and `configure --stdin` su
 
 For an Xray object or array, Proxywatch imports one validated proxy outbound per profile. It ignores supplied listeners, DNS, and routing rules. It skips proxy chains and profiles that disable certificate checks. Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. Hysteria2 supports Salamander and port hopping.
 
-Existing settings from 0.1.x through 0.4.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
+Existing settings from 0.1.x through 0.5.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
 
 ### Subscription updates and alerts
 
@@ -149,6 +150,44 @@ The same options are available through `configure --stdin --merge`. Substitute t
 printf '%s\n' '{"fixed_node":null,"excluded_nodes":["Example exit"]}' | proxywatch configure --stdin --merge
 printf '%s\n' '{"fixed_node":"Preferred exit","excluded_nodes":[]}' | proxywatch configure --stdin --merge
 ```
+
+### Routing and services
+
+Open **Settings → Routing and services**. By default, all client connections use the main proxy. Custom rules and independent service routes require `engine_mode` set to `"single"`. If the shared Xray cannot start, forwarding stops to keep the rules in force. **If the main route has no working nodes, forwarding also stops for direct destinations and services.**
+
+For example, an app can use one proxy port to reach a private API directly, block telemetry and reach OpenAI through a separately checked node. Save the following example as `changes.json`, substitute your destinations and run `proxywatch configure --stdin --merge < changes.json`. This replaces the listed rule arrays and services. Restart the monitor after saving.
+
+```json
+{
+  "engine_mode": "single",
+  "routing": {
+    "default": "proxy",
+    "block": ["domain:telemetry.example.org"],
+    "proxy": ["full:external.example.org"],
+    "direct": ["10.20.30.40", "domain:billing.example.org"]
+  },
+  "services": [
+    {
+      "name": "OpenAI",
+      "check_url": "https://openai.com/",
+      "interval_seconds": 300,
+      "domains": ["domain:openai.com", "domain:chatgpt.com", "domain:oaistatic.com", "domain:oaiusercontent.com"],
+      "own_route": true,
+      "allow_direct": false
+    }
+  ]
+}
+```
+
+**Rule order.** The first matching rule wins. Proxywatch checks `block`, then independent services in configuration order, then `proxy`, then `direct`. Unmatched connections follow `routing.default` (`proxy` or `direct`). A direct connection exposes the server’s IP to the destination. To reach a private address directly, list its IP or CIDR in `routing.direct`. Grant access only to networks your proxy clients should reach.
+
+- Match a hostname and its subdomains with `domain:`, or an exact hostname with `full:`. Other domain prefixes include `keyword:`, `regexp:` and `geosite:`. The client must pass the hostname to the proxy for domain rules to match. Use `socks5h://` with curl. Xray checks the full syntax of regular expressions when it starts.
+- Global rules also accept IP addresses, CIDR ranges, `geoip:` and ports such as `port:443` or `port:8000-8099`. Each entry is a separate match. For `geoip:` or `geosite:`, set `geo_dir` to the absolute path of a directory containing the corresponding `geoip.dat` or `geosite.dat` file.
+
+**Service checks.** Add up to 16 services with distinct names. Choose OpenAI, Claude, Gemini, Telegram, YouTube or Instagram to start with suggested domains, or enter your own. Each service has a check URL and an interval in seconds. The status screen shows the last result and selected route. Route changes appear in history and go to your configured notification channels.
+
+- With `own_route: false`, Proxywatch checks the main node without changing traffic routing. Existing `diagnostic_urls` still work.
+- With `own_route: true`, the service needs at least one domain rule. Proxywatch chooses a preferred node for this service, switches to a working backup when needed and returns when the preferred node recovers. Set `allow_direct` to `true` only if Proxywatch may try a direct connection when all eligible nodes fail the service check.
 
 ### Notifications
 
@@ -191,6 +230,8 @@ In `diagnostic_urls`, a URL string uses the primary check interval. An object wi
 ```
 
 `status --json` returns the latest saved snapshot, including node counts, the last update as a Unix timestamp, and pending alerts. JSON keys, values, and exit codes are independent of the interface language. Exit codes are `0` for success, `1` for a configuration or runtime error, and `2` for invalid command syntax.
+
+The `services` array reports `index`, `available`, `direct` and `checked_at` (Unix seconds). Indices start at 1 in the same name order as the status screen. The JSON omits service names and URLs.
 
 The `node_traffic` array lists available counters as `index`, `upload_bytes` and `download_bytes`. It omits node names. The index starts at 1 and follows the name order in **Nodes**. It can change when the list changes. The array is empty when counters are unavailable, including in `per-node` mode.
 

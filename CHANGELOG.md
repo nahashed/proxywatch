@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [0.6.0](https://github.com/nahashed/proxywatch/releases/tag/v0.6.0)
+
+- Block destinations, use the main proxy or connect directly by domain, IP range or port. Geo rules use local Xray data files.
+- Give services their own checks, preferred nodes and backups. Direct fallback is opt-in for each independent route. Six editable presets are available.
+- View service status and route changes in the terminal, receive alerts and read service results with `status --json`.
+- Custom routing requires a single Xray. When the main route is down, forwarding stops for all destinations, including direct ones.
+
 ## [0.5.0](https://github.com/nahashed/proxywatch/releases/tag/v0.5.0)
 
 - Proxywatch uses one Xray process by default and checks up to four nodes at a time. Routes and node lists can change without restarting Xray. The previous `per-node` mode remains available.
