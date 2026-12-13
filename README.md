@@ -5,7 +5,7 @@ English | [Русский](README.ru.md)
 [![Latest release](https://img.shields.io/github/v/release/nahashed/proxywatch)](https://github.com/nahashed/proxywatch/releases/latest)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 
-Proxywatch gives Linux applications a stable local HTTP or SOCKS5 proxy. It checks whether each upstream can reach the service you use. If the active route fails, new connections use a healthy backup on the same local port.
+Proxywatch gives applications a stable local HTTP or SOCKS5 proxy. It checks whether each upstream can reach the service you use. If the active route fails, new connections use a healthy backup on the same local port.
 
 ## Install or update
 
@@ -17,6 +17,38 @@ curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/do
 ```
 
 If you are already root, run `bash install.sh` without `sudo`.
+
+### Android ARM64 in Termux
+
+Open Termux and run the installer as the app user.
+
+```sh
+curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh &&
+  bash install.sh
+```
+
+The installer verifies SHA-256 and installs `proxywatch` and the shortcut `pwch`, when available, in `$PREFIX/bin`. It reuses a compatible Xray or installs a verified Android binary in `$PREFIX/lib/proxywatch/xray`. Updates preserve the subscription, ports, and history. Existing Script Runner commands that use `$HOME/bin/proxywatch run` keep working.
+
+Use `pwch` to open the menu. For Script Runner, use `exec "$PREFIX/bin/proxywatch" run`. Stop that instance with `pwch stop`. When upgrading a running 0.1.5 instance, stop it once in its original terminal or launcher, then use the same button to start the update.
+
+### macOS on Apple Silicon and Intel
+
+Download the archive for your Mac and verify its checksum.
+
+```sh
+arch=$(uname -m)
+[ "$arch" != arm64 ] || arch=aarch64
+base=https://github.com/nahashed/proxywatch/releases/download/v0.1.6
+name=proxywatch-0.1.6-macos-$arch
+curl -fsSLO "$base/$name.tar.gz" &&
+  curl -fsSLO "$base/SHA256SUMS" &&
+  awk -v file="$name.tar.gz" '$2 == file { print; found++ } END { exit found != 1 }' SHA256SUMS > "$name.sha256" &&
+  shasum -a 256 -c "$name.sha256" &&
+  tar -xzf "$name.tar.gz" &&
+  "./$name/proxywatch" --version
+```
+
+Install Xray-core 26.7.28 or later for your architecture. Open `"./$name/proxywatch"` for setup and enter the Xray path if it is outside `PATH`. Use `"./$name/proxywatch" run` to run in the terminal. Replacing the binary preserves your settings and database in your user directory.
 
 ### First run
 
@@ -38,7 +70,7 @@ curl -fsSI --noproxy '' --max-time 15 --proxy socks5h://127.0.0.1:10808 https://
 
 If Xray already occupies a port, see [Reusing ports from an existing Xray](#reusing-ports-from-an-existing-xray).
 
-### Installer behavior
+### Linux installer behavior
 
 The installer checks SHA-256 and uses an existing compatible [Xray-core](https://github.com/XTLS/Xray-core) (26.7.28 or later). If Xray is missing or too old, it installs a verified copy of 26.7.28 in `/usr/local/lib/proxywatch/xray` automatically. The system copy stays available to other applications. On Debian or Ubuntu, the online installer uses APT to install `unzip` if both `unzip` and Python 3 are missing. Use `--non-interactive` for unattended installation. See `bash install.sh --help` for offline installation or a specific version.
 
@@ -46,9 +78,13 @@ Updates preserve settings and the database. An identical release leaves the inst
 
 ## Common commands
 
+The main menu lets you start the monitor or stop a running instance after confirmation. Closing the menu leaves a separately running monitor active.
+
 | Task | Command |
 | --- | --- |
 | Open the terminal menu | `proxywatch` or `pwch` |
+| Stop the instance for the current configuration | `pwch stop` |
+| Run the monitor in the current terminal | `proxywatch run` |
 | Show the installed version | `proxywatch --version` |
 | Read the last saved status as JSON | `proxywatch status --json` |
 | Check the system service | `systemctl status proxywatch.service` |
@@ -67,6 +103,17 @@ Updates preserve settings and the database. An identical release leaves the inst
 Reopen `proxywatch` to change settings, view skipped subscription entries, or inspect events. The default data directory is `~/.config/proxywatch` (or `$XDG_CONFIG_HOME/proxywatch`). Use `--directory PATH` for a separate instance.
 
 Under **Checks and intervals**, select additional resources or add your own URLs. Press Enter to keep the suggested interval. For example, set Gemini to `86400` seconds to check it once a day while the primary Telegram check runs every `30` seconds. Additional results appear in the status screen. The primary check controls failover.
+
+### Route selection
+
+In **Settings → Route selection**, use all nodes, exclude specific nodes from automatic selection, or pin a single node. For example, exclude a regional exit to keep failover across the remaining nodes. A pinned route waits for that node to recover if it fails. Selections persist across subscription refreshes and match exact node names.
+
+The same options are available through `configure --stdin --merge`. Substitute the name from your subscription.
+
+```sh
+printf '%s\n' '{"fixed_node":null,"excluded_nodes":["Example exit"]}' | proxywatch configure --stdin --merge
+printf '%s\n' '{"fixed_node":"Preferred exit","excluded_nodes":[]}' | proxywatch configure --stdin --merge
+```
 
 ### Notifications
 
@@ -127,10 +174,17 @@ profile="${XDG_CONFIG_HOME:-$HOME/.config}/proxywatch-dev"
 ./target/release/proxywatch --directory "$profile" run
 ```
 
+To cross-compile for Android ARM64, install the Android NDK and set `ANDROID_NDK_HOME`. From the project directory run
+
+```sh
+rustup target add aarch64-linux-android
+deploy/build-android.sh
+```
+
 ## Project
 
 Report bugs and suggest changes in [GitHub Issues](https://github.com/nahashed/proxywatch/issues). Remove subscription URLs, bot tokens, and SMTP passwords from reports.
 
 Licensed under the [GNU Affero General Public License v3.0](LICENSE).
 
-The Linux release archives include dependency license texts and notices in `THIRD-PARTY-LICENSES/`.
+The release archives include dependency license texts and notices in `THIRD-PARTY-LICENSES/`.
