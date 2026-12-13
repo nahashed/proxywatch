@@ -1,4 +1,4 @@
-English | [Русский](README.ru.md)
+English | [Русский](README.ru.md) | [Changelog](CHANGELOG.md)
 
 # Proxywatch
 
@@ -24,6 +24,8 @@ The installer reuses system Xray 26.7.28 or newer. If it is missing or too old, 
 1. If the installer did not open the wizard, run `proxywatch` as your usual user.
 2. Enter a subscription URL or a node link and select a service to check, such as Telegram. Choose HTTP, SOCKS5, or both.
 3. Save and point your application at the selected local proxy. The wizard can start a systemd user service. In a root console without a user manager, it can start the system service with the configuration from `/root/.config/proxywatch`. If systemd is unavailable, the wizard can start Proxywatch in the current terminal.
+
+On first setup in Termux, the wizard suggests available ports and offers authentication. Use the ports shown on the status screen in the examples below.
 
 | Protocol | Default address | URL for `curl --proxy` |
 | --- | --- | --- |
@@ -65,7 +67,7 @@ The main menu lets you start the monitor or stop a running instance after confir
 
 - Run HTTP, SOCKS5 (TCP), or both.
 - Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), and Hysteria2. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
-- Choose the preferred node by the fastest successful HTTP check. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops. Existing connections may need to reconnect.
+- Choose the preferred node by the fastest successful HTTP check. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops.
 - Receive a status summary every 30 minutes by default when a notification channel is configured. Telegram sends through the active proxy. Direct SMTP provides a fallback during a total outage or if Telegram delivery fails. Alerts show UTC and the server’s local time when it differs.
 - Inspect node health and event history in the terminal, or read machine-readable status from a script. History and queued alerts are stored locally in SQLite.
 
@@ -74,6 +76,14 @@ The main menu lets you start the monitor or stop a running instance after confir
 Reopen `proxywatch` to change settings, view skipped subscription entries, or inspect events. The default data directory is `~/.config/proxywatch` (or `$XDG_CONFIG_HOME/proxywatch`). Use `--directory PATH` for a separate instance.
 
 Under **Checks and intervals**, select additional resources or add your own URLs. Press Enter to keep the suggested interval. For example, set Gemini to `86400` seconds to check it once a day while the primary Telegram check runs every `30` seconds. Additional results appear in the status screen. The primary check controls failover.
+
+### Proxy access and route changes
+
+Choose an IPv4 or IPv6 address under **Settings → Proxy address and access**. Both listeners default to `127.0.0.1`. For local IPv6, choose `::1`. Use brackets in URLs, for example `http://[::1]:10809`.
+
+In JSON, `listen_address` sets the address and `proxy_auth` contains the shared `username` and `password`. Use `null` to disable authentication on loopback only. For network access, select the intended interface address and set both credentials. Use a trusted network or encrypted tunnel. Proxy authentication alone does not encrypt the connection. Keep the settings directory private.
+
+When the preferred node recovers, new connections use it immediately. Existing connections on the healthy backup get up to `drain_seconds` to finish (default 600, range 0–86400). Change **Connection drain timeout** in settings or use zero to close them immediately. Failed, excluded or removed nodes and service shutdown bypass this grace period.
 
 ### Subscription and node links
 
@@ -88,7 +98,7 @@ Proxywatch detects the format automatically. The menu and `configure --stdin` su
 
 For an Xray object or array, Proxywatch imports one validated proxy outbound per profile. It ignores supplied listeners, DNS, and routing rules. It skips proxy chains and profiles that disable certificate checks. Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. Hysteria2 supports Salamander and port hopping.
 
-Existing 0.1.x settings work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
+Existing 0.1.x and 0.2.x settings work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
 
 ### Route selection
 
