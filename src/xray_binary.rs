@@ -5,12 +5,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-const PRIVATE_XRAY: &str = "/usr/local/lib/proxywatch/xray";
-const STANDARD_BINARIES: [&str; 3] = [PRIVATE_XRAY, "/usr/local/bin/xray", "/usr/bin/xray"];
 const MINIMUM_VERSION: [u32; 3] = [26, 7, 28];
 
 #[cfg(target_os = "android")]
-fn termux_paths() -> Vec<String> {
+fn standard_binaries() -> Vec<String> {
     let prefix = env::var_os("PREFIX").map(PathBuf::from);
     let home = env::var_os("HOME").map(PathBuf::from);
     [
@@ -25,23 +23,50 @@ fn termux_paths() -> Vec<String> {
     .collect()
 }
 
+#[cfg(target_os = "macos")]
+fn standard_binaries() -> Vec<String> {
+    let private = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .and_then(|home| {
+            home.join(".local/lib/proxywatch/xray")
+                .into_os_string()
+                .into_string()
+                .ok()
+        });
+    private
+        .into_iter()
+        .chain(
+            [
+                "/opt/homebrew/bin/xray",
+                "/usr/local/bin/xray",
+                "/usr/local/lib/proxywatch/xray",
+            ]
+            .map(String::from),
+        )
+        .collect()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
+fn standard_binaries() -> Vec<String> {
+    [
+        "/usr/local/lib/proxywatch/xray",
+        "/usr/local/bin/xray",
+        "/usr/bin/xray",
+    ]
+    .map(String::from)
+    .into()
+}
+
 fn executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
 }
 
 pub fn default_binary() -> String {
-    #[cfg(target_os = "android")]
-    if let Some(path) = termux_paths()
-        .into_iter()
-        .find(|p| executable(Path::new(p)))
-    {
-        return path;
-    }
-    STANDARD_BINARIES
+    standard_binaries()
         .into_iter()
         .find(|path| executable(Path::new(path)))
-        .unwrap_or("xray")
-        .into()
+        .unwrap_or_else(|| "xray".into())
 }
 
 pub fn setup_binary() -> String {
@@ -70,14 +95,9 @@ pub(crate) fn version_number(output: &[u8]) -> Option<[u32; 3]> {
 }
 
 pub fn inspect_binary(configured: &str) -> Option<(PathBuf, [u32; 3])> {
-    #[cfg(target_os = "android")]
-    {
-        let paths = termux_paths();
-        let candidates: Vec<_> = paths.iter().map(String::as_str).collect();
-        select_binary(configured, &candidates, probe_binary)
-    }
-    #[cfg(not(target_os = "android"))]
-    select_binary(configured, &STANDARD_BINARIES, probe_binary)
+    let paths = standard_binaries();
+    let candidates: Vec<_> = paths.iter().map(String::as_str).collect();
+    select_binary(configured, &candidates, probe_binary)
 }
 
 // Old settings can name the system Xray even after the installer added a newer private copy.

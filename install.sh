@@ -9,6 +9,7 @@ if [[ -x /system/bin/linker64 && ${PREFIX:-} == /* && -x $PREFIX/bin/bash ]]; th
     export PATH="$PREFIX/bin:/system/bin"
 else
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    if [[ $(uname -s) == Darwin ]]; then platform=macos; fi
 fi
 unset TAR_OPTIONS UNZIP UNZIPOPT
 
@@ -17,7 +18,7 @@ fail() { printf 'Proxywatch: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' \
         'Usage: bash install.sh [--version vX.Y.Z] [--from DIRECTORY] [--with-xray|--without-xray] [--non-interactive]' \
-        'Without options, install the latest public stable release for Linux or Android ARM64 in Termux.' \
+        'Without options, install the latest public stable release for Linux, macOS, or Android ARM64 in Termux.' \
         'For an offline install, provide both the version and the release assets directory.' \
         'Xray is installed for Proxywatch when no supported engine is found (--with-xray).' \
         'Use --without-xray to manage the engine yourself.' \
@@ -32,11 +33,26 @@ download() {
 
 regular_member() {
     local listing
-    listing=$(tar --list --verbose --gzip --file="$work/archive" --quoting-style=escape -- "$1") ||
-        fail "Missing archive member: $1"
+    listing=$(tar -tzvf "$work/archive" -- "$1") || fail "Missing archive member: $1"
     [[ $listing == -* && $listing != *$'\n'* ]] || fail "Expected one regular file: $1"
-    tar --extract --to-stdout --gzip --file="$work/archive" -- "$1" > "$2"
+    tar -xzOf "$work/archive" -- "$1" > "$2"
     [[ -s $2 ]] || fail "Empty archive member: $1"
+}
+
+archive_checksum() {
+    if [[ $platform == macos ]]; then shasum -a 256; else sha256sum; fi
+}
+
+replace_file() {
+    if [[ $platform == macos ]]; then mv -fh -- "$1" "$2"; else mv -fT -- "$1" "$2"; fi
+}
+
+probe_version() {
+    if [[ $platform == macos ]]; then
+        /usr/bin/perl -e 'alarm 4; exec @ARGV or exit 1' -- "$1" "$2"
+    else
+        timeout -k 1 4 "$1" "$2"
+    fi
 }
 
 name_is_free() {
@@ -58,12 +74,37 @@ link_command() {
     local target=$1 link=$2
     [[ ! -L $link && ! -e $link ]] || return 0
     # Never replace a concurrent installer's file or change a read-only system directory.
-    if ! ln -sT -- "$target" "$link" 2>/dev/null && [[ ! -e $link && ! -L $link ]]; then
+    local flags=-sT
+    if [[ $platform == macos ]]; then flags=-sh; fi
+    if ! ln "$flags" -- "$target" "$link" 2>/dev/null && [[ ! -e $link && ! -L $link ]]; then
         printf 'Could not create %s. Run %s to open Proxywatch.\n' "$link" "$binary"
     fi
 }
 
+macos_commands() {
+    if name_is_free pwch; then link_command proxywatch "$alias_path"; fi
+    if [[ :$user_path: != *:"${binary%/*}":* ]]; then
+        local remaining="$user_path:" directory
+        while [[ -n $remaining ]]; do
+            directory=${remaining%%:*}
+            remaining=${remaining#*:}
+            [[ $directory == "$HOME"/*/bin || $directory == "$HOME/bin" ]] || continue
+            [[ -d $directory && -w $directory ]] && trusted_path "$directory" || continue
+            if name_is_free proxywatch; then link_command "$binary" "$directory/proxywatch"; fi
+            if name_is_free pwch; then link_command "$binary" "$directory/pwch"; fi
+            break
+        done
+    fi
+    local found
+    found=$(PATH=$user_path type -P proxywatch) || found=''
+    if [[ ! $found -ef $binary ]]; then
+        printf 'Run "%s" to open Proxywatch. To use the short commands, add this line to your shell profile:\n' "$binary"
+        printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"'
+    fi
+}
+
 install_commands() {
+    if [[ $platform == macos ]]; then macos_commands; return; fi
     if [[ $platform == android ]]; then
         migrate_termux_launcher
         if name_is_free pwch; then link_command proxywatch "$alias_path"; fi
@@ -101,8 +142,13 @@ is_termux_launcher() {
     [[ $output =~ ^proxywatch[[:space:]]${semver}$ ]]
 }
 
-verify_elf() {
+verify_binary() {
     local header elf_machine
+    if [[ $platform == macos ]]; then
+        header=$(od -An -tx1 -N8 "$1" | tr -d '[:space:]')
+        [[ $header == "cffaedfe$machine" ]] || fail "Expected a Mach-O binary for $architecture"
+        return
+    fi
     header=$(od -An -tx1 -N6 "$1" | tr -d '[:space:]')
     elf_machine=$(od -An -tx1 -j18 -N2 "$1" | tr -d '[:space:]')
     [[ $header == 7f454c460201 && $elf_machine == "$machine" ]] || fail "Expected an ELF64 binary for $architecture"
@@ -118,9 +164,18 @@ trusted_path() {
             *) return 1 ;;
         esac
     fi
+    if [[ $platform == macos ]]; then
+        [[ $path == "$HOME" || $path == "$HOME"/* ]] || return 1
+        expected_owner=$EUID
+        boundary=$HOME
+    fi
     while [[ $path != / ]]; do
         [[ ! -L $path ]] || return 1
-        read -r owner mode < <(stat -c '%u %a' -- "$path") || return 1
+        if [[ $platform == macos ]]; then
+            read -r owner mode < <(stat -f '%u %Lp' -- "$path") || return 1
+        else
+            read -r owner mode < <(stat -c '%u %a' -- "$path") || return 1
+        fi
         [[ $owner == "$expected_owner" ]] && (( (8#$mode & 022) == 0 )) || return 1
         [[ $path != "$boundary" ]] || return 0
         path=${path%/*}
@@ -132,16 +187,18 @@ ensure_directory() {
     local directory=$1
     if [[ ! -e $directory && ! -L $directory ]]; then
         ensure_directory "${directory%/*}"
-        mkdir -m 0755 -- "$directory"
+        mkdir -m 0755 -- "$directory" 2>/dev/null || [[ -d $directory ]] || fail "Could not create $directory"
     fi
     [[ -d $directory ]] && trusted_path "$directory" || fail "Unexpected owner or permissions on directory: $directory"
 }
 
 check_xray() {
     local path=$1 version_output detected_version
-    [[ -f $path && -x $path ]] && trusted_path "$path" || return 1
-    if [[ $platform == android ]]; then
-        version_output=$(timeout -k 1 4 "$path" version 2>/dev/null) || return 1
+    [[ $path == /* && -f $path && -x $path ]] || return 1
+    # macOS uses the invoking account, including when probing a Homebrew symlink.
+    [[ $platform == macos ]] || trusted_path "$path" || return 1
+    if [[ $platform != linux ]]; then
+        version_output=$(probe_version "$path" version 2>/dev/null) || return 1
     else
         # A locally installed engine only needs unprivileged access to report its version.
         version_output=$(cd / && timeout -k 1 4 setpriv --reuid=65534 --regid=65534 \
@@ -150,7 +207,10 @@ check_xray() {
     fi
     [[ $version_output =~ ^Xray[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$) ]] || return 1
     detected_version=${BASH_REMATCH[1]}
-    if [[ $(printf '%s\n' "$detected_version" "$xray_version" | sort -V | head -n 1) != "$xray_version" ]]; then
+    if ! awk -v actual="$detected_version" -v minimum="$xray_version" 'BEGIN {
+        split(actual, a, "[.]"); split(minimum, m, "[.]")
+        for (i = 1; i <= 3; i++) if (a[i]+0 != m[i]+0) exit (a[i]+0 < m[i]+0)
+    }'; then
         printf 'Xray %s at %s is older than %s.\n' "$detected_version" "$path" "$xray_version"
         return 1
     fi
@@ -163,6 +223,10 @@ prepare_xray() {
     local -a candidates=("$private_xray" /usr/local/bin/xray /usr/bin/xray)
     if [[ $platform == android ]]; then
         candidates=("$private_xray" "$HOME/.local/lib/proxywatch/xray" "$PREFIX/bin/xray")
+    elif [[ $platform == macos ]]; then
+        local user_xray
+        user_xray=$(PATH=$user_path type -P xray) || user_xray=''
+        candidates=("$private_xray" "$user_xray" /opt/homebrew/bin/xray /usr/local/bin/xray)
     fi
     for path in "${candidates[@]}"; do
         if check_xray "$path"; then return 0; fi
@@ -175,6 +239,8 @@ prepare_xray() {
     case "$platform-$architecture" in
         linux-x86_64) archive=Xray-linux-64.zip; expected=8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40 ;;
         linux-aarch64) archive=Xray-linux-arm64-v8a.zip; expected=f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501 ;;
+        macos-x86_64) archive=Xray-macos-64.zip; expected=812f7d9de6d3506795eabda2f6928ba301c632c3fe6fa39c52ea8e0ed9e4e244 ;;
+        macos-aarch64) archive=Xray-macos-arm64-v8a.zip; expected=9b99a351febe31b7e0c7f22deeb1577a1da0b98aaa51aec7fd17832e68cf63d6 ;;
         android-aarch64) archive=Xray-android-arm64-v8a.zip; expected=a442892c175fa648fc56866ec872aac441c5a6b8946a1b60f0258ae16a7fb402 ;;
     esac
     if [[ -n $source_dir ]]; then
@@ -183,7 +249,7 @@ prepare_xray() {
     else
         download "https://github.com/XTLS/Xray-core/releases/download/v$xray_version/$archive" "$work/xray.zip"
     fi
-    actual=$(sha256sum < "$work/xray.zip")
+    actual=$(archive_checksum < "$work/xray.zip")
     [[ ${actual%% *} == "$expected" ]] || fail 'Xray archive SHA-256 mismatch'
     if ! command -v unzip >/dev/null && ! command -v python3 >/dev/null; then
         [[ -z $source_dir ]] || fail 'Offline Xray extraction requires unzip or Python 3'
@@ -209,16 +275,16 @@ with zipfile.ZipFile(sys.argv[1]) as archive, archive.open("xray") as binary:
     else
         fail 'Install unzip or Python 3 to extract the verified Xray archive, then rerun the installer'
     fi
-    verify_elf "$work/xray"
+    verify_binary "$work/xray"
     directory=${private_xray%/*}
     ensure_directory "$directory"
     [[ ! -L $private_xray && ( ! -e $private_xray || -f $private_xray ) ]] || fail 'Unsafe private Xray target'
     xray_stage=$(mktemp "$directory/.xray.XXXXXXXX")
     install -m 0755 -- "$work/xray" "$xray_stage"
-    if [[ $platform == android ]]; then
-        check_xray "$xray_stage" >/dev/null || fail 'Android Xray cannot run in this Termux environment'
+    if [[ $platform != linux ]]; then
+        check_xray "$xray_stage" >/dev/null || fail "Xray cannot run on this $platform system"
     fi
-    mv -fT -- "$xray_stage" "$private_xray"
+    replace_file "$xray_stage" "$private_xray"
     selected_xray=$private_xray
     xray_changed=true
     printf 'Installed Xray %s at %s.\n' "$xray_version" "$private_xray"
@@ -419,9 +485,8 @@ apply_update() {
 finish_install() {
     local changed=$1 recovery=false
     install_commands
-    if [[ $platform == android ]]; then
-        flock -u "$install_lock"
-        exec {install_lock}<&-
+    if [[ $platform != linux ]]; then
+        unlock_install
         if [[ $changed == true ]]; then
             printf 'Restart the running Proxywatch instance with its usual launcher to use the update.\n'
         fi
@@ -429,9 +494,9 @@ finish_install() {
             if [[ $interactive == true ]]; then
                 cleanup
                 trap - EXIT HUP INT TERM
-                exec env PROXYWATCH_INSTALL_SETUP=1 "PROXYWATCH_SETUP_XRAY=$selected_xray" "$binary" tui
+                exec env PATH="$user_path" PROXYWATCH_INSTALL_SETUP=1 "PROXYWATCH_SETUP_XRAY=$selected_xray" "$binary" tui
             fi
-            printf 'Run proxywatch to configure it in Termux.\n'
+            printf 'Run "%s" to configure Proxywatch.\n' "$binary"
         fi
         return
     fi
@@ -445,8 +510,7 @@ finish_install() {
         system_control daemon-reload || printf 'Could not reload the system service manager.\n'
     fi
     if ! apply_system_service "$changed"; then apply_update "$changed"; fi
-    flock -u "$install_lock"
-    exec {install_lock}<&-
+    unlock_install
     if "${owner_command[@]}" /bin/sh -c 'test -f "${XDG_CONFIG_HOME-$HOME/.config}/proxywatch/settings.json"'; then
         [[ $recovery == true ]] || return 0
         printf 'Proxywatch service failed to start. Run %s tui to review its settings and local ports.\n' "$binary"
@@ -470,35 +534,53 @@ source_dir=''
 with_xray=true
 interactive=false
 if [[ -t 0 && -t 1 ]]; then interactive=true; fi
-while (($#)); do
-    case "$1" in
-        --version|--from)
-            (($# >= 2)) && [[ -n $2 && $2 != --* ]] || fail "Missing argument for $1"
-            if [[ $1 == --version ]]; then version=$2; else source_dir=$2; fi
-            shift 2 ;;
-        --with-xray) with_xray=true; shift ;;
-        --without-xray) with_xray=false; shift ;;
-        --non-interactive) interactive=false; shift ;;
-        --help|-h) usage; exit 0 ;;
-        *) fail "Unknown option: $1 (see --help)" ;;
-    esac
-done
+parse_options() {
+    while (($#)); do
+        case "$1" in
+            --version|--from)
+                (($# >= 2)) && [[ -n $2 && $2 != --* ]] || fail "Missing argument for $1"
+                if [[ $1 == --version ]]; then version=$2; else source_dir=$2; fi
+                shift 2 ;;
+            --with-xray) with_xray=true; shift ;;
+            --without-xray) with_xray=false; shift ;;
+            --non-interactive) interactive=false; shift ;;
+            --help|-h) usage; exit 0 ;;
+            *) fail "Unknown option: $1 (see --help)" ;;
+        esac
+    done
+}
+parse_options "$@"
 
 semver='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 [[ -z $version || $version =~ ^v${semver}$ ]] || fail 'Expected a stable version like v0.1.0'
 [[ -z $source_dir || -n $version && -d $source_dir ]] || fail '--from requires a directory and --version'
-[[ $(uname -s) == Linux ]] || fail 'Only Linux is supported'
-case "$(uname -m)" in
+[[ $platform == macos || $(uname -s) == Linux ]] || fail "Unsupported operating system: $(uname -s)"
+host_arch=$(uname -m)
+if [[ $platform == macos && $host_arch == x86_64 && $(/usr/sbin/sysctl -in sysctl.proc_translated) == 1 ]]; then
+    host_arch=arm64
+fi
+case "$host_arch" in
     x86_64|amd64) architecture=x86_64; machine=3e00 ;;
     aarch64|arm64) architecture=aarch64; machine=b700 ;;
-    *) fail "Unsupported Linux architecture: $(uname -m)" ;;
+    *) fail "Unsupported architecture: $host_arch" ;;
 esac
 if [[ $platform == android ]]; then
     [[ $architecture == aarch64 ]] || fail 'Termux requires Android ARM64'
     install_prefix=$PREFIX
     temporary_root=${TMPDIR:-$PREFIX/tmp}
+elif [[ $platform == macos ]]; then
+    ((EUID != 0)) || fail 'Run the macOS installer as your regular user'
+    [[ ${HOME:-} == /* && $HOME != / && -d $HOME ]] || fail 'Expected an absolute home directory'
+    if [[ $architecture == aarch64 ]]; then machine=0c000001; else machine=07000001; fi
+    install_prefix=$HOME/.local
+    temporary_root=${TMPDIR:-/tmp}
 else
-    ((EUID == 0)) || fail 'Run with sudo or as root to install in /usr/local'
+    if ((EUID != 0)); then
+        command -v sudo >/dev/null || fail 'Installing in /usr/local requires sudo. Run bash install.sh as root.'
+        # Keep the terminal for setup. An unattended install must never wait for a password.
+        if [[ $interactive == true ]]; then exec sudo -- /bin/bash -- "$0" "$@"; fi
+        exec sudo -n -- /bin/bash -- "$0" "$@"
+    fi
     install_prefix=/usr/local
     temporary_root=/tmp
 fi
@@ -519,7 +601,17 @@ binary_stage=''
 unit_stage=''
 xray_stage=''
 legacy_stage=''
+macos_lock=''
+unlock_install() {
+    if [[ $platform == macos ]]; then
+        if [[ -n $macos_lock ]]; then rm -f -- "$macos_lock"; macos_lock=''; fi
+    else
+        flock -u 9
+        exec 9<&-
+    fi
+}
 cleanup() {
+    if [[ -n $macos_lock ]]; then unlock_install; fi
     if [[ -n $legacy_stage ]]; then rm -f -- "$legacy_stage/proxywatch"; rmdir -- "$legacy_stage"; fi
     if [[ -n $binary_stage ]]; then rm -f -- "$binary_stage"; fi
     if [[ -n $unit_stage ]]; then rm -f -- "$unit_stage"; fi
@@ -557,8 +649,8 @@ if [[ -n $source_dir ]]; then
 else
     download "$releases/download/$tag/$asset" "$work/archive"
 fi
-actual=$(sha256sum < "$work/archive")
-[[ ${actual%% *} == "${digest,,}" ]] || fail 'Archive SHA-256 mismatch, nothing installed'
+actual=$(archive_checksum < "$work/archive")
+[[ ${actual%% *} == "$(printf '%s' "$digest" | tr '[:upper:]' '[:lower:]')" ]] || fail 'Archive SHA-256 mismatch, nothing installed'
 archive_root=${asset%.tar.gz}
 regular_member "$archive_root/proxywatch" "$work/proxywatch"
 if [[ $platform == linux ]]; then
@@ -570,11 +662,22 @@ if [[ $platform == linux ]]; then
         fail "Missing archive member: $system_member"
     fi
 fi
-verify_elf "$work/proxywatch"
+verify_binary "$work/proxywatch"
 
 # Compare trusted release contents without executing a pre-existing binary as root.
-exec {install_lock}<"$install_prefix"
-flock -x "$install_lock"
+if [[ $platform == macos ]]; then
+    ensure_directory "$install_prefix"
+    # shlock atomically takes a PID lock and reclaims it if the owner exited.
+    for ((attempt=0; ; attempt++)); do
+        if /usr/bin/shlock -f "$install_prefix/.proxywatch-install.lock" -p "$$"; then break; fi
+        ((attempt < 30)) || fail 'Another Proxywatch installation is in progress'
+        sleep 1
+    done
+    macos_lock=$install_prefix/.proxywatch-install.lock
+else
+    exec 9<"$install_prefix"
+    flock -x 9
+fi
 ensure_directory "${binary%/*}"
 legacy_launcher=false
 if [[ $platform == android ]] && is_termux_launcher; then legacy_launcher=true; fi
@@ -584,10 +687,14 @@ if [[ -L $binary ]]; then
 elif [[ -e $binary && ! -f $binary ]]; then
     fail "Refusing to replace $binary"
 fi
-if [[ $platform == android ]]; then
+if [[ $platform != linux ]]; then
     chmod 0700 "$work/proxywatch"
-    [[ $(timeout -k 1 4 "$work/proxywatch" --version) == "proxywatch ${tag#v}" ]] ||
-        fail 'Proxywatch cannot run in this Termux environment or the version does not match the archive'
+    [[ $(probe_version "$work/proxywatch" --version) == "proxywatch ${tag#v}" ]] ||
+        fail "Proxywatch cannot run on this $platform system or the version does not match the archive"
+fi
+if [[ $platform == macos && -f $binary ]]; then
+    installed_version=$(probe_version "$binary" --version 2>/dev/null) || installed_version=''
+    [[ $installed_version =~ ^proxywatch[[:space:]]${semver}$ ]] || fail "Refusing to replace an unrelated file at $binary"
 fi
 prepare_xray
 if [[ $platform == linux ]]; then
@@ -601,7 +708,7 @@ if [[ $platform == linux ]]; then
     system_unit_changed=$installed_unit_changed
     system_unit_managed=$installed_unit_managed
 fi
-if [[ -x $binary ]] && trusted_path "$binary" && cmp --silent -- "$work/proxywatch" "$binary"; then
+if [[ -x $binary ]] && trusted_path "$binary" && cmp -s "$work/proxywatch" "$binary"; then
     printf 'Proxywatch %s is already installed.\n' "$tag"
     finish_install "$xray_changed"
     exit 0
@@ -611,7 +718,7 @@ updating=false
 if [[ -f $binary || $legacy_launcher == true ]]; then updating=true; fi
 binary_stage=$(mktemp "${binary%/*}/.proxywatch.XXXXXXXX")
 install -m 0755 -- "$work/proxywatch" "$binary_stage"
-mv -fT -- "$binary_stage" "$binary"
+replace_file "$binary_stage" "$binary"
 
 if [[ $updating == true ]]; then
     printf 'Updated Proxywatch on disk to %s.\n' "$tag"
