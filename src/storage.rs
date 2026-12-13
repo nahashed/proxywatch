@@ -93,6 +93,10 @@ pub struct Settings {
     pub instance_name: String,
     pub instance_description: String,
     pub subscription_url: String,
+    pub subscription_format: crate::subscription::Format,
+    pub subscription_user_agent: Option<String>,
+    pub fallback_subscription_urls: Vec<String>,
+    pub manual_links: Vec<String>,
     pub subscription_hwid: crate::subscription_identity::HwidMode,
     pub fixed_node: Option<String>,
     pub excluded_nodes: Vec<String>,
@@ -123,6 +127,10 @@ impl Default for Settings {
                 .unwrap_or_else(|| "Proxywatch".into()),
             instance_description: String::new(),
             subscription_url: String::new(),
+            subscription_format: crate::subscription::Format::Auto,
+            subscription_user_agent: None,
+            fallback_subscription_urls: Vec::new(),
+            manual_links: Vec::new(),
             subscription_hwid: crate::subscription_identity::HwidMode::default(),
             fixed_node: None,
             excluded_nodes: Vec::new(),
@@ -184,11 +192,7 @@ impl Settings {
                     .all(|name| crate::subscription::valid_node_name(name) && names.insert(name)),
             message!(invalid_node_selection)
         );
-        self.subscription_hwid.validate()?;
-        crate::subscription::subscription_url(
-            &self.subscription_url,
-            self.subscription_hwid.enabled(),
-        )?;
+        crate::subscription::validate_sources(self)?;
         for raw in std::iter::once(self.check_url.as_str())
             .chain(self.diagnostic_urls.iter().map(DiagnosticResource::url))
         {

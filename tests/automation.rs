@@ -452,3 +452,49 @@ fn malformed_telegram_tokens_cannot_replace_or_merge_into_saved_settings() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn source_settings_merge_and_reject_secrets_atomically() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path();
+    let file = path.join("settings.json");
+    let apply = |input: Value| {
+        cli(
+            path,
+            &["configure", "--stdin", "--merge"],
+            &serde_json::to_vec(&input)?,
+        )
+    };
+    let link = "hy2://private-canary@host.test:443#Offline";
+    for language in ["en", "ru"] {
+        let result = cli(
+            path,
+            &["configure", "--stdin"],
+            &serde_json::to_vec(&json!({"manual_links":[link],"language":language}))?,
+        )?;
+        assert!(result.status.success() && result.stdout.is_empty() && result.stderr.is_empty());
+        let success = apply(
+            json!({"subscription_url":"https://example.invalid/main","subscription_format":"xray-json","subscription_user_agent":"private-canary","fallback_subscription_urls":["https://other.invalid/secret"]}),
+        )?;
+        assert!(success.status.success() && success.stdout.is_empty() && success.stderr.is_empty());
+        let saved = fs::read(&file)?;
+        let config: Value = serde_json::from_slice(&saved)?;
+        assert_eq!(config["manual_links"], json!([link]));
+        for patch in [
+            json!({"manual_links":[link,link]}),
+            json!({"manual_links":["vless://private-canary"]}),
+            json!({"subscription_user_agent":"x\r\nprivate-canary"}),
+            json!({"fallback_subscription_urls":["private-canary"]}),
+            json!({"subscription_format":"private-canary"}),
+        ] {
+            let error = apply(patch)?;
+            assert_eq!(error.status.code(), Some(1));
+            assert!(
+                error.stdout.is_empty()
+                    && !String::from_utf8(error.stderr)?.contains("private-canary")
+            );
+            assert_eq!(saved, fs::read(&file)?);
+        }
+    }
+    Ok(())
+}

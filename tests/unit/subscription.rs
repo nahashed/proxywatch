@@ -223,3 +223,83 @@ fn xhttp_download_inherits_security_and_rejects_unsafe_overrides() -> Result<()>
     assert!(convert(&value).is_err());
     Ok(())
 }
+
+#[test]
+fn fallback_preserves_agent_and_appends_manual_nodes() -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let settings = Settings {
+        subscription_url: format!("{base}/first"),
+        fallback_subscription_urls: vec![
+            format!("{base}/empty"),
+            format!("{base}/second"),
+            format!("{base}/unused"),
+        ],
+        manual_links: vec!["hy2://fixture@host.example:443#Manual".into()],
+        subscription_user_agent: Some("fixture/123".into()),
+        ..Default::default()
+    };
+    validate_sources(&settings)?;
+    let server = thread::spawn(move || -> Result<()> {
+        for (path, status, body) in [
+            ("first", "503 Service Unavailable", ""),
+            ("empty", "200 OK", "proxies: []"),
+            ("second", "200 OK", "hy2://fixture@node.test:443#Remote"),
+        ] {
+            let (mut connection, _) = listener.accept()?;
+            connection.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let request = BufReader::new(&connection)
+                .lines()
+                .map_while(std::result::Result::ok)
+                .take_while(|l| !l.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(request[0], format!("GET /{path} HTTP/1.1"));
+            assert!(
+                request
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case("user-agent: fixture/123"))
+            );
+            write!(
+                connection,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
+        }
+        Ok(())
+    });
+    let parsed = load(&settings)?;
+    assert_eq!(
+        parsed
+            .nodes
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Remote", "Manual"]
+    );
+    server.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
+fn manual_links_work_offline_and_all_origins_obey_hwid_rules() -> Result<()> {
+    let mut settings = Settings {
+        manual_links: vec!["hy2://fixture@host.test:443#Offline".into()],
+        ..Default::default()
+    };
+    validate_sources(&settings)?;
+    assert_eq!(load(&settings)?.nodes[0].name, "Offline");
+    settings.subscription_url = "https://example.invalid/main".into();
+    settings.subscription_hwid = crate::subscription_identity::HwidMode::Toggle(true);
+    settings.fallback_subscription_urls = vec!["http://example.invalid/second".into()];
+    assert!(validate_sources(&settings).is_err());
+    settings.fallback_subscription_urls = vec![settings.subscription_url.clone()];
+    assert!(validate_sources(&settings).is_err());
+    settings.fallback_subscription_urls = vec!["https://example.invalid/second".into()];
+    validate_sources(&settings)?;
+    Ok(())
+}

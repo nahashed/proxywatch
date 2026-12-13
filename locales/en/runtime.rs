@@ -1,4 +1,8 @@
 macro_rules! text {
+    (no_usable_profiles) => { "The subscription contains no usable nodes" };
+    (invalid_agent) => { "User-Agent must contain 1 to 512 printable ASCII characters" };
+    (duplicate_source) => { "Duplicate subscription URL" };
+    (too_many_sources) => { "Use at most eight fallback URLs" };
     (subscription_format) => { "Expected Mihomo YAML, Xray JSON or a list of proxy links" };
     (chained_proxy) => { "Proxy chains are unsupported" };
     (invalid_share_link) => { "Invalid proxy link" };

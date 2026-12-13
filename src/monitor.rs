@@ -23,7 +23,30 @@ struct Cache {
     source: String,
     #[serde(default)]
     subscription_hwid: crate::subscription_identity::HwidMode,
+    #[serde(default)]
+    options: String,
     data: Subscription,
+}
+
+// Bind the cache to the complete input without duplicating secrets in its metadata.
+fn source_options(settings: &Settings) -> String {
+    use ring::digest::{SHA256, digest};
+    if settings.subscription_format == subscription::Format::Auto
+        && settings.subscription_user_agent.is_none()
+        && settings.fallback_subscription_urls.is_empty()
+        && settings.manual_links.is_empty()
+    {
+        return String::new();
+    }
+    let options = serde_json::to_vec(&(
+        settings.subscription_format,
+        &settings.subscription_user_agent,
+        &settings.fallback_subscription_urls,
+        &settings.manual_links,
+    ))
+    .expect("string lists serialize to JSON");
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(digest(&SHA256, &options))
 }
 
 impl Cache {
@@ -35,7 +58,10 @@ impl Cache {
 pub fn cached_subscription(paths: &Paths, settings: &Settings) -> Result<Option<Subscription>> {
     Ok(paths
         .read::<Cache>("subscription.json")?
-        .filter(|cache| cache.matches(&settings.subscription_url, &settings.subscription_hwid))
+        .filter(|cache| {
+            cache.matches(&settings.subscription_url, &settings.subscription_hwid)
+                && cache.options == source_options(settings)
+        })
         .map(|cache| cache.data))
 }
 
@@ -578,7 +604,16 @@ pub fn run(paths: &Paths) -> Result<()> {
     while !stop.load(Ordering::Relaxed) {
         if Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
-            let notices = match subscription::load(&settings) {
+            let fresh = subscription::load(&settings).and_then(|fresh| {
+                if fresh.nodes.is_empty() {
+                    if data.is_none() {
+                        state.skipped = fresh.skipped;
+                    }
+                    anyhow::bail!(message!(no_usable_profiles));
+                }
+                Ok(fresh)
+            });
+            let notices = match fresh {
                 Ok(mut fresh) => {
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes) {
                         probes.reserves = Instant::now();
@@ -586,6 +621,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                     let notices = fresh.take_notices();
                     let cache = Cache {
                         source: settings.subscription_url.clone(),
+                        options: source_options(&settings),
                         subscription_hwid: settings.subscription_hwid.clone(),
                         data: fresh,
                     };
@@ -595,6 +631,12 @@ pub fn run(paths: &Paths) -> Result<()> {
                     Some(notices)
                 }
                 Err(error) => {
+                    if data.is_none() && !settings.manual_links.is_empty() {
+                        data = Some(Subscription {
+                            nodes: subscription::manual_nodes(&settings)?,
+                            skipped: state.skipped.clone(),
+                        });
+                    }
                     if !previously_failed_refresh {
                         eprintln!("{} {error}", message!(subscription_retry));
                     }
@@ -617,7 +659,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         let tick = Instant::now();
         if tick >= probes.next_round() {
             let nodes = data.as_ref().map_or(&[][..], |d| d.nodes.as_slice());
-            state.skipped = data.as_ref().map_or_else(Vec::new, |d| d.skipped.clone());
+            if let Some(current) = &data {
+                state.skipped.clone_from(&current.skipped);
+            }
             let full = Round {
                 nodes,
                 settings: &settings,
@@ -717,6 +761,25 @@ mod tests {
         assert!(!cache.matches(source, &custom));
         assert!(!cache.matches("https://example.invalid/other", &automatic));
         Ok(())
+    }
+
+    #[test]
+    fn old_cache_matches_only_default_source_options() {
+        let mut settings = Settings::default();
+        assert!(source_options(&settings).is_empty());
+        settings.manual_links.push("private-canary".into());
+        let initial = source_options(&settings);
+        assert!(!initial.is_empty() && !initial.contains("private-canary"));
+        settings.subscription_format = subscription::Format::Links;
+        let second = source_options(&settings);
+        assert_ne!(initial, second);
+        settings.subscription_user_agent = Some("agent".into());
+        let third = source_options(&settings);
+        assert_ne!(second, third);
+        settings
+            .fallback_subscription_urls
+            .push("https://example.invalid".into());
+        assert_ne!(third, source_options(&settings));
     }
 
     #[derive(Default)]

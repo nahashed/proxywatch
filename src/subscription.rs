@@ -1,3 +1,4 @@
+use crate::storage::Settings;
 mod formats;
 pub use formats::Format;
 #[path = "../data/mihomo-fields.rs"]
@@ -95,12 +96,16 @@ pub fn subscription_url(address: &str, hwid: bool) -> Result<Url> {
 
 type Download = reqwest::blocking::Response;
 
-fn fetch(address: &str, hwid: &crate::subscription_identity::HwidMode) -> Result<Download> {
+fn fetch(
+    address: &str,
+    hwid: &crate::subscription_identity::HwidMode,
+    agent: &str,
+) -> Result<Download> {
     let url = subscription_url(address, hwid.enabled())?;
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(20))
-        .user_agent("Clash.Meta/1.19 Proxywatch/0.1")
+        .user_agent(agent)
         .referer(false)
         .redirect(crate::subscription_hwid::redirect_policy(hwid.enabled()))
         .build()
@@ -111,8 +116,108 @@ fn fetch(address: &str, hwid: &crate::subscription_identity::HwidMode) -> Result
         .map_err(|_| anyhow::anyhow!(message!(download_subscription)))
 }
 
-pub fn load(settings: &crate::storage::Settings) -> Result<Subscription> {
-    let response = fetch(&settings.subscription_url, &settings.subscription_hwid)?;
+const DEFAULT_AGENT: &str = "Clash.Meta/1.19 Proxywatch/0.1";
+
+pub fn validate_sources(settings: &Settings) -> Result<()> {
+    settings.subscription_hwid.validate()?;
+    ensure!(
+        settings.fallback_subscription_urls.len() <= 8,
+        message!(too_many_sources)
+    );
+    ensure!(
+        !settings.subscription_url.is_empty()
+            || (!settings.manual_links.is_empty()
+                && settings.fallback_subscription_urls.is_empty()),
+        message!(invalid_subscription_url)
+    );
+    let mut sources = HashSet::new();
+    for address in addresses(settings) {
+        let url = subscription_url(address, settings.subscription_hwid.enabled())?;
+        ensure!(sources.insert(url), message!(duplicate_source));
+    }
+    if let Some(agent) = &settings.subscription_user_agent {
+        ensure!(
+            !agent.trim().is_empty()
+                && agent.len() <= 512
+                && agent.bytes().all(|c| c.is_ascii_graphic() || c == b' '),
+            message!(invalid_agent)
+        );
+    }
+    manual_nodes(settings)?;
+    Ok(())
+}
+
+fn addresses(settings: &Settings) -> impl Iterator<Item = &String> {
+    std::iter::once(&settings.subscription_url)
+        .filter(|s| !s.is_empty())
+        .chain(&settings.fallback_subscription_urls)
+}
+
+pub(crate) fn manual_nodes(settings: &Settings) -> Result<Vec<Node>> {
+    ensure!(
+        settings.manual_links.len() <= 512,
+        message!(subscription_node_limit)
+    );
+    ensure!(
+        settings.manual_links.iter().map(String::len).sum::<usize>() <= MAX_BYTES,
+        message!(subscription_size)
+    );
+    let mut names = HashSet::new();
+    settings
+        .manual_links
+        .iter()
+        .map(|line| {
+            let node = formats::link_node(line.trim())
+                .map_err(|_| anyhow::anyhow!(message!(invalid_share_link)))?;
+            ensure!(names.insert(node.name.clone()), message!(duplicate_node));
+            Ok(node)
+        })
+        .collect()
+}
+
+pub fn load(settings: &Settings) -> Result<Subscription> {
+    let manual = manual_nodes(settings)?;
+    if settings.subscription_url.is_empty() {
+        ensure!(!manual.is_empty(), message!(invalid_subscription_url));
+        return Ok(Subscription {
+            nodes: manual,
+            skipped: Vec::new(),
+        });
+    }
+    let mut primary = None;
+    for address in addresses(settings) {
+        match from_source(address, settings) {
+            Ok(mut data) if !data.nodes.is_empty() => {
+                ensure!(
+                    data.nodes.len() + manual.len() <= 512,
+                    message!(subscription_node_limit)
+                );
+                for node in manual {
+                    ensure!(
+                        !data.nodes.iter().any(|old| old.name == node.name),
+                        message!(duplicate_node)
+                    );
+                    data.nodes.push(node);
+                }
+                return Ok(data);
+            }
+            result if primary.is_none() => primary = Some(result),
+            _ => (),
+        }
+    }
+    // Keep the primary diagnostic when no mirror has usable nodes.
+    primary.context(message!(download_subscription))?
+}
+
+fn from_source(address: &str, settings: &Settings) -> Result<Subscription> {
+    let response = fetch(
+        address,
+        &settings.subscription_hwid,
+        settings
+            .subscription_user_agent
+            .as_deref()
+            .unwrap_or(DEFAULT_AGENT),
+    )?;
     let status = response.status();
     ensure!(
         status.is_success(),
@@ -127,7 +232,7 @@ pub fn load(settings: &crate::storage::Settings) -> Result<Subscription> {
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| anyhow::anyhow!(message!(read_subscription)))?;
-    formats::parse_body(&body, Format::Auto)
+    formats::parse_body(&body, settings.subscription_format)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Subscription> {

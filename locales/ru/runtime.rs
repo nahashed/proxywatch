@@ -1,4 +1,8 @@
 macro_rules! text {
+    (no_usable_profiles) => { "В подписке нет подходящих узлов" };
+    (invalid_agent) => { "User-Agent должен содержать от 1 до 512 печатных символов ASCII" };
+    (duplicate_source) => { "Адрес подписки повторяется" };
+    (too_many_sources) => { "Можно добавить до восьми запасных URL" };
     (subscription_format) => { "Ожидается Mihomo YAML, Xray JSON или список ссылок на узлы" };
     (chained_proxy) => { "Цепочки прокси не поддерживаются" };
     (invalid_share_link) => { "Некорректная ссылка на узел" };
