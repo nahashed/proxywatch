@@ -20,7 +20,7 @@ usage() {
         'Usage: bash install.sh [--version vX.Y.Z] [--from DIRECTORY] [--with-xray|--without-xray] [--non-interactive]' \
         'Without options, install the latest public stable release for Linux, macOS, or Android ARM64 in Termux.' \
         'For an offline install, provide both the version and the release assets directory.' \
-        'Xray is installed for Proxywatch when no supported engine is found (--with-xray).' \
+        'Reuse a compatible system Xray or install and update a private copy (--with-xray).' \
         'Use --without-xray to manage the engine yourself.' \
         'Use --non-interactive to skip all prompts and the setup wizard.'
 }
@@ -193,7 +193,7 @@ ensure_directory() {
 }
 
 check_xray() {
-    local path=$1 version_output detected_version
+    local path=$1 minimum=${2:-$minimum_xray} version_output detected_version
     [[ $path == /* && -f $path && -x $path ]] || return 1
     # macOS uses the invoking account, including when probing a Homebrew symlink.
     [[ $platform == macos ]] || trusted_path "$path" || return 1
@@ -207,11 +207,11 @@ check_xray() {
     fi
     [[ $version_output =~ ^Xray[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$) ]] || return 1
     detected_version=${BASH_REMATCH[1]}
-    if ! awk -v actual="$detected_version" -v minimum="$xray_version" 'BEGIN {
+    if ! awk -v actual="$detected_version" -v minimum="$minimum" 'BEGIN {
         split(actual, a, "[.]"); split(minimum, m, "[.]")
         for (i = 1; i <= 3; i++) if (a[i]+0 != m[i]+0) exit (a[i]+0 < m[i]+0)
     }'; then
-        printf 'Xray %s at %s is older than %s.\n' "$detected_version" "$path" "$xray_version"
+        printf 'Xray %s at %s is older than %s.\n' "$detected_version" "$path" "$minimum"
         return 1
     fi
     selected_xray=$path
@@ -248,28 +248,34 @@ extract_xray() {
 
 prepare_xray() {
     local path archive expected actual directory
-    local -a candidates=("$private_xray" /usr/local/bin/xray /usr/bin/xray)
+    local -a candidates=(/usr/local/bin/xray /usr/bin/xray)
     if [[ $platform == android ]]; then
-        candidates=("$private_xray" "$HOME/.local/lib/proxywatch/xray" "$PREFIX/bin/xray")
+        candidates=("$HOME/.local/lib/proxywatch/xray" "$PREFIX/bin/xray")
     elif [[ $platform == macos ]]; then
         local user_xray
         user_xray=$(PATH=$user_path type -P xray) || user_xray=''
-        candidates=("$private_xray" "$user_xray" /opt/homebrew/bin/xray /usr/local/bin/xray)
+        candidates=("$user_xray" /opt/homebrew/bin/xray /usr/local/bin/xray)
     fi
-    for path in "${candidates[@]}"; do
-        if check_xray "$path"; then return 0; fi
-    done
-    printf 'Proxywatch needs Xray %s or later.\n' "$xray_version"
+    if [[ $with_xray == true ]] && check_xray "$private_xray" >/dev/null; then
+        # Keep an existing managed installation current, including on a same-version rerun.
+        if check_xray "$private_xray" "$xray_version"; then return 0; fi
+        printf 'Updating the private Xray to %s.\n' "$xray_version"
+    else
+        for path in "$private_xray" "${candidates[@]}"; do
+            if check_xray "$path"; then return 0; fi
+        done
+        printf 'Proxywatch needs Xray %s or later.\n' "$minimum_xray"
+    fi
     if [[ $with_xray != true ]]; then
         printf 'Xray installation skipped (--without-xray). Set the engine path before starting Proxywatch.\n'
         return 0
     fi
     case "$platform-$architecture" in
-        linux-x86_64) archive=Xray-linux-64.zip; expected=8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40 ;;
-        linux-aarch64) archive=Xray-linux-arm64-v8a.zip; expected=f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501 ;;
-        macos-x86_64) archive=Xray-macos-64.zip; expected=812f7d9de6d3506795eabda2f6928ba301c632c3fe6fa39c52ea8e0ed9e4e244 ;;
-        macos-aarch64) archive=Xray-macos-arm64-v8a.zip; expected=9b99a351febe31b7e0c7f22deeb1577a1da0b98aaa51aec7fd17832e68cf63d6 ;;
-        android-aarch64) archive=Xray-android-arm64-v8a.zip; expected=a442892c175fa648fc56866ec872aac441c5a6b8946a1b60f0258ae16a7fb402 ;;
+        linux-x86_64) archive=Xray-linux-64.zip; expected=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 ;;
+        linux-aarch64) archive=Xray-linux-arm64-v8a.zip; expected=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be ;;
+        macos-x86_64) archive=Xray-macos-64.zip; expected=488963e676e06f5e48547f9dd38116aaca8de4234959b4272ae8f284e658dfd0 ;;
+        macos-aarch64) archive=Xray-macos-arm64-v8a.zip; expected=233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26 ;;
+        android-aarch64) archive=Xray-android-arm64-v8a.zip; expected=edcefc25b9b3195b11e18624c8269a969d6aabc39c6298a9a5ab29de15d46f3b ;;
     esac
     if [[ -n $source_dir ]]; then
         [[ -f $source_dir/$archive ]] || fail "Place the official v$xray_version $archive in the offline release directory, or use --without-xray to manage Xray yourself"
@@ -286,9 +292,7 @@ prepare_xray() {
     [[ ! -L $private_xray && ( ! -e $private_xray || -f $private_xray ) ]] || fail 'Unsafe private Xray target'
     xray_stage=$(mktemp "$directory/.xray.XXXXXXXX")
     install -m 0755 -- "$work/xray" "$xray_stage"
-    if [[ $platform != linux ]]; then
-        check_xray "$xray_stage" >/dev/null || fail "Xray cannot run on this $platform system"
-    fi
+    check_xray "$xray_stage" "$xray_version" >/dev/null || fail "Xray cannot run on this $platform system"
     replace_file "$xray_stage" "$private_xray"
     selected_xray=$private_xray
     xray_changed=true
@@ -590,7 +594,8 @@ else
     temporary_root=/tmp
 fi
 
-xray_version=26.7.28
+minimum_xray=26.7.28
+xray_version=26.11.9
 private_xray=$install_prefix/lib/proxywatch/xray
 selected_xray=''
 xray_changed=false

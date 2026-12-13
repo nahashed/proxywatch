@@ -8,9 +8,9 @@ binary=$(cd "$(dirname "${2:?missing Linux proxywatch}")" && pwd -P)/$(basename 
 archive=$(cd "$(dirname "${3:?missing official Linux Xray ZIP}")" && pwd -P)/$(basename "$3")
 tests=$(cd "$(dirname "$0")" && pwd -P)
 case ${archive##*/} in
-    Xray-linux-64.zip) platform=linux/amd64; checksum=8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40 ;;
-    Xray-linux-arm64-v8a.zip) platform=linux/arm64; checksum=f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501 ;;
-    *) echo 'Expected an official Xray 26.7.28 Linux ZIP filename' >&2; exit 2 ;;
+    Xray-linux-64.zip) platform=linux/amd64; checksum=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 ;;
+    Xray-linux-arm64-v8a.zip) platform=linux/arm64; checksum=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be ;;
+    *) echo 'Expected an official Xray 26.11.9 Linux ZIP filename' >&2; exit 2 ;;
 esac
 if [[ ! -f $binary || ! -f $archive ]]; then
     echo 'Expected a local Proxywatch binary and an official Xray ZIP file' >&2

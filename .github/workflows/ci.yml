@@ -31,6 +31,15 @@ jobs:
           unzip -q xray.zip xray
           chmod +x xray
           echo "PROXYWATCH_TEST_XRAY=$RUNNER_TEMP/xray" >> "$GITHUB_ENV"
+      - name: Check minimum Xray compatibility
+        run: cargo test --locked
+      - name: Verify Xray 26.11.9
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
+          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip' | sha256sum -c -
+          unzip -oq xray.zip xray
+          chmod +x xray
       - name: Check Proxywatch and development tools
         run: |
           for manifest in Cargo.toml tools/Cargo.toml; do

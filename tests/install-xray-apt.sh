@@ -8,7 +8,10 @@ case ${archive_path##*/} in
     Xray-linux-arm64-v8a.zip) platform=linux/arm64 ;;
     *) echo 'Expected the official Linux Xray ZIP filename' >&2; exit 2 ;;
 esac
-docker run --rm -i --platform "$platform" --network none -v "$assets:/release:ro" -v "$archive_path:/xray.zip:ro" debian:bookworm-slim bash -se <<'LINUX'
+engine=$(mktemp)
+trap 'rm -f -- "$engine"' EXIT
+unzip -p "$archive_path" xray > "$engine"
+docker run --rm -i --platform "$platform" --network none -v "$assets:/release:ro" -v "$engine:/engine:ro" -v "$archive_path:/xray.zip:ro" debian:bookworm-slim bash -se <<'LINUX'
 set -euo pipefail
 if command -v unzip || command -v bsdtar; then exit 1; fi
 case "$(uname -m)" in
@@ -42,7 +45,7 @@ case "$*" in
     update) touch /tmp/known-package ;;
     'install -y --no-install-recommends --no-upgrade unzip')
         test -e /tmp/known-package
-        printf '%s\n' '#!/bin/sh' 'test "$1" = -p && test "$3" = xray && cmp -s "$2" /xray.zip && cat /bin/true' > /usr/bin/unzip
+        printf '%s\n' '#!/bin/sh' 'test "$1" = -p && test "$3" = xray && cmp -s "$2" /xray.zip && cat /engine' > /usr/bin/unzip
         chmod 755 /usr/bin/unzip ;;
     *) exit 2 ;;
 esac
@@ -56,10 +59,15 @@ chmod 755 /usr/bin/python3
 if output=$(bash /release/install.sh --from /tmp/assets --version "$version" 2>&1); then exit 1; fi
 [[ $output == *'Offline Xray extraction requires unzip or bsdtar'* && ! -e /tmp/apt-calls ]]
 
+# An incompatible system engine should trigger private installation and remain intact.
+printf '#!/bin/sh\necho Xray 26.3.27\n' > /usr/local/bin/xray
+chmod 755 /usr/local/bin/xray
+system_digest=$(sha256sum /usr/local/bin/xray)
 bash /release/install.sh
+test "$(sha256sum /usr/local/bin/xray)" = "$system_digest"
 install_command='install -y --no-install-recommends --no-upgrade unzip'
 [[ $(cat /tmp/apt-calls) == "$(printf '%s\n%s' update "$install_command")" ]]
-cmp /bin/true /usr/local/lib/proxywatch/xray
+cmp /engine /usr/local/lib/proxywatch/xray
 
 rm /tmp/apt-calls /usr/bin/unzip /usr/local/lib/proxywatch/xray
 bash /release/install.sh

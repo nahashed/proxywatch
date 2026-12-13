@@ -32,7 +32,7 @@ grep -q 'Xray archive SHA-256 mismatch' "$HOME/log"
 cp /engine.zip "$bundle/Xray-android-arm64-v8a.zip"
 setup
 [[ $(command -v pwch) == "$PREFIX/bin/pwch" && $(pwch --version) == "proxywatch ${tag#v}" ]]
-[[ $("$engine" version) == 'Xray 26.7.28 '* ]]
+[[ $("$engine" version) == 'Xray 26.11.9 '* ]]
 [[ ! -e $PREFIX/lib/systemd && ! -e $HOME/.config/systemd ]]
 before=$(stat -c '%i %y' "$binary" "$engine" "$PREFIX/bin/pwch")
 setup | grep -q 'already installed'

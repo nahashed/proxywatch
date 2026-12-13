@@ -17,6 +17,8 @@ curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/do
 
 The installer detects your OS and architecture, verifies SHA-256, and finds or installs a compatible Xray. Run the same command to update. Your subscription, ports, and history are preserved.
 
+The installer reuses system Xray 26.7.28 or newer. If it is missing or too old, the installer downloads and verifies Xray 26.11.9 for Proxywatch. Rerunning the installer also updates this private copy, even if Proxywatch is already current. System files belonging to Xray stay untouched. Use `--without-xray` to manage the engine yourself.
+
 ### First run
 
 1. If the installer did not open the wizard, run `proxywatch` as your usual user.

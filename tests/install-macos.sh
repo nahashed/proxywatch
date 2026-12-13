@@ -81,7 +81,18 @@ setup
 [[ $(command -v pwch) -ef $binary && $(command -v proxywatch) -ef $binary ]]
 [[ $(pwch --version) == "proxywatch ${tag#v}" && $alias_path -ef $binary ]]
 [[ $(/usr/bin/file -b "$binary") == *"$macho_arch"* ]]
-[[ $("$engine" version) == 'Xray 26.7.28 '* ]]
+[[ $("$engine" version) == 'Xray 26.11.9 '* ]]
+[[ $(/usr/bin/shasum -a 256 "$settings/"*) == "$state" ]]
+# A same-version run upgrades a managed engine, unless explicitly opted out.
+printf '#!/bin/sh\necho Xray 26.7.28\n' > "$engine"
+setup --without-xray
+[[ $("$engine" version) == 'Xray 26.7.28' ]]
+printf corrupt > "$bundle/$engine_zip"
+reject 'damaged private engine upgrade'
+[[ $("$engine" version) == 'Xray 26.7.28' ]]
+cp "$xray_zip" "$bundle/$engine_zip"
+setup
+[[ $("$engine" version) == 'Xray 26.11.9 '* ]]
 [[ $(/usr/bin/shasum -a 256 "$settings/"*) == "$state" ]]
 before=$(stamp "$binary" "$engine" "$alias_path")
 rm "$bundle/$engine_zip"
