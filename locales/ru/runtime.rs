@@ -54,8 +54,6 @@ macro_rules! text {
     (unsupported_mihomo_fields) => { "Профиль содержит неподдерживаемые параметры Mihomo" };
     (unsupported_option) => { "Параметр {} не поддерживается" };
     (unsupported_smux) => { "Мультиплексирование smux не поддерживается" };
-    (require_vless_reality) => { "Требуется VLESS с REALITY" };
-    (require_vless_tcp) => { "Поддерживается только VLESS RAW/TCP" };
     (unsupported_encryption) => { "Неподдерживаемое шифрование" };
     (require_reality_opts) => { "Требуется reality-opts" };
     (unsupported_reality_options) => { "Неподдерживаемые параметры REALITY" };
@@ -65,7 +63,6 @@ macro_rules! text {
     (invalid_hysteria_rate) => { "Некорректная скорость Hysteria2" };
     (unsupported_outbound) => { "Неподдерживаемый выход Xray" };
     (invalid_uuid) => { "Некорректный UUID" };
-    (require_encryption_none) => { "Поддерживается шифрование VLESS none" };
     (require_vision) => { "Неподдерживаемый режим VLESS flow" };
     (require_reality_tcp) => { "Требуется REALITY поверх RAW/TCP" };
     (invalid_public_key) => { "Некорректный публичный ключ REALITY" };
@@ -88,7 +85,7 @@ macro_rules! text {
     (invalid_server_name) => { "Некорректный адрес сервера или SNI, используйте IP либо DNS-имя в ASCII" };
     (invalid_quic_rate) => { "Некорректная скорость QUIC" };
     (unknown_quic_unit) => { "Неизвестная единица скорости QUIC" };
-    (unknown_fingerprint) => { "Неизвестный или неподдерживаемый fingerprint для Xray 26.7.28" };
+    (unknown_fingerprint) => { "Неизвестный или неподдерживаемый fingerprint для Xray" };
     (invalid_node_selection) => { "Используйте уникальные имена узлов подписки. Закреплённый узел нельзя одновременно исключить." };
     (invalid_labels) => { "Укажите имя до 64 символов и описание до 160 символов без ссылок и управляющих знаков" };
     (invalid_urls) => { "Проверьте адрес подписки и адреса проверок. Нужны полные HTTP(S) URL." };

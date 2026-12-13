@@ -568,6 +568,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     let mut data = cached_subscription(paths, &settings)?;
     if data.is_none() {
         state.subscription_notices.clear();
+        state.skipped.clear();
     }
     let cached_route = data
         .as_ref()

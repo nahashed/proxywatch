@@ -58,3 +58,33 @@ fn xray_profiles_select_only_the_proxy_and_skip_chains() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn panel_json_uses_only_the_validated_proxy_and_rejects_unsafe_names() -> Result<()> {
+    let mut profile = json!({
+        "remarks":"Example", "meta":{"serverDescription":"private-canary"},
+        "dns":{"servers":["127.0.0.1"]}, "routing":{"rules":[{"outboundTag":"direct"}]},
+        "inbounds":[{"protocol":"http","listen":"0.0.0.0","port":12345}],
+        "outbounds":[{"tag":"direct","protocol":"freedom"},
+            {"tag":"proxy","protocol":"vless","settings":{"vnext":[{
+            "address":"node.test","port":443,"users":[{"id":"d3bd732d-0c6e-4b39-ac70-be96842fc0c0","encryption":"none"}]
+            }]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"allowInsecure":false,"serverName":"node.test"}}},
+            {"tag":"block","protocol":"blackhole"}]
+    });
+    let secure = profile.clone();
+    profile["outbounds"][1]["streamSettings"]["tlsSettings"]["allowInsecure"] = json!(true);
+    let mut private = secure.clone();
+    private["remarks"] = json!("https://example.invalid/private-canary");
+    let result = parse_body(
+        json!([secure, profile, private]).to_string().as_bytes(),
+        Format::Auto,
+    )?;
+    assert_eq!(result.nodes.len(), 1);
+    assert_eq!(result.skipped.len(), 2);
+    assert!(!serde_json::to_string(&result)?.contains("private-canary"));
+    let config = crate::config::private_config(&result.nodes[0], Some(10809), None)?;
+    assert_eq!(config["outbounds"][0]["protocol"], "vless");
+    assert!(!config.to_string().contains("allowInsecure"));
+    crate::test_fixtures::xray_accepts(&config)?;
+    Ok(())
+}

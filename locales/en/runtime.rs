@@ -54,8 +54,6 @@ macro_rules! text {
     (unsupported_mihomo_fields) => { "The profile contains unsupported Mihomo options" };
     (unsupported_option) => { "The {} option is unsupported" };
     (unsupported_smux) => { "smux multiplexing is unsupported" };
-    (require_vless_reality) => { "VLESS with REALITY is required" };
-    (require_vless_tcp) => { "Only VLESS over RAW/TCP is supported" };
     (unsupported_encryption) => { "Unsupported encryption" };
     (require_reality_opts) => { "The reality-opts field is required" };
     (unsupported_reality_options) => { "Unsupported REALITY options" };
@@ -65,7 +63,6 @@ macro_rules! text {
     (invalid_hysteria_rate) => { "Invalid Hysteria2 bandwidth" };
     (unsupported_outbound) => { "Unsupported Xray outbound" };
     (invalid_uuid) => { "Invalid UUID" };
-    (require_encryption_none) => { "VLESS encryption must be set to none" };
     (require_vision) => { "Unsupported VLESS flow" };
     (require_reality_tcp) => { "REALITY over RAW/TCP is required" };
     (invalid_public_key) => { "Invalid REALITY public key" };
@@ -88,7 +85,7 @@ macro_rules! text {
     (invalid_server_name) => { "Invalid server address or SNI. Use an IP address or an ASCII DNS name." };
     (invalid_quic_rate) => { "Invalid QUIC bandwidth" };
     (unknown_quic_unit) => { "Unknown QUIC bandwidth unit" };
-    (unknown_fingerprint) => { "Unknown or unsupported fingerprint for Xray 26.7.28" };
+    (unknown_fingerprint) => { "Unknown or unsupported fingerprint for Xray" };
     (invalid_node_selection) => { "Use unique subscription node names. A fixed node cannot also be excluded." };
     (invalid_labels) => { "Use up to 64 characters for the name and 160 for the description. Omit links and control characters." };
     (invalid_urls) => { "Use complete HTTP(S) URLs for the subscription and probes." };

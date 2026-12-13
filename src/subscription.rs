@@ -1,4 +1,3 @@
-use crate::storage::Settings;
 mod formats;
 pub use formats::Format;
 #[path = "../data/mihomo-fields.rs"]
@@ -7,6 +6,7 @@ mod mihomo_fields;
 use crate::i18n::Language;
 use crate::profile::validate_outbound;
 use crate::runtime_text::{self, NodeError, NodeResult, message, node_error, require};
+use crate::storage::Settings;
 use anyhow::{Context, Result, ensure};
 use reqwest::{Url, blocking::Client};
 use serde::{Deserialize, Serialize};
@@ -323,7 +323,10 @@ fn convert(value: &Value) -> NodeResult<Node> {
         .as_object()
         .ok_or_else(|| node_error!(invalid_entry))?;
     let name = text(fields, "name")?;
-    require!(valid_node_name(name), invalid_node_name);
+    require!(
+        valid_node_name(name) && !name.contains("://"),
+        invalid_node_name
+    );
     let server = text(fields, "server")?;
     let port = port(value).ok_or_else(|| node_error!(invalid_node_port))?;
     validate_fields(fields)?;

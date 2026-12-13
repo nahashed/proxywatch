@@ -102,6 +102,14 @@ fn xray_node(mut profile: Value, index: usize) -> NodeResult<Node> {
             && outbound.get("proxySettings").is_none(),
         chained_proxy
     );
+    // Panels often serialize explicit defaults. Normalize only disabled flags.
+    if let Some(tls) = outbound
+        .pointer_mut("/streamSettings/tlsSettings")
+        .and_then(Value::as_object_mut)
+        && tls.get("allowInsecure") == Some(&Value::Bool(false))
+    {
+        tls.remove("allowInsecure");
+    }
     if let Some(fields) = outbound.as_object_mut() {
         fields.remove("tag");
     }
