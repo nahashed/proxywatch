@@ -255,3 +255,20 @@ fn custom_hwid_reaches_a_local_https_subscription_unchanged() -> Result<()> {
     assert_eq!(received.as_deref(), Some("my-x-hwid-01"));
     Ok(())
 }
+
+#[test]
+fn installation_seed_is_stable_and_private() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let id = installation_seed(dir.path())?;
+    assert_eq!(id.len(), 32);
+    assert_eq!(installation_seed(dir.path())?, id);
+    assert_eq!(
+        fs::metadata(dir.path().join("hwid-seed"))?
+            .permissions()
+            .mode()
+            & 0o077,
+        0
+    );
+    Ok(())
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect upstream notices for the two release targets using locked, offline Cargo."""
+"""Collect upstream notices for the release targets using locked, offline Cargo."""
 
 import argparse
 import hashlib
@@ -10,7 +10,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGETS = ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu")
+TARGETS = (
+    "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-linux-android",
+    "aarch64-apple-darwin", "x86_64-apple-darwin",
+)
 LEGAL_NAME = re.compile(
     r"^(?:licen[cs]e|copying|copyright|notice|authors|unlicense|third[-_]party)"
     r"(?:[._-]|$)", re.IGNORECASE
@@ -80,6 +83,15 @@ def notices(package):
     if package["license_file"]:
         path = Path(package["license_file"])
         files[str(path)] = (source / path).read_bytes()
+    # These objc2 workspace crates point to ../../LICENSE.md outside their
+    # published tarballs. That file is identical at all four Cargo VCS revisions.
+    # Upstream added the full MIT terms in ee9a7ada2131f5944b8750428e265c15632f2a19.
+    if not files and (package["name"], package["version"]) in {
+        ("block2", "0.6.2"), ("dispatch2", "0.3.1"),
+        ("objc2", "0.6.5"), ("objc2-encode", "4.1.0"),
+    }:
+        for name in ("LICENSE.md", "LICENSE-MIT.txt"):
+            files[name] = (ROOT / "deploy/licenses/objc2" / name).read_bytes()
     if not files:
         raise ValueError(f"upstream license files missing for {package['id']}")
     if package["name"] == "ring":

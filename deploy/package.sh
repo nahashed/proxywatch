@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
     echo 'Usage (GNU/Linux): deploy/package.sh INPUT_DIR NEW_OUTPUT_DIR [PREPARED_LICENSE_DIR]' >&2
-    echo 'Expected inputs: proxywatch-x86_64 and proxywatch-aarch64' >&2
+    echo 'Expected Linux (x86_64 and aarch64), Android ARM64, and both macOS binaries' >&2
     echo 'Generate notices offline with Cargo and Python 3, or pass the output of deploy/collect-licenses.py.' >&2
     exit 2
 fi
@@ -13,8 +13,9 @@ input=$(cd -- "$1" && pwd -P)
 version=$(awk '/^\[package\]$/ { package=1; next } /^\[/ { package=0 } package && /^version = "/ { print $3; exit }' "$source_root/Cargo.toml")
 version=${version//\"/}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable Cargo package version' >&2; exit 1; }
-for arch in x86_64 aarch64; do
-    [[ -s $input/proxywatch-$arch ]] || { echo "Missing Linux binary for $arch" >&2; exit 1; }
+targets=(x86_64 aarch64 aarch64-linux-android aarch64-apple-darwin x86_64-apple-darwin)
+for arch in "${targets[@]}"; do
+    [[ -s $input/proxywatch-$arch ]] || { echo "Missing input: proxywatch-$arch" >&2; exit 1; }
 done
 
 # Stage beside the destination so an interrupted build never exposes a partial release.
@@ -45,12 +46,20 @@ done < "$notices/SHA256SUMS"
 install -m 644 -- "$notices/SHA256SUMS" "$stage/THIRD-PARTY-LICENSES/"
 mkdir -- "$stage/assets"
 install -m 755 "$source_root/install.sh" "$stage/assets/install.sh"
-for arch in x86_64 aarch64; do
-    name=proxywatch-$version-linux-$arch
-    mkdir -p -- "$stage/$name/deploy/system"
+for arch in "${targets[@]}"; do
+    case "$arch" in
+        aarch64-linux-android) platform=android-aarch64 ;;
+        *-apple-darwin) platform=macos-${arch%-apple-darwin} ;;
+        *) platform=linux-$arch ;;
+    esac
+    name=proxywatch-$version-$platform
+    mkdir -- "$stage/$name"
+    if [[ $platform == linux-* ]]; then
+        mkdir -p -- "$stage/$name/deploy/system"
+        install -m 644 "$source_root/deploy/proxywatch.service" "$stage/$name/deploy/"
+        install -m 644 "$source_root/deploy/system/proxywatch.service" "$stage/$name/deploy/system/"
+    fi
     install -m 755 "$input/proxywatch-$arch" "$stage/$name/proxywatch"
-    install -m 644 "$source_root/deploy/proxywatch.service" "$stage/$name/deploy/"
-    install -m 644 "$source_root/deploy/system/proxywatch.service" "$stage/$name/deploy/system/"
     install -m 644 "$source_root"/{LICENSE,README.md,README.ru.md} "$stage/$name/"
     cp -R -- "$stage/THIRD-PARTY-LICENSES" "$stage/$name/"
     tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \

@@ -135,7 +135,7 @@ impl Default for Settings {
             failure_threshold: 3,
             timeout_seconds: 8,
             refresh_seconds: 3600,
-            xray_binary: crate::xray_binary::default_binary().into(),
+            xray_binary: crate::xray_binary::default_binary(),
             notification_interval_seconds: 1800,
             notification_mode: NotificationMode::default(),
             telegram: None,

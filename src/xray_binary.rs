@@ -9,22 +9,46 @@ const PRIVATE_XRAY: &str = "/usr/local/lib/proxywatch/xray";
 const STANDARD_BINARIES: [&str; 3] = [PRIVATE_XRAY, "/usr/local/bin/xray", "/usr/bin/xray"];
 const MINIMUM_VERSION: [u32; 3] = [26, 7, 28];
 
+#[cfg(target_os = "android")]
+fn termux_paths() -> Vec<String> {
+    let prefix = env::var_os("PREFIX").map(PathBuf::from);
+    let home = env::var_os("HOME").map(PathBuf::from);
+    [
+        prefix.as_ref().map(|p| p.join("lib/proxywatch/xray")),
+        home.map(|p| p.join(".local/lib/proxywatch/xray")),
+        prefix.map(|p| p.join("bin/xray")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|path| path.is_absolute())
+    .filter_map(|path| path.into_os_string().into_string().ok())
+    .collect()
+}
+
 fn executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
 }
 
-pub fn default_binary() -> &'static str {
+pub fn default_binary() -> String {
+    #[cfg(target_os = "android")]
+    if let Some(path) = termux_paths()
+        .into_iter()
+        .find(|p| executable(Path::new(p)))
+    {
+        return path;
+    }
     STANDARD_BINARIES
         .into_iter()
         .find(|path| executable(Path::new(path)))
         .unwrap_or("xray")
+        .into()
 }
 
 pub fn setup_binary() -> String {
     env::var("PROXYWATCH_SETUP_XRAY")
         .ok()
         .filter(|value| Path::new(value).is_absolute() && executable(Path::new(value)))
-        .unwrap_or_else(|| default_binary().into())
+        .unwrap_or_else(default_binary)
 }
 
 pub(crate) fn version_number(output: &[u8]) -> Option<[u32; 3]> {
@@ -46,6 +70,13 @@ pub(crate) fn version_number(output: &[u8]) -> Option<[u32; 3]> {
 }
 
 pub fn inspect_binary(configured: &str) -> Option<(PathBuf, [u32; 3])> {
+    #[cfg(target_os = "android")]
+    {
+        let paths = termux_paths();
+        let candidates: Vec<_> = paths.iter().map(String::as_str).collect();
+        select_binary(configured, &candidates, probe_binary)
+    }
+    #[cfg(not(target_os = "android"))]
     select_binary(configured, &STANDARD_BINARIES, probe_binary)
 }
 
@@ -74,8 +105,7 @@ fn select_binary<T>(
 }
 
 pub fn select_for_run(configured: &mut String) {
-    if (configured == "xray" || STANDARD_BINARIES.contains(&configured.as_str()))
-        && let Some((path, _)) = inspect_binary(configured)
+    if let Some((path, _)) = inspect_binary(configured)
         && let Some(path) = path.to_str()
     {
         *configured = path.to_owned();

@@ -39,9 +39,46 @@ pub fn request(client: &Client, url: Url, mode: &HwidMode) -> Result<RequestBuil
             mode.validate()?;
             request_with_header(client, url, value)
         }
-        HwidMode::Toggle(true) => {
-            prepare(client, url, true, || fs::read_to_string("/etc/machine-id"))
+        HwidMode::Toggle(true) => prepare(client, url, true, machine_id),
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+fn machine_id() -> io::Result<String> {
+    fs::read_to_string("/etc/machine-id")
+}
+
+#[cfg(any(target_os = "android", target_os = "macos"))]
+fn machine_id() -> io::Result<String> {
+    let paths = crate::storage::Paths::resolve(None).map_err(io::Error::other)?;
+    paths.ensure_directory().map_err(io::Error::other)?;
+    installation_seed(paths.directory())
+}
+
+#[cfg(any(test, target_os = "android", target_os = "macos"))]
+fn installation_seed(directory: &std::path::Path) -> io::Result<String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::io::Write;
+    let path = directory.join("hwid-seed");
+    match fs::read_to_string(&path) {
+        Ok(value) => return Ok(value),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut bytes = [0; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| io::Error::other(message!(hwid_unavailable)))?;
+    let value: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(value.as_bytes())?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(&path) {
+        Ok(_) => Ok(value),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            fs::read_to_string(path)
         }
+        Err(error) => Err(error.error),
     }
 }
 
