@@ -124,6 +124,8 @@ In `diagnostic_urls`, a URL string uses the primary check interval. An object wi
 
 `status --json` returns the latest saved snapshot, including node counts, the last update as a Unix timestamp, and pending alerts. JSON keys, values, and exit codes are independent of the interface language. Exit codes are `0` for success, `1` for a configuration or runtime error, and `2` for invalid command syntax.
 
+If the provider returns a message such as “Subscription expired” in place of nodes, Proxywatch shows it on the status screen and keeps using the last valid list. The `status --json` command returns provider messages in the `subscription_notices` array.
+
 ## Build from source
 
 On Linux, use the current stable Rust toolchain and a C toolchain. To run Proxywatch, install Xray-core 26.7.28 or later and put it on `PATH` or enter its path in setup.
@@ -149,6 +151,31 @@ To cross-compile for Android ARM64, install the Android NDK and set `ANDROID_NDK
 rustup target add aarch64-linux-android
 deploy/build-android.sh
 ```
+
+<details>
+<summary>Static Linux release build</summary>
+
+The x86_64 and ARM64 release archives contain statically linked musl binaries. Run Bash on the target architecture with `musl-tools` and `binutils` installed. On ARM64 the command explicitly selects the static PIE startup files.
+
+```bash
+target="$(uname -m)-unknown-linux-musl"
+rustup target add "$target"
+export "CC_${target//-/_}=musl-gcc"
+flags=(-C linker=cc)
+if [[ $target == aarch64-* ]]; then
+    lib="$(rustc --target "$target" --print target-libdir)/self-contained"
+    flags+=(-C link-self-contained=no -C relocation-model=pic
+        -C link-arg=-static-pie -C link-arg=-nostartfiles
+        -C link-arg="$lib/rcrt1.o" -C link-arg="$lib/crti.o"
+        -C link-arg="$lib/crtn.o" -C link-arg="$lib/libc.a" -Lnative="$lib")
+fi
+cargo rustc --locked --release --target "$target" -- "${flags[@]}"
+"./target/$target/release/proxywatch" --version
+```
+
+Before packaging, run `cargo fetch --locked` and `cargo fetch --locked --manifest-path tools/Cargo.toml`. The `deploy/package.sh` script collects license notices for all five targets offline.
+
+</details>
 
 ## Project
 

@@ -124,6 +124,8 @@ proxywatch status --json
 
 `status --json` возвращает последний сохранённый снимок, включая количество узлов, время обновления в формате Unix и число уведомлений в очереди. Ключи и значения JSON, а также коды выхода одинаковы при любом языке интерфейса. Код `0` означает успех, `1` указывает на ошибку настройки или выполнения, `2` на ошибку в синтаксисе команды.
 
+Если панель вернула сообщение вместо узлов, например «Подписка истекла», Proxywatch показывает его на экране состояния и продолжает использовать последний пригодный список. Команда `status --json` возвращает сообщения панели в массиве `subscription_notices`.
+
 ## Сборка из исходников
 
 Для сборки на Linux нужны актуальная стабильная версия Rust и инструменты сборки C. Для запуска нужен Xray-core 26.7.28 или новее. Поместите его в один из каталогов `PATH` или укажите путь в мастере.
@@ -149,6 +151,31 @@ profile="${XDG_CONFIG_HOME:-$HOME/.config}/proxywatch-dev"
 rustup target add aarch64-linux-android
 deploy/build-android.sh
 ```
+
+<details>
+<summary>Статическая сборка Linux для релиза</summary>
+
+Релизные архивы для x86_64 и ARM64 содержат статические исполняемые файлы с musl. Для сборки запустите Bash на машине нужной архитектуры с установленными `musl-tools` и `binutils`. На ARM64 команда явно выбирает стартовые файлы для static PIE.
+
+```bash
+target="$(uname -m)-unknown-linux-musl"
+rustup target add "$target"
+export "CC_${target//-/_}=musl-gcc"
+flags=(-C linker=cc)
+if [[ $target == aarch64-* ]]; then
+    lib="$(rustc --target "$target" --print target-libdir)/self-contained"
+    flags+=(-C link-self-contained=no -C relocation-model=pic
+        -C link-arg=-static-pie -C link-arg=-nostartfiles
+        -C link-arg="$lib/rcrt1.o" -C link-arg="$lib/crti.o"
+        -C link-arg="$lib/crtn.o" -C link-arg="$lib/libc.a" -Lnative="$lib")
+fi
+cargo rustc --locked --release --target "$target" -- "${flags[@]}"
+"./target/$target/release/proxywatch" --version
+```
+
+Перед упаковкой выполните `cargo fetch --locked` и `cargo fetch --locked --manifest-path tools/Cargo.toml`. Скрипт `deploy/package.sh` собирает лицензии для всех пяти платформ без доступа к сети.
+
+</details>
 
 ## Проект
 

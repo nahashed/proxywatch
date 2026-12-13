@@ -1,6 +1,6 @@
 [package]
 name = "proxywatch"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 license = "AGPL-3.0-only"
 description = "Local HTTP and SOCKS5 proxy with Mihomo subscriptions and automatic failover"
