@@ -31,6 +31,7 @@ pub struct Command {
     pub reply: oneshot::Sender<(u16, Value)>,
 }
 
+pub mod client;
 mod http;
 mod snapshot;
 mod transport;

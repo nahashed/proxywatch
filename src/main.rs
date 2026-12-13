@@ -51,12 +51,13 @@ fn template(command: &str) -> String {
         "" | "help" => help.push_str(&format!(" [{}]", labels.command_value)),
         "configure" => help.push_str(" --stdin [--merge]"),
         "status" => help.push_str(" --json"),
+        "select" => help.push_str(&format!(" <{}|auto> [--persist]", labels.node_value)),
         _ => {}
     }
     help.push_str("\n\n");
     match command {
         "" => help.push_str(&format!("{}:\n{{subcommands}}\n\n", labels.commands)),
-        "help" => help.push_str("{positionals}\n\n"),
+        "help" | "select" => help.push_str("{positionals}\n\n"),
         _ => {}
     }
     help.push_str(&format!("{}:\n{{options}}", labels.options));
@@ -99,9 +100,20 @@ enum Command {
         #[arg(long, required = true, help = text().json)]
         json: bool,
     },
+    #[command(about = text().select, help_template = template("select"))]
+    Select {
+        #[arg(value_name = text().node_value, help = text().node)]
+        node: String,
+        #[arg(long, help = text().persist)]
+        persist: bool,
+    },
+    #[command(about = text().refresh, help_template = template("refresh"))]
+    Refresh,
+    #[command(about = text().events, help_template = template("events"))]
+    Events,
     #[command(about = text().help_command, help_template = template("help"))]
     Help {
-        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
+        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "refresh", "events", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
         command: Option<String>,
     },
 }
@@ -171,6 +183,13 @@ fn execute(arguments: Arguments) -> Result<()> {
         Command::Configure { merge, .. } => {
             automation::configure(&writable_paths()?, std::io::stdin().lock(), merge)
         }
+        Command::Select { node, persist } => api::client::select(
+            &storage::Paths::resolve(arguments.directory)?,
+            &node,
+            persist,
+        ),
+        Command::Refresh => api::client::refresh(&storage::Paths::resolve(arguments.directory)?),
+        Command::Events => api::client::events(&storage::Paths::resolve(arguments.directory)?),
         Command::Stop => {
             let paths = storage::Paths::resolve(arguments.directory.clone())?;
             println!("{}", stop::request(&paths, arguments.directory.is_some())?);

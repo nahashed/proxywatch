@@ -1,1 +1,279 @@
+use super::*;
+use crate::storage::{NodeHealth, ProxyAuth, ServiceState};
+use serde_json::json;
+use std::{
+    fs::{self, Permissions},
+    io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::{
+        fs::symlink,
+        net::{UnixListener, UnixStream},
+    },
+    thread,
+    time::Duration,
+};
 
+const LIMIT: Duration = Duration::from_secs(5);
+
+fn send(mut socket: impl Write + Read, raw: &str) -> Result<String> {
+    socket.write_all(raw.as_bytes())?;
+    let mut result = String::new();
+    socket.read_to_string(&mut result)?;
+    Ok(result)
+}
+
+fn unix(path: &Path) -> Result<UnixStream> {
+    let socket = UnixStream::connect(path)?;
+    socket.set_read_timeout(Some(LIMIT))?;
+    Ok(socket)
+}
+
+fn get(path: &Path, route: &str) -> Result<Value> {
+    let raw = send(
+        unix(path)?,
+        &format!("GET {route} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    )?;
+    assert!(raw.starts_with("HTTP/1.1 200"));
+    let (_, body) = raw.split_once("\r\n\r\n").unwrap();
+    assert!(!body.contains("canary"));
+    let value: Value = serde_json::from_str(body)?;
+    assert_eq!(value["schema_version"], 1);
+    Ok(value)
+}
+
+fn state() -> State {
+    let mut state = State {
+        active: Some("Belgium".into()),
+        status: "healthy".into(),
+        paused: true,
+        subscription_notices: vec!["https://example.org/canary".into()],
+        ..Default::default()
+    };
+    state.nodes.insert(
+        "Belgium".into(),
+        NodeHealth {
+            latency_ms: Some(23),
+            available: Some(true),
+            upload_bytes: Some(8),
+            download_bytes: Some(12),
+            ..Default::default()
+        },
+    );
+    state
+        .diagnostics
+        .insert("https://example.org/canary".into(), true);
+    state.services.insert(
+        "SecretService".into(),
+        ServiceState {
+            active: state.active.clone(),
+            available: true,
+            ..Default::default()
+        },
+    );
+    state
+}
+
+#[test]
+fn unix_api_serves_safe_snapshots_and_closes_cleanly() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let path = root.path().join("api.sock");
+    drop(UnixListener::bind(&path)?);
+    let settings = Settings {
+        proxy_auth: Some(ProxyAuth {
+            username: "canary".into(),
+            password: "canary".into(),
+        }),
+        ..Default::default()
+    };
+    let server = Server::start(&paths, &settings, mpsc::sync_channel(1).0)?;
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+    let endpoints = get(&path, "/v1/endpoints")?;
+    assert_eq!(endpoints["endpoints"][0]["auth_required"], true);
+    let mut state = state();
+    state.endpoints = vec![
+        json!({"protocol":"http","address":"127.0.0.1","port":4567,"auth_required":true,"temporary":true,"until":100,"password":"canary"}),
+    ];
+    server.update(
+        &state,
+        &[Node {
+            name: "Belgium".into(),
+            outbound: json!({"password":"canary"}),
+        }],
+    );
+    assert_eq!(
+        get(&path, "/v1/endpoints")?["endpoints"][0]["temporary"],
+        true
+    );
+    let result = get(&path, "/v1/status")?;
+    assert_eq!(result["paused"], true);
+    assert_eq!(result["active"], "Belgium");
+    let result = get(&path, "/v1/nodes")?;
+    assert_eq!(result["nodes"][0]["latency_ms"], 23);
+    assert!(
+        result["nodes"][0]["tag"]
+            .as_str()
+            .unwrap()
+            .starts_with("node-")
+    );
+    drop(server);
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn commands_are_bounded_decoded_and_replied_to() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let path = root.path().join("api.sock");
+    let (wake, reader) = mpsc::sync_channel(1);
+    let server = Server::start(&paths, &Settings::default(), wake)?;
+    let socket = unix(&path)?;
+    let request = thread::spawn(move || {
+        send(
+            socket,
+            "POST /v1/services/%D0%A2%20X/route HTTP/1.1\r\nHost: localhost\r\nContent-Length: 15\r\n\r\n{\"node\":\"auto\"}",
+        )
+    });
+    reader.recv_timeout(LIMIT)?;
+    let command = server.try_command().unwrap();
+    assert_eq!(command.path, "/v1/services/Т X/route");
+    assert_eq!(command.body["node"], "auto");
+    command.reply.send((200, json!({"applied":true}))).unwrap();
+    assert!(request.join().unwrap()?.contains("\"applied\":true"));
+    let bad = send(
+        unix(&path)?,
+        "POST /v1/route HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\ncanary",
+    )?;
+    assert!(bad.starts_with("HTTP/1.1 400") && !bad.contains("canary"));
+    let large = send(
+        unix(&path)?,
+        &format!(
+            "POST /v1/check HTTP/1.1\r\nHost: localhost\r\nContent-Length: 17000\r\n\r\n{}",
+            "x".repeat(17000)
+        ),
+    )?;
+    assert!(large.starts_with("HTTP/1.1 413"));
+    assert!(server.try_command().is_none());
+    Ok(())
+}
+
+#[test]
+fn server_streams_events_without_waiting_for_disconnect() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let path = root.path().join("api.sock");
+    let server = Server::start(&paths, &Settings::default(), mpsc::sync_channel(1).0)?;
+    let mut socket = unix(&path)?;
+    socket.write_all(b"GET /v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+    let mut lines = BufReader::new(socket).lines();
+    while !lines.next().unwrap()?.starts_with(": connected") {}
+    server.emit(&json!({"type":"node.up"}));
+    assert!(lines.any(|line| line.is_ok_and(|line| line == "data: {\"type\":\"node.up\"}")));
+    drop(server);
+    assert!(!path.exists());
+    Ok(())
+}
+
+fn address() -> Result<String> {
+    Ok(TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .to_string())
+}
+
+fn tcp(address: &str, path: &str, header: &str) -> Result<String> {
+    let socket = TcpStream::connect(address)?;
+    socket.set_read_timeout(Some(LIMIT))?;
+    send(
+        socket,
+        &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{header}\r\n"),
+    )
+}
+
+#[test]
+fn tcp_auth_and_metrics_are_isolated() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let token = root.path().join("token");
+    fs::write(&token, "canary-local-token\n")?;
+    fs::set_permissions(&token, Permissions::from_mode(0o600))?;
+    let api = address()?;
+    let metrics = address()?;
+    let settings = Settings {
+        api: Config {
+            listen: Some(api.clone()),
+            token_file: Some(token.display().to_string()),
+        },
+        metrics_listen: Some(metrics.clone()),
+        ..Default::default()
+    };
+    let server = Server::start(&paths, &settings, mpsc::sync_channel(1).0)?;
+    server.update(&state(), &[]);
+    for header in [
+        "",
+        "Authorization: Bearer wrong\r\n",
+        "Authorization: Bearer canary-local-token\r\nAuthorization: Bearer wrong\r\n",
+    ] {
+        let response = tcp(&api, "/v1/status", header)?;
+        assert!(response.starts_with("HTTP/1.1 401") && !response.contains("canary"));
+    }
+    let header = "Authorization: Bearer canary-local-token\r\n";
+    assert!(tcp(&api, "/v1/status", header)?.starts_with("HTTP/1.1 200"));
+    assert!(tcp(&api, "/metrics", header)?.starts_with("HTTP/1.1 404"));
+    assert!(tcp(&metrics, "/v1/status", "")?.starts_with("HTTP/1.1 404"));
+    let result = tcp(&metrics, "/metrics", "")?;
+    assert!(result.contains("proxywatch_node_latency_ms{node=\"1\"} 23"));
+    assert!(result.contains("proxywatch_service_up{service=\"1\",node=\"1\"} 1"));
+    for secret in ["canary", "Belgium", "SecretService", "https://"] {
+        assert!(!result.contains(secret));
+    }
+    Ok(())
+}
+
+#[test]
+fn tokens_require_a_regular_private_file_and_local_addresses() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let token = root.path().join("token");
+    let mut settings = Settings::default();
+    settings.api.listen = Some(address()?);
+    assert!(validate(&settings).is_err());
+    fs::write(&token, "canary")?;
+    fs::set_permissions(&token, Permissions::from_mode(0o644))?;
+    settings.api.token_file = Some(token.display().to_string());
+    assert!(validate(&settings).is_err());
+    fs::set_permissions(&token, Permissions::from_mode(0o600))?;
+    validate(&settings)?;
+    for addr in [
+        "0.0.0.0:9020",
+        "127.0.0.2:9001",
+        "127.0.0.1:0",
+        "127.0.0.1:10808",
+        "[::1]:9080",
+    ] {
+        settings.metrics_listen = Some(addr.into());
+        assert!(validate(&settings).is_err());
+    }
+    settings.metrics_listen = settings.api.listen.clone();
+    assert!(validate(&settings).is_err());
+    settings.metrics_listen = None;
+    let link = root.path().join("symlink");
+    symlink(&token, &link)?;
+    settings.api.token_file = Some(link.display().to_string());
+    assert!(validate(&settings).is_err());
+    Ok(())
+}
+
+#[test]
+fn unavailable_socket_does_not_break_proxy_or_unlink_unrelated_files() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("api.sock");
+    let settings = Settings::default();
+    fs::write(&path, b"canary")?;
+    for dir in [root.path().to_owned(), root.path().join("x".repeat(120))] {
+        let paths = Paths::resolve(Some(dir))?;
+        let server = Server::start(&paths, &settings, mpsc::sync_channel(1).0)?;
+        assert!(server.worker.is_none());
+    }
+    assert_eq!(fs::read(&path)?, b"canary");
+    Ok(())
+}
