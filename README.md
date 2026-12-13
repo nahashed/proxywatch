@@ -67,6 +67,7 @@ The main menu lets you start the monitor or stop a running instance after confir
 
 - Run HTTP, SOCKS5 (TCP), or both.
 - Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), and Hysteria2. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
+- Track subscription expiry and data usage when the provider reports them. Get reminders before your subscription expires or you run out of data.
 - Choose the preferred node by the fastest successful HTTP check. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops.
 - Receive a status summary every 30 minutes by default when a notification channel is configured. Telegram sends through the active proxy. Direct SMTP provides a fallback during a total outage or if Telegram delivery fails. Alerts show UTC and the server’s local time when it differs.
 - Inspect node health and event history in the terminal, or read machine-readable status from a script. History and queued alerts are stored locally in SQLite.
@@ -98,7 +99,27 @@ Proxywatch detects the format automatically. The menu and `configure --stdin` su
 
 For an Xray object or array, Proxywatch imports one validated proxy outbound per profile. It ignores supplied listeners, DNS, and routing rules. It skips proxy chains and profiles that disable certificate checks. Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. Hysteria2 supports Salamander and port hopping.
 
-Existing 0.1.x and 0.2.x settings work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
+Existing settings from 0.1.x through 0.3.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
+
+### Subscription updates and alerts
+
+After adding a subscription URL, open **Settings → Subscription and node links → Subscription updates and alerts**. The status screen shows the plan name, data usage and limit, expiry date, next data reset and notices when the provider supplies them.
+
+Use `refresh_route` to choose how Proxywatch downloads the subscription. This setting affects only subscription requests.
+
+- `auto` (default) tries the active proxy first. It can connect directly if no route is active or the download fails.
+- `direct` always connects directly to the provider.
+- `proxy` requires a working route and never connects directly. To start in this mode, add a working node to `manual_links` or keep a valid cached node list for this subscription. Without either, Proxywatch cannot fetch the first list.
+
+By default, Proxywatch reads `profile-update-interval` in hours and limits the interval to between 5 minutes and 30 days. If the header is missing or `honor_profile_update_interval` is `false`, it uses `refresh_seconds`.
+
+Subscription alerts arrive separately from node summaries. They use the same delivery interval and channels. By default, Proxywatch warns you a week, three days and one day before expiry and at 80% and 95% of your data limit. If usage jumps from 75% to 97% between updates, only the 95% alert fires. The same rule applies to expiry reminders. Proxywatch also alerts you when the provider posts a new notice or rejects the device.
+
+These are the default thresholds for `configure --stdin --merge`. Each list accepts up to 32 distinct integers (1–3650 days or 1–100 percent). Set either list to `[]` to disable that type of reminder.
+
+```json
+{"subscription_alerts":{"expire_days":[7,3,1],"traffic_percent":[80,95]}}
+```
 
 ### Route selection
 
@@ -139,7 +160,9 @@ proxywatch status --json
 
 A minimal settings file is `{"subscription_url":"https://example.invalid/subscription"}`. The first command writes a complete configuration and fills omitted fields with defaults. Use `--merge` to change selected fields in an existing configuration. Nested objects are merged and arrays are replaced. For example, `{"socks_port":null}` disables SOCKS5 while keeping the HTTP settings. Input is validated before saving. Restart a running daemon after changing settings from the CLI.
 
-For providers that require device identification, set `subscription_hwid` to `true` for an automatic ID scoped to the provider origin and derived from the Linux machine ID or a persistent local seed on Android and macOS, or to a custom string such as `"my-x-hwid-01"`. Automatic IDs are 64 hexadecimal characters (HMAC-SHA256). A custom ID accepts 10 to 64 ASCII letters, digits, hyphens, or equals signs. Use custom values where you have permission to assign the identifier. The default is `false`. When enabled, Proxywatch sends `x-hwid` with HTTPS subscription requests to the configured origin.
+For providers that require device identification, set `subscription_hwid` to `true` for an automatic ID scoped to the provider origin and derived from the Linux machine ID or a persistent local seed on Android and macOS, or to a custom string such as `"my-x-hwid-01"`. Automatic IDs are 64 hexadecimal characters (HMAC-SHA256). A custom ID accepts 10 to 64 ASCII letters, digits, hyphens, or equals signs. Use custom values where you have permission to assign the identifier.
+
+HWID is off by default. Enabling it sends `x-hwid`, the OS (`x-device-os`), its version when available (`x-ver-os`) and the device model (`x-device-model`) to each configured subscription source over HTTPS. **The device model defaults to the installation name.** Set `device_model` to a different label before enabling HWID if you prefer to keep that name private.
 
 For a summary every half hour, use `proxywatch configure --stdin --merge` with `{"notification_mode":"summary","notification_interval_seconds":1800}`. Use `"changes"` to send only when something changes.
 
@@ -151,7 +174,9 @@ In `diagnostic_urls`, a URL string uses the primary check interval. An object wi
 
 `status --json` returns the latest saved snapshot, including node counts, the last update as a Unix timestamp, and pending alerts. JSON keys, values, and exit codes are independent of the interface language. Exit codes are `0` for success, `1` for a configuration or runtime error, and `2` for invalid command syntax.
 
-If the provider returns a message such as “Subscription expired” in place of nodes, Proxywatch shows it on the status screen and keeps using the last valid list. The `status --json` command returns provider messages in the `subscription_notices` array.
+The `subscription` object contains `title`, `used_bytes`, `total_bytes`, `expire_at` and `refill_at`. Both dates are Unix timestamps in seconds. Missing values, unlimited data and an open-ended expiry appear as `null`. If there is no metadata, `subscription` itself is `null`.
+
+If the provider returns a message such as “Subscription expired” in place of nodes, Proxywatch shows it on the status screen and keeps using the last valid list. The `status --json` command returns these messages in the `subscription_notices` array.
 
 ## Build from source
 

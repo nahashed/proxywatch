@@ -2,6 +2,14 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [0.4.0](https://github.com/nahashed/proxywatch/releases/tag/v0.4.0)
+
+- View the plan name, data usage and limit, expiry date and next reset in the terminal and `status --json` when the provider reports them.
+- Receive expiry reminders, data usage alerts, device rejections and provider notices separately from node summaries. Crossing several thresholds at once triggers only the most urgent one in each category.
+- Choose how to download the subscription. The default tries the active proxy first and allows a direct fallback. Direct-only and proxy-only modes are also available. Proxy-only mode needs a working manual or cached node at startup.
+- Use the provider’s update interval when available or keep the local interval.
+- With HWID enabled, HTTPS requests also send the OS, its version when available and the device model. Set `device_model` to override the installation name.
+
 ## [0.3.0](https://github.com/nahashed/proxywatch/releases/tag/v0.3.0)
 
 - Choose an IPv4 or IPv6 address and protect HTTP and SOCKS5 with a shared username and password. Network listeners require authentication.
