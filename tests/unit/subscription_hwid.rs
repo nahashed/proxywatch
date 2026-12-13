@@ -118,6 +118,25 @@ fn hwid_redirects_keep_the_original_https_origin() -> Result<()> {
     Ok(())
 }
 
+fn local_tls() -> Result<(rustls::ServerConfig, reqwest::Certificate)> {
+    use std::sync::Arc;
+    #[expect(
+        deprecated,
+        reason = "Loopback fixture uses the same ring provider as reqwest 0.12"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![identity.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der())
+                .into(),
+        )?;
+    Ok((tls, reqwest::Certificate::from_der(identity.cert.der())?))
+}
+
 #[test]
 fn subscription_hwid_reaches_only_the_first_origin_over_tls() -> Result<()> {
     use std::{
@@ -132,19 +151,12 @@ fn subscription_hwid_reaches_only_the_first_origin_over_tls() -> Result<()> {
     let destination = TcpListener::bind(("127.0.0.1", 0))?;
     let url = Url::parse(&format!("https://{}/sub", source.local_addr()?))?;
     let redirect = format!("https://{}/different", destination.local_addr()?);
-    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
-    let tls = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![identity.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der())
-                .into(),
-        )?;
+    let (tls, certificate) = local_tls()?;
     let timeout = Duration::from_secs(5);
     let client = Client::builder()
         .no_proxy()
         .timeout(timeout)
-        .add_root_certificate(reqwest::Certificate::from_der(identity.cert.der())?)
+        .add_root_certificate(certificate)
         .redirect(redirect_policy(true))
         .build()?;
     let request = prepare(&client, url, true, || {
@@ -199,19 +211,12 @@ fn custom_hwid_reaches_a_local_https_subscription_unchanged() -> Result<()> {
 
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let url = Url::parse(&format!("https://{}/subscription", listener.local_addr()?))?;
-    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
-    let tls = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![identity.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der())
-                .into(),
-        )?;
+    let (tls, certificate) = local_tls()?;
     let timeout = Duration::from_secs(5);
     let client = Client::builder()
         .no_proxy()
         .timeout(timeout)
-        .add_root_certificate(reqwest::Certificate::from_der(identity.cert.der())?)
+        .add_root_certificate(certificate)
         .redirect(redirect_policy(true))
         .build()?;
     let mode = crate::subscription_identity::HwidMode::Custom("my-x-hwid-01".into());
