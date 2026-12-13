@@ -12,8 +12,8 @@ use crate::{
     i18n::Language,
     notifications::{Alert, event_label, timestamp, traffic_size},
     storage::{
-        DiagnosticResource, MAX_DIAGNOSTIC_INTERVAL_SECONDS, MAX_DRAIN_SECONDS, PRESETS, Paths,
-        ProxyAuth, RefreshRoute, Settings, Smtp, State, Telegram,
+        DiagnosticResource, EngineMode, MAX_DIAGNOSTIC_INTERVAL_SECONDS, MAX_DRAIN_SECONDS,
+        PRESETS, Paths, ProxyAuth, RefreshRoute, Settings, Smtp, State, Telegram,
     },
     subscription::{Format, Metadata, SkippedNode},
     subscription_identity::HwidMode,
@@ -303,7 +303,7 @@ impl Interface {
             settings.http_port = Some(http);
             settings.socks_port = Some(socks);
         }
-        if !self.ports(&mut settings)? {
+        if !self.ports(&mut settings, false)? {
             return Ok(false);
         }
         #[cfg(target_os = "android")]
@@ -358,7 +358,7 @@ impl Interface {
                     tui!(self.language, language_choice),
                     tui!(self.language, node_selection),
                     tui!(self.language, proxy_access),
-                    tui!(self.language, drain),
+                    tui!(self.language, engine_options),
                     tui!(self.language, discard),
                 ],
                 0,
@@ -370,7 +370,7 @@ impl Interface {
                 }
                 Some(1) => self.subscription(&mut settings)?,
                 Some(2) => {
-                    self.ports(&mut settings)?;
+                    self.ports(&mut settings, true)?;
                 }
                 Some(3) => {
                     self.checks(&mut settings)?;
@@ -405,15 +405,7 @@ impl Interface {
                     let auth = settings.proxy_auth.is_some();
                     self.access(&mut settings, address.trim().parse()?, auth)?;
                 }
-                Some(10) => {
-                    self.line(tui!(self.language, drain_help))?;
-                    settings.drain_seconds = self.number(
-                        tui!(self.language, drain_limit),
-                        settings.drain_seconds,
-                        0,
-                        MAX_DRAIN_SECONDS,
-                    )?;
-                }
+                Some(10) => self.engine_options(&mut settings)?,
                 _ => return Ok(false),
             }
         }
@@ -579,7 +571,15 @@ impl Interface {
             if let Some(result) = probe_result.take() {
                 self.line(&result)?;
             }
-            let inspection = (draft.listen_address == Ipv4Addr::LOCALHOST
+            if draft.mixed_port.is_some()
+                && draft.listen_address == Ipv4Addr::LOCALHOST
+                && cfg!(target_os = "linux")
+                && issues.iter().any(|i| i.kind == ErrorKind::AddrInUse)
+            {
+                self.line(tui!(self.language, mixed_handover))?;
+            }
+            let inspection = (draft.mixed_port.is_none()
+                && draft.listen_address == Ipv4Addr::LOCALHOST
                 && issues
                     .iter()
                     .any(|issue| issue.kind == ErrorKind::AddrInUse))
@@ -615,8 +615,7 @@ impl Interface {
                     self.line(&tui!(self.language, detected_listeners, listeners.pid))?;
                     self.line(&ports_label(
                         draft.listen_address,
-                        listeners.http,
-                        listeners.socks,
+                        [listeners.http, listeners.socks, None],
                     ))?;
                 }
                 if let Some(blocker) = report.blocker {
@@ -646,7 +645,7 @@ impl Interface {
             }
             match self.select(tui!(self.language, action), &choices, 0)? {
                 Some(0) => {
-                    if self.ports(draft)? {
+                    if self.ports(draft, true)? {
                         return Ok(PortAction::Edit);
                     }
                 }
@@ -1175,22 +1174,82 @@ impl Interface {
     }
 
     fn show_listeners(&self, settings: &Settings) -> Result<()> {
-        self.line(&ports_label(
-            settings.listen_address,
-            settings.http_port,
-            settings.socks_port,
-        ))?;
+        self.line(&ports_label(settings.listen_address, settings.ports()))?;
         self.line(&tui!(
             self.language,
             access_summary,
             enabled(self.language, settings.proxy_auth.is_some()),
             settings.drain_seconds
+        ))?;
+        self.line(&tui!(
+            self.language,
+            engine_summary,
+            engine_label(self.language, settings.engine_mode),
+            enabled(self.language, settings.udp)
         ))
+    }
+
+    fn engine_options(&self, settings: &mut Settings) -> Result<()> {
+        let lang = self.language;
+        loop {
+            self.screen(tui!(lang, engine_options))?;
+            let choices = [
+                engine_label(lang, settings.engine_mode).to_owned(),
+                tui!(lang, udp_choice, enabled(lang, settings.udp)),
+                tui!(lang, drain).to_owned(),
+                tui!(lang, back).to_owned(),
+            ];
+            match self.select(tui!(lang, action), &choices, 0)? {
+                Some(0) => {
+                    self.line(tui!(lang, engine_help))?;
+                    let modes = [EngineMode::Single, EngineMode::PerNode];
+                    if let Some(index) = self.select(
+                        tui!(lang, engine_mode),
+                        &modes.map(|mode| engine_label(lang, mode)),
+                        usize::from(settings.engine_mode == EngineMode::PerNode),
+                    )? {
+                        settings.engine_mode = modes[index];
+                    }
+                }
+                Some(1) => {
+                    if !udp_available(
+                        settings.listen_address,
+                        settings.socks_port,
+                        settings.mixed_port,
+                    ) {
+                        self.line(tui!(lang, udp_unavailable))?;
+                        self.pause()?;
+                        continue;
+                    }
+                    self.line(tui!(lang, udp_warning))?;
+                    if let Some(index) = self.select(
+                        tui!(lang, udp_prompt),
+                        &[tui!(lang, yes), tui!(lang, no)],
+                        usize::from(!settings.udp),
+                    )? {
+                        settings.udp = index == 0;
+                    }
+                }
+                Some(2) => {
+                    self.line(tui!(lang, drain_help))?;
+                    settings.drain_seconds = self.number(
+                        tui!(lang, drain_limit),
+                        settings.drain_seconds,
+                        0,
+                        MAX_DRAIN_SECONDS,
+                    )?;
+                }
+                _ => return Ok(()),
+            }
+        }
     }
 
     fn access(&self, settings: &mut Settings, address: IpAddr, default_auth: bool) -> Result<bool> {
         let language = self.language;
         if !address.is_loopback() {
+            if settings.udp && !self.confirm(tui!(language, disable_udp), false)? {
+                return Ok(false);
+            }
             self.line(tui!(language, network_access))?;
         }
         let options = [tui!(language, auth_required), tui!(language, auth_disabled)];
@@ -1222,53 +1281,55 @@ impl Interface {
             None
         };
         settings.listen_address = address;
+        settings.udp &= address.is_loopback();
         Ok(true)
     }
 
-    fn ports(&self, settings: &mut Settings) -> Result<bool> {
-        let default = match (settings.socks_port, settings.http_port) {
-            (Some(_), None) => 1,
-            (None, Some(_)) => 2,
-            _ => 0,
-        };
+    fn ports(&self, settings: &mut Settings, allow_mixed: bool) -> Result<bool> {
+        let lang = self.language;
+        let modes = input_modes(lang);
+        let default = modes
+            .iter()
+            .position(|(_, mask)| *mask == settings.ports().map(|p| p.is_some()))
+            .unwrap_or(0);
+        let labels = modes.map(|(label, _)| label);
         let Some(mode) = self.select(
-            &tui!(self.language, inputs, settings.listen_address),
-            &[
-                tui!(self.language, both_inputs),
-                tui!(self.language, socks_only),
-                tui!(self.language, http_only),
-            ],
+            &tui!(lang, inputs, settings.listen_address),
+            if allow_mixed { &labels } else { &labels[..3] },
             default,
         )?
         else {
             return Ok(false);
         };
-        let socks = if mode != 2 {
-            Some(self.positive(
-                tui!(self.language, socks_port),
-                u64::from(settings.socks_port.unwrap_or(10808)),
-                u16::MAX.into(),
-            )? as u16)
-        } else {
-            None
-        };
-        let http = if mode != 1 {
-            loop {
-                let port = self.positive(
-                    tui!(self.language, http_port),
-                    u64::from(settings.http_port.unwrap_or(10809)),
-                    u16::MAX.into(),
-                )? as u16;
-                if Some(port) != socks {
-                    break Some(port);
-                }
-                self.line(tui!(self.language, port_conflict))?;
+        let [http, socks, mixed] = modes[mode].1;
+        let mut ports = [None; 3];
+        for (index, wanted, title, suggested) in [
+            (1, socks, tui!(lang, socks_port), 10808),
+            (0, http, tui!(lang, http_port), 10809),
+            (2, mixed, tui!(lang, mixed_port), 10810),
+        ] {
+            if !wanted {
+                continue;
             }
-        } else {
-            None
-        };
-        settings.socks_port = socks;
-        settings.http_port = http;
+            let mut default = settings.ports()[index].unwrap_or(suggested);
+            while ports.contains(&Some(default)) {
+                default = default.checked_add(1).unwrap_or(1);
+            }
+            loop {
+                let port = self.positive(title, default.into(), u16::MAX.into())? as u16;
+                if !ports.contains(&Some(port)) {
+                    ports[index] = Some(port);
+                    break;
+                }
+                self.line(tui!(lang, port_conflict))?;
+            }
+        }
+        let keep_udp = udp_available(settings.listen_address, ports[1], ports[2]);
+        if settings.udp && !keep_udp && !self.confirm(tui!(lang, disable_udp), false)? {
+            return Ok(false);
+        }
+        settings.udp &= keep_udp;
+        [settings.http_port, settings.socks_port, settings.mixed_port] = ports;
         Ok(true)
     }
 
@@ -1634,13 +1695,14 @@ impl Interface {
         let entries: Vec<_> = state.nodes.iter().collect();
         let mut choices: Vec<_> = entries
             .iter()
-            .map(|(name, health)| {
+            .enumerate()
+            .map(|(index, (name, health))| {
                 let indicator = match health.available {
                     Some(true) => "+",
                     Some(false) => "−",
                     None => "?",
                 };
-                format!("{indicator} {}", display_text(name))
+                format!("{}  {indicator} {}", index + 1, display_text(name))
             })
             .collect();
         choices.push(tui!(self.language, back).into());
@@ -1686,6 +1748,12 @@ impl Interface {
             }
             if let Some(latency) = health.latency_ms {
                 self.line(&tui!(self.language, latency, latency))?;
+            }
+            if let Some(line) =
+                node_traffic(self.language, health.upload_bytes, health.download_bytes)
+            {
+                self.line(&line)?;
+                self.line(tui!(self.language, traffic_note))?;
             }
             self.pause()?;
         }
@@ -1834,8 +1902,45 @@ fn available_ports() -> std::io::Result<(u16, u16)> {
     Ok((http.local_addr()?.port(), socks.local_addr()?.port()))
 }
 
+fn engine_label(lang: Language, mode: EngineMode) -> &'static str {
+    match mode {
+        EngineMode::Single => tui!(lang, single_engine),
+        EngineMode::PerNode => tui!(lang, per_node_engine),
+    }
+}
+
+fn node_traffic(lang: Language, upload: Option<u64>, download: Option<u64>) -> Option<String> {
+    let mut lines = Vec::new();
+    if let Some(bytes) = upload {
+        lines.push(tui!(lang, node_upload, traffic_size(lang, bytes)));
+    }
+    if let Some(bytes) = download {
+        lines.push(tui!(lang, node_download, traffic_size(lang, bytes)));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn udp_available(address: IpAddr, socks: Option<u16>, mixed: Option<u16>) -> bool {
+    address.is_loopback() && (socks.is_some() || mixed.is_some())
+}
+
+// Masks use Settings::ports order (HTTP, SOCKS5, mixed). Keep the first-run choices first.
+fn input_modes(lang: Language) -> [(&'static str, [bool; 3]); 7] {
+    [
+        (tui!(lang, both_inputs), [true, true, false]),
+        (tui!(lang, socks_only), [false, true, false]),
+        (tui!(lang, http_only), [true, false, false]),
+        (tui!(lang, mixed_only), [false, false, true]),
+        (tui!(lang, mixed_socks), [false, true, true]),
+        (tui!(lang, mixed_http), [true, false, true]),
+        (tui!(lang, mixed_all), [true, true, true]),
+    ]
+}
+
 fn configured_endpoint(settings: &Settings, port: u16) -> String {
-    let protocol = if settings.http_port == Some(port) {
+    let protocol = if settings.mixed_port == Some(port) {
+        "HTTP/SOCKS5"
+    } else if settings.http_port == Some(port) {
         "HTTP"
     } else {
         "SOCKS5"
@@ -1846,13 +1951,12 @@ fn configured_endpoint(settings: &Settings, port: u16) -> String {
     )
 }
 
-fn ports_label(address: IpAddr, http: Option<u16>, socks: Option<u16>) -> String {
+fn ports_label(address: IpAddr, [http, socks, mixed]: [Option<u16>; 3]) -> String {
     let mut endpoints = Vec::new();
-    if let Some(port) = socks {
-        endpoints.push(format!("SOCKS5 {}", SocketAddr::new(address, port)));
-    }
-    if let Some(port) = http {
-        endpoints.push(format!("HTTP {}", SocketAddr::new(address, port)));
+    for (protocol, port) in [("SOCKS5", socks), ("HTTP", http), ("HTTP/SOCKS5", mixed)] {
+        if let Some(port) = port {
+            endpoints.push(format!("{protocol} {}", SocketAddr::new(address, port)));
+        }
     }
     endpoints.join("\n")
 }

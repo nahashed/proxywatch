@@ -36,15 +36,15 @@ fn phone_menu_rows_fit_without_losing_full_detail_text() {
 fn handover_displays_each_listener_with_its_assigned_protocol() {
     let address = Ipv4Addr::LOCALHOST.into();
     assert_eq!(
-        ports_label(address, Some(10808), None),
+        ports_label(address, [Some(10808), None, None]),
         "HTTP 127.0.0.1:10808"
     );
     assert_eq!(
-        ports_label(address, None, Some(10809)),
+        ports_label(address, [None, Some(10809), None]),
         "SOCKS5 127.0.0.1:10809"
     );
     assert_eq!(
-        ports_label(address, Some(10808), Some(10809))
+        ports_label(address, [Some(10808), Some(10809), None])
             .lines()
             .collect::<Vec<_>>(),
         ["SOCKS5 127.0.0.1:10809", "HTTP 127.0.0.1:10808"]
@@ -64,11 +64,7 @@ fn listeners_display_ipv6_without_disclosing_credentials() {
     assert_eq!(configured_endpoint(&settings, 10809), "HTTP [::1]:10809");
     assert_eq!(configured_endpoint(&settings, 10808), "SOCKS5 [::1]:10808");
     assert_eq!(
-        ports_label(
-            settings.listen_address,
-            settings.http_port,
-            settings.socks_port
-        ),
+        ports_label(settings.listen_address, settings.ports()),
         "SOCKS5 [::1]:10808\nHTTP [::1]:10809"
     );
 }
@@ -129,4 +125,91 @@ fn subscription_status_suppresses_private_links_and_empty_dates() {
     }
     assert!(panel_text("Visit example.invalid/private-canary").is_none());
     assert!(panel_text("Test\u{1b}[0m").is_none());
+}
+
+#[test]
+fn listener_menu_includes_all_combinations_and_keeps_setup_order() {
+    for lang in [Language::Ru, Language::En] {
+        let modes = input_modes(lang);
+        let masks = modes.map(|(_, mask)| mask);
+        assert_eq!(
+            masks[..3],
+            [
+                [true, true, false],
+                [false, true, false],
+                [true, false, false]
+            ]
+        );
+        for (index, mask) in masks.iter().enumerate() {
+            assert!(mask.contains(&true));
+            assert!(!masks[..index].contains(mask));
+        }
+        assert_eq!(masks.len(), 7);
+        assert_eq!(
+            engine_label(lang, EngineMode::default()),
+            tui!(lang, single_engine)
+        );
+        assert_ne!(
+            engine_label(lang, EngineMode::PerNode),
+            tui!(lang, single_engine)
+        );
+    }
+}
+
+#[test]
+fn mixed_port_is_recognizable_on_its_own_and_with_other_listeners() {
+    let mut settings = Settings {
+        mixed_port: Some(9090),
+        ..Default::default()
+    };
+    let label = configured_endpoint(&settings, 9090);
+    assert_eq!(label, "HTTP/SOCKS5 127.0.0.1:9090");
+    assert_eq!(
+        ports_label(settings.listen_address, settings.ports())
+            .lines()
+            .last(),
+        Some(label.as_str())
+    );
+    settings.http_port = None;
+    settings.socks_port = None;
+    assert_eq!(
+        ports_label(settings.listen_address, settings.ports()),
+        label
+    );
+}
+
+#[test]
+fn udp_menu_requires_a_loopback_socks_or_shared_listener() {
+    for addr in [
+        Ipv4Addr::LOCALHOST.into(),
+        std::net::Ipv6Addr::LOCALHOST.into(),
+    ] {
+        assert!(udp_available(addr, Some(1234), None));
+        assert!(udp_available(addr, None, Some(3456)));
+        assert!(!udp_available(addr, None, None));
+    }
+    assert!(!udp_available(
+        Ipv4Addr::UNSPECIFIED.into(),
+        Some(1234),
+        Some(3456)
+    ));
+}
+
+#[test]
+fn node_counters_display_zero_and_hide_missing_directions() {
+    for (lang, up, down) in [
+        (Language::En, "0 B", "1.5 KiB"),
+        (Language::Ru, "0 Б", "1,5 КиБ"),
+    ] {
+        assert!(node_traffic(lang, None, None).is_none());
+        assert_eq!(
+            node_traffic(lang, Some(0), None).unwrap(),
+            tui!(lang, node_upload, up)
+        );
+        let both = node_traffic(lang, Some(0), Some(1536)).unwrap();
+        assert_eq!(
+            both.lines().collect::<Vec<_>>(),
+            [tui!(lang, node_upload, up), tui!(lang, node_download, down)]
+        );
+    }
 }
