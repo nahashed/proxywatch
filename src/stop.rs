@@ -99,7 +99,7 @@ pub fn running(paths: &Paths) -> io::Result<bool> {
 
 /// Report the listeners bound by the current monitor even where /proc is restricted.
 /// A stale lock file or a FIFO left behind after a crash cannot answer this check.
-pub fn bound_ports(paths: &Paths) -> Option<(IpAddr, [Option<u16>; 2])> {
+pub fn bound_ports(paths: &Paths) -> Option<(IpAddr, [Option<u16>; 3])> {
     let lock = File::open(paths.directory().join("daemon.lock")).ok()?;
     if idle(&lock).ok()? {
         return None;
@@ -107,12 +107,20 @@ pub fn bound_ports(paths: &Paths) -> Option<(IpAddr, [Option<u16>; 2])> {
     let _live = open_writer(&paths.directory().join(ENDPOINT)).ok()?;
     let mut bytes = Vec::new();
     lock.take(128).read_to_end(&mut bytes).ok()?;
-    // Releases through 0.2.0 only wrote the port pair and always used IPv4 loopback.
-    serde_json::from_slice(&bytes)
-        .or_else(|_| {
-            serde_json::from_slice(&bytes).map(|ports| (Ipv4Addr::LOCALHOST.into(), ports))
-        })
-        .ok()
+    // Versions 0.3 and 0.4 included the address but had no mixed port.
+    // Earlier daemons wrote just the two ports and listened on IPv4 loopback.
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Bound {
+        Current(IpAddr, [Option<u16>; 3]),
+        Previous(IpAddr, [Option<u16>; 2]),
+        Legacy([Option<u16>; 2]),
+    }
+    Some(match serde_json::from_slice(&bytes).ok()? {
+        Bound::Current(address, ports) => (address, ports),
+        Bound::Previous(address, [http, socks]) => (address, [http, socks, None]),
+        Bound::Legacy([http, socks]) => (Ipv4Addr::LOCALHOST.into(), [http, socks, None]),
+    })
 }
 
 pub fn request(paths: &Paths, explicit_directory: bool) -> Result<&'static str> {
@@ -174,4 +182,36 @@ pub fn request(paths: &Paths, explicit_directory: bool) -> Result<&'static str> 
         thread::sleep(Duration::from_millis(50));
     }
     Ok(labels.stopped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recognizes_live_mixed_listeners_and_both_legacy_lock_formats() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = Paths::resolve(Some(temp.path().to_owned()))?;
+        let lock = paths.lock()?;
+        let _endpoint = Endpoint::listen(&paths, || {})?;
+        for (wire, ip, ports) in [
+            (r#"[8080,null]"#, "127.0.0.1", [Some(8080), None, None]),
+            (r#"["::1",[null,1080]]"#, "::1", [None, Some(1080), None]),
+            (
+                r#"["::1",[null,null,8181]]"#,
+                "::1",
+                [None, None, Some(8181)],
+            ),
+            (
+                r#"["127.0.0.1",[8080,1080,8181]]"#,
+                "127.0.0.1",
+                [Some(8080), Some(1080), Some(8181)],
+            ),
+        ] {
+            fs::write(paths.directory().join("daemon.lock"), wire)?;
+            assert_eq!(bound_ports(&paths), Some((ip.parse()?, ports)));
+        }
+        FileExt::unlock(&lock)?;
+        assert!(bound_ports(&paths).is_none());
+        Ok(())
+    }
 }

@@ -18,6 +18,14 @@ use tokio::{
 pub struct Route {
     pub http: Option<SocketAddr>,
     pub socks: Option<SocketAddr>,
+    pub mixed: Option<SocketAddr>,
+}
+
+#[derive(Clone, Copy)]
+enum Protocol {
+    Http,
+    Socks,
+    Mixed,
 }
 
 struct Slot {
@@ -69,7 +77,7 @@ pub struct Relay {
 
 async fn serve(
     listener: TcpListener,
-    http: bool,
+    protocol: Protocol,
     route: watch::Receiver<Option<Slot>>,
 ) -> io::Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
@@ -80,7 +88,11 @@ async fn serve(
                 let (mut client, _) = accepted?;
                 // Subscribe under the route lock so a swap cannot miss this connection.
                 let selected = route.borrow().as_ref().and_then(|slot| {
-                    let endpoint = if http { slot.route.http } else { slot.route.socks }?;
+                    let endpoint = match protocol {
+                        Protocol::Http => slot.route.http,
+                        Protocol::Socks => slot.route.socks,
+                        Protocol::Mixed => slot.route.mixed,
+                    }?;
                     Some((endpoint, slot.clients.subscribe()))
                 });
                 if let Some((endpoint, mut lease)) = selected {
@@ -108,20 +120,29 @@ async fn serve(
 }
 
 impl Relay {
-    pub fn open(address: IpAddr, http: Option<u16>, socks: Option<u16>) -> Result<Self> {
+    pub fn open(
+        address: IpAddr,
+        http: Option<u16>,
+        socks: Option<u16>,
+        mixed: Option<u16>,
+    ) -> Result<Self> {
         let mut listeners = Vec::new();
-        for (port, is_http) in [(http, true), (socks, false)] {
+        for (port, protocol) in [
+            (http, Protocol::Http),
+            (socks, Protocol::Socks),
+            (mixed, Protocol::Mixed),
+        ] {
             if let Some(port) = port {
                 let listener = TcpListener::bind((address, port))
                     .with_context(|| message!(port_unavailable, port))?;
                 listener.set_nonblocking(true)?;
-                listeners.push((listener, is_http));
+                listeners.push((listener, protocol));
             }
         }
         Self::start(listeners)
     }
 
-    fn start(listeners: Vec<(TcpListener, bool)>) -> Result<Self> {
+    fn start(listeners: Vec<(TcpListener, Protocol)>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -130,8 +151,8 @@ impl Relay {
         let (stop, stopped) = oneshot::channel();
         let worker = thread::Builder::new().name("proxywatch-relay".into()).spawn(move || runtime.block_on(async move {
             let mut servers = JoinSet::new();
-            for (listener, http) in listeners {
-                servers.spawn(serve(listener,http,changes.clone()));
+            for (listener, protocol) in listeners {
+                servers.spawn(serve(listener,protocol,changes.clone()));
             }
             tokio::select! {
                 _ = stopped => Ok(()),

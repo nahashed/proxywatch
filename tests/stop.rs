@@ -17,6 +17,10 @@ fn command(path: &Path) -> Command {
     command
 }
 
+// Each child must bind a port just released by its test. Keep sibling
+// launches from claiming that same ephemeral port in parallel.
+static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Monitor(Child);
 
 impl Monitor {
@@ -25,6 +29,7 @@ impl Monitor {
     }
 
     fn start_with_url(path: &Path, url: &str) -> Result<(Self, u16)> {
+        let _launch = LAUNCH.lock().unwrap();
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
             .port();
@@ -77,6 +82,10 @@ fn check_panel_notice(cached: bool) -> Result<()> {
     server.set_nonblocking(true)?;
     let start = Instant::now();
     let mut client = loop {
+        ensure!(
+            monitor.0.try_wait()?.is_none(),
+            "monitor exited before requesting the subscription"
+        );
         match server.accept() {
             Ok((client, _)) => break client,
             Err(e)

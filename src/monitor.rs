@@ -1,7 +1,7 @@
+mod sessions;
 mod subscription_watch;
 use crate::runtime_text::message;
 use crate::{
-    engine::Engine,
     notifications,
     relay::{Drain, Relay},
     storage::{DiagnosticResource, Event, NodeHealth, NotificationMode, Paths, Settings, State},
@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use sessions::{Pool, Session};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{
@@ -214,7 +215,7 @@ impl Round<'_> {
         state: &mut State,
         active: &mut Option<Current<E>>,
         mut probe_active: impl FnMut(&E) -> Option<u64>,
-        mut probe_new: impl FnMut(&Node) -> Option<Measurement<E>>,
+        mut probe_batch: impl FnMut(&[&Node]) -> Vec<Option<Measurement<E>>>,
         mut set_route: impl FnMut(Option<&E>, Option<Current<E>>) -> Result<()>,
         clock: impl Fn() -> Result<u64>,
     ) -> Result<bool> {
@@ -276,46 +277,62 @@ impl Round<'_> {
                     .unwrap_or(u64::MAX),
             )
         });
-        for node in ordered {
+        ordered.retain(|node| {
+            let health = &state.nodes[&node.name];
+            checked.as_ref() != Some(&node.name)
+                && (full || health.available == Some(true) && health.failures > 0)
+        });
+        let mut remaining = ordered.as_slice();
+        while !remaining.is_empty() {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            let health = state.nodes.entry(node.name.clone()).or_default();
-            if checked.as_ref() == Some(&node.name)
-                || !(full || health.available == Some(true) && health.failures > 0)
-            {
-                continue;
-            }
-            let measurement = probe_new(node);
-            // When there is no usable route a failed candidate cannot count as a working reserve.
-            let threshold = if needs_route { 1 } else { self.threshold };
-            observe(
-                health,
-                measurement.as_ref().map(|m| m.latency),
-                threshold,
-                clock()?,
-            );
-            if let Some(measured) = measurement {
-                if let Some(preferred) = &state.preferred {
-                    // A known priority lets us restore traffic before the remaining probes finish.
-                    if active.is_none() || preferred == &node.name {
-                        set_route(Some(&measured.engine), active.take())?;
-                        *active = Some(Current {
-                            node: node.clone(),
-                            engine: measured.engine,
-                        });
+            // Recover the first working reserve without waiting for slower probes.
+            let count = if active.is_none() && state.preferred.is_some() {
+                1
+            } else {
+                4
+            };
+            let (batch, rest) = remaining.split_at(count.min(remaining.len()));
+            remaining = rest;
+            for (&node, measurement) in batch.iter().zip(probe_batch(batch)) {
+                if self.stop.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                let health = state
+                    .nodes
+                    .get_mut(&node.name)
+                    .expect("inventory initialized");
+                // When there is no usable route a failed candidate cannot count as a working reserve.
+                let threshold = if needs_route { 1 } else { self.threshold };
+                observe(
+                    health,
+                    measurement.as_ref().map(|m| m.latency),
+                    threshold,
+                    clock()?,
+                );
+                if let Some(measured) = measurement {
+                    if let Some(preferred) = &state.preferred {
+                        // A known priority lets us restore traffic before the remaining probes finish.
+                        if active.is_none() || preferred == &node.name {
+                            set_route(Some(&measured.engine), active.take())?;
+                            *active = Some(Current {
+                                node: node.clone(),
+                                engine: measured.engine,
+                            });
+                        }
+                    } else if best
+                        .as_ref()
+                        .is_none_or(|(_, latency)| measured.latency < *latency)
+                    {
+                        best = Some((
+                            Current {
+                                node: node.clone(),
+                                engine: measured.engine,
+                            },
+                            measured.latency,
+                        ));
                     }
-                } else if best
-                    .as_ref()
-                    .is_none_or(|(_, latency)| measured.latency < *latency)
-                {
-                    best = Some((
-                        Current {
-                            node: node.clone(),
-                            engine: measured.engine,
-                        },
-                        measured.latency,
-                    ));
                 }
             }
         }
@@ -353,12 +370,6 @@ impl Round<'_> {
         );
         Ok(full)
     }
-}
-
-fn latency(engine: &Engine, url: &str, timeout: Duration) -> Option<u64> {
-    let start = Instant::now();
-    engine.probe(url, timeout).ok()?;
-    Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX))
 }
 
 struct DiagnosticCheck<'a> {
@@ -594,14 +605,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         settings.listen_address,
         settings.http_port,
         settings.socks_port,
+        settings.mixed_port,
     )?;
-    serde_json::to_writer(
-        &lock,
-        &(
-            settings.listen_address,
-            [settings.http_port, settings.socks_port],
-        ),
-    )?;
+    serde_json::to_writer(&lock, &(settings.listen_address, settings.ports()))?;
     let mut state = paths.load_state()?;
     // The first refresh can take time. Do not advertise a previous route outside the new policy.
     state.nodes.retain(|name, _| settings.allows_node(name));
@@ -660,7 +666,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         reserves: started,
     };
     let mut refresh = Instant::now();
-    let mut active: Option<Current<Engine>> = None;
+    let mut active: Option<Current<Session>> = None;
+    let mut pool = Pool::default();
+    let mut inventory_changed = true;
     let mut draining: Vec<(Node, Drain)> = Vec::new();
     let drain_timeout = Duration::from_secs(settings.drain_seconds);
     let mut previously_failed_refresh = false;
@@ -680,6 +688,7 @@ pub fn run(paths: &Paths) -> Result<()> {
             let notices = match fresh {
                 Ok(mut fresh) => {
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes) {
+                        inventory_changed = true;
                         probes.reserves = Instant::now();
                     }
                     if let Some(meta) = &fresh.metadata {
@@ -725,7 +734,15 @@ pub fn run(paths: &Paths) -> Result<()> {
             if let Some(current) = &data {
                 state.skipped.clone_from(&current.skipped);
             }
-            let full = Round {
+            if pool.update(paths, &settings, nodes, inventory_changed) {
+                relay.set(None)?;
+                draining.clear();
+                active = None;
+            }
+            inventory_changed = false;
+            let single = pool.single.as_ref();
+            let mut api_failure = false;
+            let checked = Round {
                 nodes,
                 settings: &settings,
                 scan_reserves: tick >= probes.reserves,
@@ -735,13 +752,15 @@ pub fn run(paths: &Paths) -> Result<()> {
             .check(
                 &mut state,
                 &mut active,
-                |engine| latency(engine, &settings.check_url, timeout),
-                |node| {
-                    let engine = Engine::start(&settings, node).ok()?;
-                    let latency = latency(&engine, &settings.check_url, timeout)?;
-                    Some(Measurement { engine, latency })
-                },
+                |engine| engine.latency(&settings.check_url, timeout),
+                |batch| sessions::measure(batch, &settings, single),
                 |engine, previous| {
+                    if let Some(process) = single
+                        && let Err(error) = process.select(engine.map(|e| &e.node))
+                    {
+                        api_failure = true;
+                        return Err(error);
+                    }
                     let retired = relay.set(engine.map(|engine| engine.route))?;
                     if let (Some(current), Some(retired)) = (previous, retired)
                         && let Some(task) = retired.drain(current.engine, drain_timeout)
@@ -751,7 +770,28 @@ pub fn run(paths: &Paths) -> Result<()> {
                     Ok(())
                 },
                 now,
-            )?;
+            );
+            if api_failure {
+                eprintln!("{}", message!(single_restart));
+                relay.set(None)?;
+                draining.clear();
+                active = None;
+                pool.single = None;
+                inventory_changed = true;
+                probes.active = Instant::now() + Duration::from_secs(1);
+                probes.reserves = probes.active;
+                state.last_probe = Some(false);
+                state.active = None;
+                state.status = "degraded".into();
+                state.updated_at = now()?;
+                paths.save_state(&mut state)?;
+                continue;
+            }
+            let full = checked?;
+            let traffic = single.and_then(|p| p.stats().ok()).unwrap_or_default();
+            for (name, health) in &mut state.nodes {
+                (health.upload_bytes, health.download_bytes) = traffic.get(name).copied().unzip();
+            }
             draining.retain(|(node, task)| {
                 !task.finished() && can_drain(node, nodes, &settings, &state)
             });
@@ -790,7 +830,7 @@ pub fn run(paths: &Paths) -> Result<()> {
             && let Some(current) = &active
             && let Some(check) = diagnostics.due(Instant::now())
         {
-            let passed = current.engine.probe(check.url, timeout).is_ok();
+            let passed = current.engine.latency(check.url, timeout).is_some();
             check.complete(&mut state, passed, Instant::now(), now()?);
             paths.save_state(&mut state)?;
         }
@@ -866,6 +906,7 @@ mod tests {
         routes: Vec<Option<String>>,
         retired: Vec<String>,
         probes: Vec<String>,
+        batches: Vec<usize>,
         tick: u64,
     }
 
@@ -881,6 +922,7 @@ mod tests {
                 .collect();
             let measure = |name: &str| nodes.iter().find(|(n, _)| *n == name).unwrap().1;
             self.probes.clear();
+            self.batches.clear();
             Round {
                 nodes: &inventory,
                 settings: &self.settings,
@@ -892,12 +934,18 @@ mod tests {
                 &mut self.state,
                 &mut self.active,
                 |name| measure(name),
-                |node| {
-                    self.probes.push(node.name.clone());
-                    measure(&node.name).map(|latency| Measurement {
-                        engine: node.name.clone(),
-                        latency,
-                    })
+                |batch| {
+                    self.batches.push(batch.len());
+                    batch
+                        .iter()
+                        .map(|node| {
+                            self.probes.push(node.name.clone());
+                            measure(&node.name).map(|latency| Measurement {
+                                engine: node.name.clone(),
+                                latency,
+                            })
+                        })
+                        .collect()
                 },
                 |route, previous| {
                     if let Some(current) = previous {
@@ -910,6 +958,31 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn batches_are_bounded_and_first_recovery_does_not_wait_for_other_nodes() {
+        let mut scenario = Scenario::default();
+        let nodes = [
+            ("a", Some(9)),
+            ("b", Some(7)),
+            ("c", Some(6)),
+            ("d", Some(5)),
+            ("e", Some(4)),
+            ("f", Some(3)),
+            ("g", Some(2)),
+            ("h", Some(1)),
+            ("i", Some(8)),
+        ];
+        scenario.check(&nodes, true);
+        assert_eq!(scenario.batches, [4, 4, 1]);
+        assert_eq!(scenario.state.active.as_deref(), Some("h"));
+        let mut failed = nodes;
+        failed[7].1 = None;
+        scenario.check(&failed, false);
+        scenario.check(&failed, false);
+        assert_eq!(scenario.batches, [1, 4, 3]);
+        assert_eq!(scenario.state.active.as_deref(), Some("g"));
     }
 
     #[test]

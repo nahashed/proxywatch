@@ -55,7 +55,8 @@ pub struct BindIssue {
 }
 
 fn bind_issues(settings: &Settings) -> Vec<BindIssue> {
-    [settings.http_port, settings.socks_port]
+    settings
+        .ports()
         .into_iter()
         .flatten()
         .filter_map(|port| {
@@ -198,17 +199,22 @@ pub fn verify_route(settings: &Settings) -> Result<()> {
         let Ok(engine) = Engine::start(settings, node) else {
             continue;
         };
-        let ports = (
-            engine.route.http.map(|a| a.port()),
-            engine.route.socks.map(|a| a.port()),
-        );
+        let route = engine.route;
+        let http = route.http.map(|a| a.port());
+        let socks = route.socks.map(|a| a.port());
         // The engine's readiness connections may still be closing while /proc is enumerated.
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             if interrupt.interrupted() {
                 return Err(anyhow!(message!(handover_probe)));
             }
-            if xray_listeners::owns_listeners(engine.pid(), ports.0, ports.1) {
+            let separate_owned = (http.is_none() && socks.is_none())
+                || xray_listeners::owns_listeners(engine.pid(), http, socks);
+            if separate_owned
+                && route.mixed.is_none_or(|addr| {
+                    xray_listeners::owns_listeners(engine.pid(), Some(addr.port()), None)
+                })
+            {
                 if engine
                     .probe(
                         &settings.check_url,
@@ -533,6 +539,12 @@ fn restore(settings: &Settings) -> bool {
     false
 }
 
+// The service inspector verifies separate HTTP and SOCKS inbounds only.
+// A mixed listener is never a valid replacement for an inspected port.
+fn matches_listeners(settings: &Settings, http: Option<u16>, socks: Option<u16>) -> bool {
+    settings.ports() == [http, socks, None]
+}
+
 pub fn cutover(
     paths: &Paths,
     settings: &Settings,
@@ -552,7 +564,7 @@ pub fn cutover(
     paths.with_handover_settings(previous, settings, || {
         ensure!(
             !interrupt.interrupted()
-                && (settings.http_port, settings.socks_port) == (inspected.http, inspected.socks)
+                && matches_listeners(settings, inspected.http, inspected.socks)
                 && xray_listeners::inspect(inspected.http, inspected.socks).as_ref()
                     == Some(inspected),
             message!(handover_changed)
@@ -638,6 +650,28 @@ mod address_tests {
             drop(ipv6);
             assert!(conflicts(&settings).is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_listener_blocks_cutover_even_when_other_ports_match() -> Result<()> {
+        let mixed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = mixed.local_addr()?.port();
+        let settings = Settings {
+            http_port: Some(if port == 10809 { 10810 } else { 10809 }),
+            socks_port: None,
+            mixed_port: Some(port),
+            ..Settings::default()
+        };
+        assert!(conflicts(&settings).contains(&port));
+        assert!(!matches_listeners(&settings, settings.http_port, None));
+        assert!(!matches_listeners(
+            &settings,
+            settings.http_port,
+            Some(port)
+        ));
+        drop(mixed);
+        assert!(!matches_listeners(&settings, settings.http_port, None));
         Ok(())
     }
 }

@@ -34,6 +34,7 @@ fn route(address: SocketAddr) -> Option<Route> {
     Some(Route {
         http: Some(address),
         socks: None,
+        mixed: None,
     })
 }
 

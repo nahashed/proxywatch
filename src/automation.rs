@@ -57,6 +57,9 @@ pub fn status(paths: &Paths, mut output: impl Write) -> Result<()> {
         "status": status,
         "updated_at": state.updated_at,
         "active_is_preferred": state.active.as_ref().zip(state.preferred.as_ref()).map(|(active, preferred)| active == preferred),
+        "node_traffic": state.nodes.values().enumerate().filter_map(|(i,health)| {
+            Some(json!({"index":i+1,"upload_bytes":health.upload_bytes?, "download_bytes":health.download_bytes?}))
+        }).collect::<Vec<_>>(),
         "nodes_total": state.nodes.len(),
         "nodes_available": state.nodes.values().filter(|node| node.available == Some(true)).count(),
         "pending_notifications": state.pending.len() + state.subscription_alerts.pending.len(),

@@ -1,7 +1,9 @@
 use crate::{
-    profile::validate_outbound, runtime_text::message, storage::ProxyAuth, subscription::Node,
+    profile::validate_outbound,
+    storage::{ProxyAuth, validate_ports},
+    subscription::Node,
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -10,36 +12,40 @@ pub fn private_config(
     http_port: Option<u16>,
     socks_port: Option<u16>,
 ) -> Result<Value> {
-    listener_config(node, http_port, socks_port, None)
+    listener_config(node, [http_port, socks_port, None], None, false)
+}
+
+pub fn inbound(protocol: &str, port: u16, auth: Option<&ProxyAuth>, udp: bool) -> Value {
+    let mut settings = json!({});
+    if matches!(protocol, "socks" | "mixed") {
+        settings["auth"] = json!(if auth.is_some() { "password" } else { "noauth" });
+        settings["udp"] = json!(udp);
+        if udp {
+            settings["ip"] = json!("127.0.0.1");
+        }
+    }
+    if let Some(auth) = auth {
+        settings["accounts"] = json!([{"user":auth.username, "pass":auth.password}]);
+    }
+    json!({"tag": protocol, "listen": "127.0.0.1", "port": port, "protocol": protocol, "settings": settings})
 }
 
 pub fn listener_config(
     node: &Node,
-    http_port: Option<u16>,
-    socks_port: Option<u16>,
+    ports: [Option<u16>; 3],
     auth: Option<&ProxyAuth>,
+    udp: bool,
 ) -> Result<Value> {
-    ensure!(
-        http_port != Some(0) && socks_port != Some(0) && http_port != socks_port,
-        message!(distinct_local_ports)
-    );
+    validate_ports(ports)?;
     validate_outbound(&node.outbound)?;
     let mut outbound = node.outbound.clone();
     outbound["tag"] = json!("selected");
     let mut inbounds = Vec::new();
     let mut tags = Vec::new();
-    if let Some(port) = http_port {
-        tags.push("http");
-        inbounds.push(json!({"tag": "http", "listen": "127.0.0.1", "port": port, "protocol": "http", "settings": {}}));
-    }
-    if let Some(port) = socks_port {
-        tags.push("socks");
-        let mode = if auth.is_some() { "password" } else { "noauth" };
-        inbounds.push(json!({"tag": "socks", "listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"auth":mode, "udp": false}}));
-    }
-    if let Some(auth) = auth {
-        for inbound in &mut inbounds {
-            inbound["settings"]["accounts"] = json!([{"user":auth.username, "pass":auth.password}]);
+    for (protocol, port) in ["http", "socks", "mixed"].into_iter().zip(ports) {
+        if let Some(port) = port {
+            tags.push(protocol);
+            inbounds.push(inbound(protocol, port, auth, udp));
         }
     }
     Ok(json!({

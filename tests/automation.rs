@@ -149,7 +149,7 @@ fn status_reads_only_a_public_summary_without_initializing_storage() -> Result<(
     fs::create_dir(&path)?;
     let snapshot = json!({
         "active":"private-canary","preferred":"private-canary","updated_at":15,
-        "status":"healthy","nodes":{"private-canary":{"available":true}},
+        "status":"healthy","nodes":{"private-canary":{"available":true,"upload_bytes":11,"download_bytes":44}},
         "diagnostics":{"https://example.invalid/private-canary":true},
         "subscription":{"title":"Basic","total_bytes":300,"used_bytes":99,
             "support_url":"https://example.org/private-canary","profile_web_page_url":"private-canary","announce":"private-canary"},
@@ -161,7 +161,7 @@ fn status_reads_only_a_public_summary_without_initializing_storage() -> Result<(
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(
         report,
-        json!({"schema_version":1,"configured":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[],
+        json!({"schema_version":1,"configured":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"node_traffic":[{"index":1,"upload_bytes":11,"download_bytes":44}],"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[],
         "subscription":{"title":"Basic","total_bytes":300,"used_bytes":99,"expire_at":null,"refill_at":null}})
     );
     let database = path.join("state.sqlite3");

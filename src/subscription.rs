@@ -125,7 +125,7 @@ fn fetch(address: &str, settings: &Settings, route: Option<Route>) -> Result<Dow
         .referer(false)
         .redirect(crate::subscription_hwid::redirect_policy(hwid.enabled()));
     if let Some(route) = route {
-        let endpoint = match (route.http, route.socks) {
+        let endpoint = match (route.http.or(route.mixed), route.socks) {
             (Some(address), _) => format!("http://{address}"),
             (_, Some(address)) => format!("socks5h://{address}"),
             _ => anyhow::bail!(message!(refresh_proxy_unavailable)),
@@ -215,7 +215,7 @@ pub fn load_for_menu(paths: &Paths, settings: &Settings) -> Result<Subscription>
     if settings.refresh_route == RefreshRoute::Direct || settings.subscription_url.is_empty() {
         return load(settings);
     }
-    let Some((address, [http, socks])) = crate::stop::bound_ports(paths) else {
+    let Some((address, [http, socks, mixed])) = crate::stop::bound_ports(paths) else {
         return load(settings);
     };
     let address = match address {
@@ -227,6 +227,7 @@ pub fn load_for_menu(paths: &Paths, settings: &Settings) -> Result<Subscription>
     let route = Route {
         http: http.map(endpoint),
         socks: socks.map(endpoint),
+        mixed: mixed.map(endpoint),
     };
     // Only send the saved proxy credentials to the live daemon, never a draft password.
     let mut draft = settings.clone();

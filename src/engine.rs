@@ -48,6 +48,11 @@ impl Engine {
             .map(reserve)
             .transpose()
             .context(message!(reserve_socks))?;
+        let mixed_listener = settings
+            .mixed_port
+            .map(reserve)
+            .transpose()
+            .context(message!(reserve_mixed))?;
         let http = http_listener
             .as_ref()
             .map(TcpListener::local_addr)
@@ -56,14 +61,19 @@ impl Engine {
             .as_ref()
             .map(TcpListener::local_addr)
             .transpose()?;
+        let mixed = mixed_listener
+            .as_ref()
+            .map(TcpListener::local_addr)
+            .transpose()?;
+        let endpoints = [http, socks, mixed];
         let mut config = listener_config(
             node,
-            http.map(|addr| addr.port()),
-            socks.map(|addr| addr.port()),
+            endpoints.map(|endpoint| endpoint.map(|addr| addr.port())),
             settings.proxy_auth.as_ref(),
+            settings.udp,
         )?;
         crate::profile::adapt_udp_hop(&mut config, &settings.xray_binary);
-        let proxy = match (http, socks) {
+        let proxy = match (http.or(mixed), socks) {
             (Some(addr), _) => format!("http://{addr}"),
             (None, Some(addr)) => format!("socks5h://{addr}"),
             (None, None) => bail!(message!(no_listeners)),
@@ -81,6 +91,7 @@ impl Engine {
             .context(message!(create_probe))?;
         drop(http_listener);
         drop(socks_listener);
+        drop(mixed_listener);
         let child = Command::new(&settings.xray_binary)
             .args(["run", "-format", "json", "-config", "stdin:"])
             .env_remove("XRAY_LOCATION_CONFDIR")
@@ -92,13 +103,13 @@ impl Engine {
             .context(message!(start_xray))?;
         let mut engine = Self {
             child,
-            route: Route { http, socks },
+            route: Route { http, socks, mixed },
             client,
         };
         let start = Instant::now();
         loop {
             ensure!(engine.child.try_wait()?.is_none(), message!(xray_exited));
-            if [http, socks].iter().flatten().all(|address| {
+            if endpoints.iter().flatten().all(|address| {
                 TcpStream::connect_timeout(address, Duration::from_millis(50)).is_ok()
             }) {
                 return Ok(engine);
@@ -113,32 +124,31 @@ impl Engine {
     }
 
     pub fn probe(&self, address: &str, timeout: Duration) -> Result<()> {
-        let url = Url::parse(address).map_err(|_| anyhow::anyhow!(message!(invalid_probe_url)))?;
-        ensure!(
-            matches!(url.scheme(), "http" | "https")
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none(),
-            message!(probe_url_credentials)
-        );
-        let response = self
-            .client
-            .get(url)
-            .timeout(timeout)
-            .send()
-            .map_err(|error| {
-                if error.is_timeout() {
-                    anyhow::anyhow!(message!(probe_timeout))
-                } else {
-                    anyhow::anyhow!(message!(probe_failed))
-                }
-            })?;
-        let status = response.status();
-        if status.is_success() || status.is_redirection() {
-            Ok(())
+        probe(&self.client, address, timeout)
+    }
+}
+
+pub fn probe(client: &Client, address: &str, timeout: Duration) -> Result<()> {
+    let url = Url::parse(address).map_err(|_| anyhow::anyhow!(message!(invalid_probe_url)))?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        message!(probe_url_credentials)
+    );
+    let response = client.get(url).timeout(timeout).send().map_err(|error| {
+        if error.is_timeout() {
+            anyhow::anyhow!(message!(probe_timeout))
         } else {
-            bail!(message!(probe_status, status.as_u16()))
+            anyhow::anyhow!(message!(probe_failed))
         }
+    })?;
+    let status = response.status();
+    if status.is_success() || status.is_redirection() {
+        Ok(())
+    } else {
+        bail!(message!(probe_status, status.as_u16()))
     }
 }
 

@@ -13,6 +13,7 @@ mod relay;
 mod runtime_text;
 mod server_time;
 mod share_link;
+mod single;
 mod stop;
 mod storage;
 mod subscription;

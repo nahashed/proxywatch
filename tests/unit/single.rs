@@ -1,0 +1,275 @@
+use super::*;
+use crate::{relay::Relay, storage::ProxyAuth};
+use std::{
+    io::{ErrorKind, Read, Write},
+    net::{SocketAddr, TcpListener, UdpSocket},
+    path::Path,
+};
+
+const LOCAL: &str = "127.0.0.1";
+const UUID: &str = "f3d31fdb-ca94-454d-bc34-246680795e2a";
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn node(name: &str, port: u16) -> Node {
+    Node {
+        name: name.to_owned(),
+        outbound: json!({
+            "protocol":"vless","streamSettings":{"network":"raw","security":"none"},
+            "settings":{"vnext":[{"address":LOCAL,"port":port,"users":[{"id":UUID,"encryption":"none"}]}]}
+        }),
+    }
+}
+
+#[test]
+fn stable_tags_deduplicate_aliases_and_ignore_key_order() -> Result<()> {
+    let first = node("A", 4567);
+    let mut renamed = first.clone();
+    renamed.name = "alias".into();
+    renamed.outbound.sort_all_objects();
+    let tag = identity(&first)?.0;
+    assert_eq!(tag.len(), 13);
+    assert!(tag.starts_with("node-"));
+    assert_eq!(identity(&renamed)?.0, tag);
+    let other = node("B", 4568);
+    assert_ne!(identity(&other)?.0, tag);
+    let settings = Settings::default();
+    let mut plan = Plan::prepare(&settings, &[first, renamed, other], &Registry::new())?;
+    assert_eq!(plan.registry.len(), 2);
+    assert_eq!(plan.registry[&tag].names, ["A", "alias"]);
+    let (_, config) = plan.configure(&settings, "/unused")?;
+    assert_eq!(config["outbounds"][0]["protocol"], "blackhole");
+    assert_eq!(
+        config["routing"]["balancers"][0]["selector"],
+        json!(["block"])
+    );
+    assert_ne!(
+        config["inbounds"][0]["settings"]["accounts"],
+        config["inbounds"][1]["settings"]["accounts"]
+    );
+    assert!(
+        plan.registry
+            .values()
+            .all(|probe| probe.address.ip().is_loopback())
+    );
+    Ok(())
+}
+
+#[test]
+fn long_data_paths_use_a_short_private_directory() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().join("a".repeat(110))))?;
+    let api = Api::new(&paths, "xray")?;
+    let socket = Path::new(&api.socket);
+    assert!(api.socket.len() < 104);
+    assert!(!socket.starts_with(paths.directory()));
+    let dir = socket.parent().unwrap().to_owned();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+    drop(api);
+    assert!(!dir.exists());
+    Ok(())
+}
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn endpoint() -> Result<SocketAddr> {
+    Ok(TcpListener::bind((LOCAL, 0))?.local_addr()?)
+}
+
+fn connect(address: SocketAddr) -> Result<TcpStream> {
+    let socket = TcpStream::connect_timeout(&address, TIMEOUT)?;
+    socket.set_read_timeout(Some(TIMEOUT))?;
+    socket.set_write_timeout(Some(TIMEOUT))?;
+    Ok(socket)
+}
+
+fn accept(listener: &TcpListener) -> Result<TcpStream> {
+    listener.set_nonblocking(true)?;
+    let start = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(TIMEOUT))?;
+                return Ok(stream);
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock && start.elapsed() < TIMEOUT => {
+                thread::sleep(Duration::from_millis(10))
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+fn read<const N: usize>(stream: &mut TcpStream) -> Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    stream.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn headers(stream: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut response = Vec::new();
+    while !response.ends_with(b"\r\n\r\n") {
+        assert!(response.len() < 4096);
+        response.extend_from_slice(&read::<1>(stream)?);
+    }
+    Ok(response)
+}
+
+fn tunnel(front: SocketAddr, listener: &TcpListener) -> Result<(TcpStream, TcpStream)> {
+    let mut client = connect(front)?;
+    client.write_all(b"CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: Basic YTpi\r\n\r\n")?;
+    assert!(headers(&mut client)?.starts_with(b"HTTP/1.1 200"));
+    client.write_all(b"x")?;
+    let mut server = accept(listener)?;
+    assert_eq!(read::<1>(&mut server)?, *b"x");
+    server.write_all(b"y")?;
+    assert_eq!(read::<1>(&mut client)?, *b"y");
+    Ok((client, server))
+}
+
+fn probe(engine: &Single, node: &Node, listener: &TcpListener) -> Result<()> {
+    let client = engine.client(node).unwrap();
+    let request = thread::spawn(move || {
+        client
+            .get("http://127.0.0.1:1/")
+            .timeout(TIMEOUT)
+            .send()?
+            .text()
+    });
+    let mut origin = accept(listener)?;
+    assert!(headers(&mut origin)?.starts_with(b"GET "));
+    origin.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\necho")?;
+    assert_eq!(request.join().unwrap()?, "echo");
+    Ok(())
+}
+
+fn check_udp(front: SocketAddr, origin: &UdpSocket) -> Result<()> {
+    let mut control = connect(front)?;
+    control.write_all(&[5, 1, 2])?;
+    assert_eq!(read::<2>(&mut control)?, [5, 2]);
+    control.write_all(&[1, 1, b'a', 1, b'b'])?;
+    assert_eq!(read::<2>(&mut control)?, [1, 0]);
+    control.write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    let response = read::<10>(&mut control)?;
+    assert_eq!(&response[..8], &[5, 0, 0, 1, 127, 0, 0, 1]);
+    let port = u16::from_be_bytes([response[8], response[9]]);
+    let socket = UdpSocket::bind((LOCAL, 0))?;
+    socket.set_read_timeout(Some(TIMEOUT))?;
+    let request = [0, 0, 0, 1, 127, 0, 0, 1, 0, 1, b'x'];
+    socket.send_to(&request, (LOCAL, port))?;
+    origin.set_read_timeout(Some(TIMEOUT))?;
+    let mut buf = [0; 128];
+    let (n, peer) = origin.recv_from(&mut buf)?;
+    assert_eq!(&buf[..n], b"x");
+    origin.send_to(b"x", peer)?;
+    let n = socket.recv(&mut buf)?;
+    assert_eq!(&buf[..n], &request);
+    Ok(())
+}
+
+#[test]
+fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let front = endpoint()?;
+    let settings = Settings {
+        xray_binary: binary.clone(),
+        http_port: None,
+        socks_port: None,
+        mixed_port: Some(front.port()),
+        udp: true,
+        proxy_auth: Some(ProxyAuth {
+            username: "a".into(),
+            password: "b".into(),
+        }),
+        ..Default::default()
+    };
+    let relay = Relay::open(front.ip(), None, None, Some(front.port()))?;
+    let mut nodes = Vec::new();
+    let mut listeners = Vec::new();
+    let mut inbounds = Vec::new();
+    let mut outbounds = Vec::new();
+    let mut rules = Vec::new();
+    for tag in ["a", "b", "c", "d"] {
+        let listener = TcpListener::bind((LOCAL, 0))?;
+        let upstream = endpoint()?;
+        nodes.push(node(tag, upstream.port()));
+        inbounds.push(
+            json!({"tag":tag,"protocol":"vless","listen":LOCAL,"port":upstream.port(),
+            "settings":{"clients":[{"id":UUID}],"decryption":"none"}}),
+        );
+        outbounds.push(json!({"tag":tag,"protocol":"freedom","settings":{
+            "redirect":listener.local_addr()?.to_string(),"finalRules":[{"action":"allow","ip":[LOCAL]}]}}));
+        rules.push(json!({"type":"field","inboundTag":[tag],"outboundTag":tag}));
+        listeners.push(listener);
+    }
+    let udp = UdpSocket::bind(listeners[1].local_addr()?)?;
+    let server_api = Api::new(&paths, &binary)?;
+    {
+        let mut plan = Plan::prepare(&settings, &nodes[..3], &Registry::new())?;
+        let (_, config) = plan.configure(&settings, &server_api.socket)?;
+        server_api.check(&config)?;
+    }
+    let _server =
+        Server(server_api.launch(
+            &json!({"inbounds":inbounds,"outbounds":outbounds,"routing":{"rules":rules}}),
+        )?);
+    let mut engine = Single::start(&paths, &settings, &nodes[..3])?;
+    let pid = engine.child.id();
+    let path = engine.api.socket.clone();
+    assert!(engine.api.ready()?);
+    let probe_address = engine.registry[&identity(&nodes[0])?.0].address;
+    let mut unauthenticated = connect(probe_address)?;
+    unauthenticated.write_all(b"CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n")?;
+    assert!(headers(&mut unauthenticated)?.starts_with(b"HTTP/1.1 407"));
+    probe(&engine, &nodes[2], &listeners[2])?;
+    engine.select(Some(&nodes[0]))?;
+    relay.set(Some(engine.route()))?;
+    let (mut client, mut origin) = tunnel(front, &listeners[0])?;
+    engine.select(Some(&nodes[1]))?;
+    tunnel(front, &listeners[1])?;
+    check_udp(front, &udp)?;
+    engine.sync(
+        &settings,
+        &[nodes[0].clone(), nodes[1].clone(), nodes[3].clone()],
+    )?;
+    assert!(engine.client(&nodes[2]).is_none());
+    assert!(engine.select(Some(&nodes[2])).is_err());
+    probe(&engine, &nodes[3], &listeners[3])?;
+    engine.select(Some(&nodes[3]))?;
+    tunnel(front, &listeners[3])?;
+    client.write_all(b"z")?;
+    assert_eq!(read::<1>(&mut origin)?, *b"z");
+    assert!(engine.stats()?["b"].1 > 0);
+    engine.sync(&settings, &nodes[1..2])?;
+    let override_status = String::from_utf8(engine.api.call("bi", &["main"], None)?)?;
+    assert_eq!(
+        override_status
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .nth(1),
+        Some("block")
+    );
+    engine.select(Some(&nodes[1]))?;
+    tunnel(front, &listeners[1])?;
+    engine.sync(&settings, &nodes)?;
+    probe(&engine, &nodes[2], &listeners[2])?;
+    assert_eq!(pid, engine.child.id());
+    assert!(engine.alive());
+    drop(engine);
+    assert!(!Path::new(&path).exists());
+    Ok(())
+}

@@ -87,6 +87,14 @@ pub enum NotificationMode {
     Changes,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EngineMode {
+    #[default]
+    Single,
+    PerNode,
+}
+
 pub const MAX_DRAIN_SECONDS: u64 = 86_400;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +174,9 @@ pub struct Settings {
     pub drain_seconds: u64,
     pub http_port: Option<u16>,
     pub socks_port: Option<u16>,
+    pub mixed_port: Option<u16>,
+    pub udp: bool,
+    pub engine_mode: EngineMode,
     pub check_url: String,
     pub diagnostic_urls: Vec<DiagnosticResource>,
     pub interval_seconds: u64,
@@ -207,6 +218,9 @@ impl Default for Settings {
             drain_seconds: 600,
             http_port: Some(10809),
             socks_port: Some(10808),
+            mixed_port: None,
+            udp: false,
+            engine_mode: EngineMode::default(),
             check_url: PRESETS[0].1.into(),
             diagnostic_urls: Vec::new(),
             interval_seconds: 30,
@@ -235,7 +249,23 @@ fn valid_label(value: &str, limit: usize) -> bool {
         })
 }
 
+pub(crate) fn validate_ports(ports: [Option<u16>; 3]) -> Result<()> {
+    ensure!(ports.iter().any(Option::is_some), message!(enable_listener));
+    ensure!(
+        ports
+            .iter()
+            .enumerate()
+            .all(|(i, &port)| port.is_none() || (port != Some(0) && !ports[..i].contains(&port))),
+        message!(different_ports)
+    );
+    Ok(())
+}
+
 impl Settings {
+    pub fn ports(&self) -> [Option<u16>; 3] {
+        [self.http_port, self.socks_port, self.mixed_port]
+    }
+
     pub fn allows_node(&self, name: &str) -> bool {
         self.fixed_node.as_deref().is_none_or(|fixed| fixed == name)
             && !self.excluded_nodes.iter().any(|excluded| excluded == name)
@@ -315,15 +345,12 @@ impl Settings {
                 message!(diagnostic_interval)
             );
         }
+        validate_ports(self.ports())?;
         ensure!(
-            self.http_port.is_some() || self.socks_port.is_some(),
-            message!(enable_listener)
-        );
-        ensure!(
-            self.http_port != Some(0)
-                && self.socks_port != Some(0)
-                && self.http_port != self.socks_port,
-            message!(different_ports)
+            !self.udp
+                || (self.listen_address.is_loopback()
+                    && (self.socks_port.is_some() || self.mixed_port.is_some())),
+            message!(udp_requires_loopback)
         );
         ensure!(
             (1..=86400).contains(&self.interval_seconds)
@@ -382,6 +409,8 @@ pub struct Event {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NodeHealth {
+    pub upload_bytes: Option<u64>,
+    pub download_bytes: Option<u64>,
     pub available: Option<bool>,
     pub since: u64,
     pub checked_at: u64,
@@ -793,6 +822,62 @@ mod tests {
         state.history[0].at = 123;
         paths.save_state(&mut state)?;
         assert_eq!(paths.load_state()?.history.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn older_settings_choose_single_engine_and_mixed_is_opt_in() -> Result<()> {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"subscription_url":"https://example.invalid/sub"}"#)?;
+        assert_eq!(settings.engine_mode, EngineMode::Single);
+        assert_eq!(settings.ports(), [Some(10809), Some(10808), None]);
+        assert!(!settings.udp);
+        settings.validate_for_save()?;
+        settings.engine_mode = EngineMode::PerNode;
+        assert_eq!(serde_json::to_value(&settings)?["engine_mode"], "per-node");
+        assert!(serde_json::from_str::<Settings>(r#"{"engine_mode":"unknown"}"#).is_err());
+        settings.http_port = None;
+        settings.socks_port = None;
+        assert!(settings.validate_for_save().is_err());
+        settings.mixed_port = Some(18080);
+        settings.validate_for_save()?;
+        settings.udp = true;
+        settings.validate_for_save()?;
+        settings.http_port = Some(10809);
+        settings.socks_port = Some(10808);
+        settings.validate_for_save()?;
+        for port in [0, 10808, 10809] {
+            settings.mixed_port = Some(port);
+            assert!(settings.validate_for_save().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn udp_requires_a_local_socks_or_mixed_port_even_with_authentication() -> Result<()> {
+        let mut settings = Settings {
+            subscription_url: "https://example.invalid/sub".into(),
+            proxy_auth: Some(ProxyAuth {
+                username: "fixture".into(),
+                password: "example".into(),
+            }),
+            udp: true,
+            ..Default::default()
+        };
+        settings.validate_for_save()?;
+        settings.listen_address = "::1".parse()?;
+        settings.validate_for_save()?;
+        settings.socks_port = None;
+        assert!(settings.validate_for_save().is_err());
+        settings.mixed_port = Some(10808);
+        settings.validate_for_save()?;
+        for address in ["0.0.0.0", "::", "192.0.2.1"] {
+            settings.listen_address = address.parse()?;
+            assert!(settings.validate_for_save().is_err());
+            settings.udp = false;
+            settings.validate_for_save()?;
+            settings.udp = true;
+        }
         Ok(())
     }
 }

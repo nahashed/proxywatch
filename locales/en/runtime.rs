@@ -1,4 +1,10 @@
 macro_rules! text {
+    (xray_control) => { "Could not control Xray over its private socket" };
+    (xray_tag_collision) => { "Different nodes have the same Xray tag" };
+    (xray_missing_node) => { "The selected node is missing from Xray" };
+
+    (single_fallback) => { "Could not start shared Xray. Using one process per node." };
+    (single_restart) => { "Lost the Xray control connection. Restarting the engine." };
     (proxy_auth_required) => { "A non-loopback listener requires a proxy username and password" };
     (invalid_proxy_auth) => { "Use 1 to 255 bytes per credential. Avoid control characters and colons in the username." };
     (invalid_drain) => { "Choose a connection timeout between 0 and {} seconds" };
@@ -11,9 +17,9 @@ macro_rules! text {
     (invalid_share_link) => { "Invalid proxy link" };
     (vmess_aead_only) => { "VMess requires AEAD with alterId set to zero" };
     (save_settings) => { "Could not save the Proxywatch settings" };
-    (distinct_local_ports) => { "Two distinct local ports are required" };
     (reserve_http) => { "Could not reserve an HTTP port for Xray" };
     (reserve_socks) => { "Could not reserve a SOCKS5 port for Xray" };
+    (reserve_mixed) => { "Could not reserve a mixed port for Xray" };
     (prepare_xray) => { "Could not prepare the Xray configuration" };
     (create_probe) => { "Could not create the probe client" };
     (start_xray) => { "Could not start Xray" };
@@ -93,7 +99,8 @@ macro_rules! text {
     (invalid_labels) => { "Use up to 64 characters for the name and 160 for the description. Omit links and control characters." };
     (invalid_urls) => { "Use complete HTTP(S) URLs for the subscription and probes." };
     (enable_listener) => { "Enable at least one local listener" };
-    (different_ports) => { "HTTP and SOCKS5 require distinct ports between 1 and 65535" };
+    (different_ports) => { "Choose a distinct port from 1 to 65535 for each local listener" };
+    (udp_requires_loopback) => { "UDP requires a SOCKS5 or mixed listener on a loopback address" };
     (invalid_intervals) => { "Check the intervals and failure threshold" };
     (system_activation_unavailable) => { "Could not select the installed system service. Run proxywatch to review the saved setup." };
     (system_activation_busy) => { "Settings are saved. The daemon lock or a configured port is in use. Open proxywatch to review the ports and start the service." };
