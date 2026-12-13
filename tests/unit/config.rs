@@ -12,6 +12,7 @@ fn xray_routes_only_the_enabled_listeners() -> Result<()> {
         (Some(18081), Some(18082), vec!["http", "socks"]),
     ] {
         let config = private_config(&subscription.nodes[0], http, socks)?;
+        crate::test_fixtures::xray_accepts(&config)?;
         let inbounds = config["inbounds"].as_array().unwrap();
         let protocols: Vec<_> = inbounds
             .iter()

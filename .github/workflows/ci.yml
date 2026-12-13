@@ -23,6 +23,14 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/Cargo.lock') }}
+      - name: Verify Xray 26.7.28
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.7.28/Xray-linux-64.zip
+          echo '8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40  xray.zip' | sha256sum -c -
+          unzip -q xray.zip xray
+          chmod +x xray
+          echo "PROXYWATCH_TEST_XRAY=$RUNNER_TEMP/xray" >> "$GITHUB_ENV"
       - name: Check Proxywatch and development tools
         run: |
           for manifest in Cargo.toml tools/Cargo.toml; do
