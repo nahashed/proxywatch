@@ -13,6 +13,26 @@ input=$(cd -- "$1" && pwd -P)
 version=$(awk '/^\[package\]$/ { package=1; next } /^\[/ { package=0 } package && /^version = "/ { print $3; exit }' "$source_root/Cargo.toml")
 version=${version//\"/}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable Cargo package version' >&2; exit 1; }
+# Release archives are also built from exported trees without Git metadata.
+changelog_versions() {
+    sed -nE 's|^## \[([0-9]+\.[0-9]+\.[0-9]+)\]\(https://github\.com/nahashed/proxywatch/releases/tag/v\1\)$|\1|p' "$1"
+}
+history=$(changelog_versions "$source_root/CHANGELOG.md")
+if [[ $history != "$(changelog_versions "$source_root/CHANGELOG.ru.md")" ||
+      $(head -n 1 <<<"$history") != "$version" || $(tail -n 1 <<<"$history") != 0.1.0 ]] ||
+    ! sort -VruC <<<"$history"; then
+    echo "Expected matching changelogs from $version back to 0.1.0 in descending order" >&2
+    exit 1
+fi
+if [[ -e $source_root/.git ]]; then
+    tags=$(git -C "$source_root" tag --list 'v[0-9]*')
+    while read -r tag; do
+        if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && ! grep -Fqx "${tag#v}" <<<"$history"; then
+            echo "Missing changelog entry for $tag" >&2
+            exit 1
+        fi
+    done <<<"$tags"
+fi
 targets=(x86_64 aarch64 aarch64-linux-android aarch64-apple-darwin x86_64-apple-darwin)
 for arch in "${targets[@]}"; do
     [[ -s $input/proxywatch-$arch ]] || { echo "Missing input: proxywatch-$arch" >&2; exit 1; }
