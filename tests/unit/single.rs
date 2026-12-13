@@ -100,7 +100,10 @@ fn accept(listener: &TcpListener) -> Result<TcpStream> {
                 stream.set_read_timeout(Some(TIMEOUT))?;
                 return Ok(stream);
             }
-            Err(err) if err.kind() == ErrorKind::WouldBlock && start.elapsed() < TIMEOUT => {
+            Err(err)
+                if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+                    && start.elapsed() < TIMEOUT =>
+            {
                 thread::sleep(Duration::from_millis(10))
             }
             Err(err) => return Err(err.into()),
@@ -151,6 +154,18 @@ fn probe(engine: &Single, node: &Node, listener: &TcpListener) -> Result<()> {
     Ok(())
 }
 
+fn receive(socket: &UdpSocket, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
+    let start = Instant::now();
+    loop {
+        match socket.recv_from(buf) {
+            Err(err) if err.kind() == ErrorKind::Interrupted && start.elapsed() < TIMEOUT => {
+                continue;
+            }
+            other => return Ok(other?),
+        }
+    }
+}
+
 fn check_udp(front: SocketAddr, origin: &UdpSocket) -> Result<()> {
     let mut control = connect(front)?;
     control.write_all(&[5, 1, 2])?;
@@ -167,10 +182,10 @@ fn check_udp(front: SocketAddr, origin: &UdpSocket) -> Result<()> {
     socket.send_to(&request, (LOCAL, port))?;
     origin.set_read_timeout(Some(TIMEOUT))?;
     let mut buf = [0; 128];
-    let (n, peer) = origin.recv_from(&mut buf)?;
+    let (n, peer) = receive(origin, &mut buf)?;
     assert_eq!(&buf[..n], b"x");
     origin.send_to(b"x", peer)?;
-    let n = socket.recv(&mut buf)?;
+    let (n, _) = receive(&socket, &mut buf)?;
     assert_eq!(&buf[..n], &request);
     Ok(())
 }
@@ -271,5 +286,20 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
     assert!(engine.alive());
     drop(engine);
     assert!(!Path::new(&path).exists());
+    Ok(())
+}
+
+#[test]
+fn control_waits_for_xray_to_finish_setting_socket_permissions() -> Result<()> {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let api = Api::new(&paths, "xray")?;
+    assert!(!api.ready()?);
+    let _socket = UnixListener::bind(&api.socket)?;
+    for (mode, ready) in [(0o755, false), (0o660, false), (0o600, true)] {
+        std::fs::set_permissions(&api.socket, std::fs::Permissions::from_mode(mode))?;
+        assert_eq!(api.ready()?, ready);
+    }
     Ok(())
 }

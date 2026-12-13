@@ -51,14 +51,20 @@ impl Api {
     pub fn ready(&self) -> Result<bool> {
         let metadata = match fs::symlink_metadata(&self.socket) {
             Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                return Ok(false);
+            }
             Err(error) => return Err(error.into()),
         };
-        ensure!(
-            metadata.file_type().is_socket() && metadata.permissions().mode() & 0o777 == 0o600,
-            message!(xray_control)
-        );
-        Ok(true)
+        ensure!(metadata.file_type().is_socket(), message!(xray_control));
+        // bind() makes the socket visible before Xray applies chmod(0600).
+        // The caller enforces the startup timeout. Never connect before chmod.
+        Ok(metadata.permissions().mode() & 0o777 == 0o600)
     }
 
     fn command(&self, input: Option<&Value>) -> Result<Command> {

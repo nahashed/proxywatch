@@ -648,7 +648,14 @@ mod address_tests {
         if let Ok(ipv6) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
             assert_eq!(conflicts(&settings), [port]);
             drop(ipv6);
-            assert!(conflicts(&settings).is_empty());
+            // A concurrent fork can retain the socket until exec closes its descriptors.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !conflicts(&settings).is_empty() {
+                ensure!(Instant::now() < deadline, "IPv6 listener remained busy");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            settings.listen_address = Ipv4Addr::LOCALHOST.into();
+            assert_eq!(conflicts(&settings), [port]);
         }
         Ok(())
     }
