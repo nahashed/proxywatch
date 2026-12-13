@@ -60,6 +60,7 @@ pub fn status(paths: &Paths, mut output: impl Write) -> Result<()> {
         "nodes_total": state.nodes.len(),
         "nodes_available": state.nodes.values().filter(|node| node.available == Some(true)).count(),
         "pending_notifications": state.pending.len(),
+        "subscription_notices": state.subscription_notices,
     });
     serde_json::to_writer(&mut output, &summary).map_err(|_| anyhow!(text().write_status))?;
     writeln!(output).map_err(|_| anyhow!(text().write_status))?;

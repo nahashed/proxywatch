@@ -28,6 +28,7 @@ pub struct Subscription {
 #[serde(untagged)]
 pub enum SkippedNode {
     Entry { index: usize, reason: NodeError },
+    Notice { index: usize, text: String },
     Legacy(String),
 }
 
@@ -38,8 +39,36 @@ impl SkippedNode {
                 Language::En => format!(runtime_text::en::text!(skipped_node), index, reason.en),
                 Language::Ru => format!(runtime_text::ru::text!(skipped_node), index, reason.ru),
             },
+            Self::Notice { text, .. } => node_error!(panel_notice, text).text(language).to_owned(),
             Self::Legacy(text) => text.clone(),
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct PanelNotices(pub Vec<String>);
+
+impl std::fmt::Display for PanelNotices {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&message!(panel_notice, self.0.join(" · ")))
+    }
+}
+
+impl std::error::Error for PanelNotices {}
+
+impl Subscription {
+    // Provider messages describe the last refresh, not the cached proxy inventory.
+    pub fn take_notices(&mut self) -> Vec<String> {
+        let mut notices = Vec::new();
+        self.skipped.retain(|entry| {
+            if let SkippedNode::Notice { text, .. } = entry {
+                notices.push(text.clone());
+                false
+            } else {
+                true
+            }
+        });
+        notices
     }
 }
 
@@ -104,7 +133,25 @@ pub fn parse(bytes: &[u8]) -> Result<Subscription> {
         skipped: Vec::new(),
     };
     let mut names = HashSet::new();
+    let mut has_panel_entries = false;
     for (index, value) in document.proxies.into_iter().enumerate() {
+        if value["server"] == "0.0.0.0" && port(&value) == Some(1) {
+            has_panel_entries = true;
+            let entry = match value["name"].as_str() {
+                Some(name) if valid_node_name(name) && !name.contains("://") => {
+                    SkippedNode::Notice {
+                        index: index + 1,
+                        text: name.trim().to_owned(),
+                    }
+                }
+                _ => SkippedNode::Entry {
+                    index: index + 1,
+                    reason: node_error!(invalid_node_name),
+                },
+            };
+            result.skipped.push(entry);
+            continue;
+        }
         let parsed = convert(&value).and_then(|node| {
             require!(names.insert(node.name.clone()), duplicate_node);
             Ok(node)
@@ -116,6 +163,11 @@ pub fn parse(bytes: &[u8]) -> Result<Subscription> {
                 reason,
             }),
         }
+    }
+    if has_panel_entries && result.nodes.is_empty() {
+        let notices = result.take_notices();
+        ensure!(!notices.is_empty(), message!(invalid_node_name));
+        return Err(PanelNotices(notices).into());
     }
     Ok(result)
 }
@@ -129,6 +181,12 @@ pub fn valid_node_name(name: &str) -> bool {
         })
 }
 
+fn port(value: &Value) -> Option<u64> {
+    value["port"]
+        .as_u64()
+        .or_else(|| value["port"].as_str()?.parse().ok())
+}
+
 fn convert(value: &Value) -> NodeResult<Node> {
     let fields = value
         .as_object()
@@ -136,10 +194,7 @@ fn convert(value: &Value) -> NodeResult<Node> {
     let name = text(fields, "name")?;
     require!(valid_node_name(name), invalid_node_name);
     let server = text(fields, "server")?;
-    let port = value["port"]
-        .as_u64()
-        .or_else(|| value["port"].as_str()?.parse().ok())
-        .ok_or_else(|| node_error!(invalid_node_port))?;
+    let port = port(value).ok_or_else(|| node_error!(invalid_node_port))?;
     let outbound = match text(fields, "type")? {
         "vless" => vless(fields, server, port)?,
         "hysteria2" | "hy2" => hysteria(fields, server, port)?,

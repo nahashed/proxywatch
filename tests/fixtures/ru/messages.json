@@ -1,4 +1,5 @@
 {
+  "panel_notice": "Панель сообщает: Expired",
   "invalid_target": "Свой URL",
   "missing_server": "Узел 1. Требуется строковое поле server",
   "switch": "Выход переключён",

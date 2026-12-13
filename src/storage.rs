@@ -302,6 +302,7 @@ pub struct State {
     pub pending: Vec<Event>,
     pub notification_attempted_at: Option<u64>,
     pub skipped: Vec<crate::subscription::SkippedNode>,
+    pub subscription_notices: Vec<String>,
 }
 
 pub struct Paths {

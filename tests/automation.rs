@@ -159,7 +159,7 @@ fn status_reads_only_a_public_summary_without_initializing_storage() -> Result<(
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(
         report,
-        json!({"schema_version":1,"configured":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"nodes_total":1,"nodes_available":1,"pending_notifications":1})
+        json!({"schema_version":1,"configured":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[]})
     );
     let database = path.join("state.sqlite3");
     assert!(!database.exists());

@@ -1,4 +1,5 @@
 {
+  "panel_notice": "Panel message: Expired",
   "invalid_target": "Custom URL",
   "missing_server": "Node 1. The server field must contain a string",
   "switch": "Switched outbound node",

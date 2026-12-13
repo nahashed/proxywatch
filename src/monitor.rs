@@ -540,6 +540,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         state.last_probe = None;
     }
     let mut data = cached_subscription(paths, &settings)?;
+    if data.is_none() {
+        state.subscription_notices.clear();
+    }
     let cached_route = data
         .as_ref()
         .and_then(|subscription| {
@@ -575,11 +578,15 @@ pub fn run(paths: &Paths) -> Result<()> {
     while !stop.load(Ordering::Relaxed) {
         if Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
-            match subscription::fetch(&settings.subscription_url, &settings.subscription_hwid) {
-                Ok(fresh) => {
+            let notices = match subscription::fetch(
+                &settings.subscription_url,
+                &settings.subscription_hwid,
+            ) {
+                Ok(mut fresh) => {
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes) {
                         probes.reserves = Instant::now();
                     }
+                    let notices = fresh.take_notices();
                     let cache = Cache {
                         source: settings.subscription_url.clone(),
                         subscription_hwid: settings.subscription_hwid.clone(),
@@ -588,6 +595,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                     paths.write("subscription.json", &cache)?;
                     data = Some(cache.data);
                     previously_failed_refresh = false;
+                    Some(notices)
                 }
                 Err(error) => {
                     if !previously_failed_refresh {
@@ -595,7 +603,17 @@ pub fn run(paths: &Paths) -> Result<()> {
                     }
                     previously_failed_refresh = true;
                     delay = delay.min(settings.interval_seconds.max(5));
+                    error
+                        .downcast::<subscription::PanelNotices>()
+                        .ok()
+                        .map(|panel| panel.0)
                 }
+            };
+            if let Some(notices) = notices
+                && notices != state.subscription_notices
+            {
+                state.subscription_notices = notices;
+                paths.save_state(&mut state)?;
             }
             refresh = Instant::now() + Duration::from_secs(delay);
         }

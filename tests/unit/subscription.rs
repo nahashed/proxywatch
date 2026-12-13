@@ -86,3 +86,57 @@ fn incompatible_nodes_and_malformed_yaml_do_not_disclose_values() {
     let error = parse(b"proxies: [{{secret").err().unwrap().to_string();
     assert!(!error.contains("secret"));
 }
+
+#[test]
+fn only_panel_notices_reject_refresh_without_echoing_profile_fields() {
+    let message = "Подписка истекла";
+    let body = format!(
+        "proxies:\n  - {{name: '{message}', type: vless, server: 0.0.0.0, port: 1, uuid: secret}}\n  - {{name: Limit, server: 0.0.0.0, port: '1'}}"
+    );
+    let error = parse(body.as_bytes()).err().unwrap();
+    assert_eq!(
+        error.downcast_ref::<PanelNotices>().unwrap().0,
+        [message, "Limit"]
+    );
+    assert!(error.to_string().contains(message));
+    assert!(!error.to_string().contains("secret"));
+    for name in [
+        "secret\nmessage",
+        "secret\u{202e}message",
+        "https://test.invalid/secret",
+    ] {
+        let body = json!({"proxies":[{"name":name,"server":"0.0.0.0","port":1}]});
+        let error = parse(body.to_string().as_bytes()).err().unwrap();
+        assert!(!error.to_string().contains("secret"));
+    }
+}
+
+#[test]
+fn panel_notices_are_separate_from_usable_nodes_and_errors() -> Result<()> {
+    let mut subscription = parse(
+        br#"
+proxies:
+  - {name: Expired, type: hy2, server: 0.0.0.0, port: 1}
+  - {name: Expired, type: hy2, server: quic.test, port: 443, password: example}
+  - {name: invalid, type: direct, server: 0.0.0.0, port: 2}
+"#,
+    )?;
+    assert_eq!(subscription.nodes.len(), 1);
+    assert!(matches!(
+        subscription.skipped[0],
+        SkippedNode::Notice { index: 1, .. }
+    ));
+    for language in [Language::En, Language::Ru] {
+        assert_eq!(
+            subscription.skipped[0].text(language),
+            test_fixtures::messages(language)["panel_notice"]
+        );
+    }
+    assert_eq!(subscription.take_notices(), ["Expired"]);
+    assert_eq!(subscription.skipped.len(), 1);
+    assert!(matches!(
+        subscription.skipped[0],
+        SkippedNode::Entry { index: 3, .. }
+    ));
+    Ok(())
+}

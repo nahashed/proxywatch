@@ -2,6 +2,7 @@ use anyhow::{Result, ensure};
 use serde_json::json;
 use std::{
     fs,
+    io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::Path,
@@ -20,11 +21,15 @@ struct Monitor(Child);
 
 impl Monitor {
     fn start(path: &Path) -> Result<(Self, u16)> {
+        Self::start_with_url(path, "http://127.0.0.1:0/test")
+    }
+
+    fn start_with_url(path: &Path, url: &str) -> Result<(Self, u16)> {
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
             .port();
         let settings = json!({
-            "language": "en", "subscription_url": "http://127.0.0.1:0/test",
+            "language": "en", "subscription_url": url,
             "xray_binary": "/example/unavailable", "socks_port": port, "http_port": null
         });
         fs::write(path.join("settings.json"), serde_json::to_vec(&settings)?)?;
@@ -43,6 +48,88 @@ impl Monitor {
         }
         Ok((monitor, port))
     }
+}
+
+#[test]
+fn notice_only_refresh_preserves_the_previous_subscription() -> Result<()> {
+    check_panel_notice(true)
+}
+
+#[test]
+fn notice_only_first_refresh_reports_the_panel_message() -> Result<()> {
+    check_panel_notice(false)
+}
+
+fn check_panel_notice(cached: bool) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path();
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let url = format!("http://{}/private-canary", server.local_addr()?);
+    let cache = serde_json::to_vec(&json!({
+        "source": url,
+        "data": {"nodes":[{"name":"cached","outbound":{}}], "skipped":[]}
+    }))?;
+    let file = path.join("subscription.json");
+    if cached {
+        fs::write(&file, &cache)?;
+    }
+    let (mut monitor, _) = Monitor::start_with_url(path, &url)?;
+    server.set_nonblocking(true)?;
+    let start = Instant::now();
+    let mut client = loop {
+        match server.accept() {
+            Ok((client, _)) => break client,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && start.elapsed() < Duration::from_secs(5) =>
+            {
+                thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    client.set_nonblocking(false)?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    for line in BufReader::new(&client).lines() {
+        if line?.is_empty() {
+            break;
+        }
+    }
+    let body = "proxies: [{name: Expired, type: vless, server: 0.0.0.0, port: 1}]";
+    write!(
+        client,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
+    drop(client);
+    loop {
+        let output = command(path).args(["status", "--json"]).output()?;
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        if report["status"] == "outage" {
+            assert_eq!(report["nodes_total"], usize::from(cached));
+            assert_eq!(report["subscription_notices"], json!(["Expired"]));
+            break;
+        }
+        ensure!(start.elapsed() < Duration::from_secs(10), "missing notice");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(command(path).arg("stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+    let mut stderr = String::new();
+    monitor
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)?;
+    assert!(stderr.contains("Panel message: Expired"));
+    assert!(!stderr.contains("private-canary"));
+    if cached {
+        assert_eq!(fs::read(file)?, cache);
+    } else {
+        assert!(!file.exists());
+    }
+    Ok(())
 }
 
 impl Drop for Monitor {

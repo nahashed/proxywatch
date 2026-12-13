@@ -33,6 +33,7 @@ macro_rules! text {
     (subscription_node_limit) => { "Подписка содержит больше 512 узлов" };
     (duplicate_node) => { "Имя узла повторяется" };
     (skipped_node) => { "Узел {}. {}" };
+    (panel_notice) => { "Панель сообщает: {}" };
     (invalid_entry) => { "Некорректная запись в proxies" };
     (invalid_node_name) => { "Недопустимое имя узла" };
     (invalid_node_port) => { "Некорректный порт узла" };

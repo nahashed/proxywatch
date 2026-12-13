@@ -1265,6 +1265,9 @@ impl Interface {
                 probe_label(self.language, *passed)
             ))?;
         }
+        for notice in &state.subscription_notices {
+            self.line(&tui!(self.language, panel_notice, display_text(notice)))?;
+        }
         for reason in &state.skipped {
             self.line(&tui!(
                 self.language,

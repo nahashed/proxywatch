@@ -33,6 +33,7 @@ macro_rules! text {
     (subscription_node_limit) => { "The subscription contains more than 512 nodes" };
     (duplicate_node) => { "Duplicate node name" };
     (skipped_node) => { "Node {}. {}" };
+    (panel_notice) => { "Panel message: {}" };
     (invalid_entry) => { "Invalid entry in proxies" };
     (invalid_node_name) => { "Invalid node name" };
     (invalid_node_port) => { "Invalid node port" };

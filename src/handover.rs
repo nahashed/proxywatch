@@ -177,7 +177,13 @@ impl Drop for InterruptGuard {
 pub fn verify_route(settings: &Settings) -> Result<()> {
     let interrupt = InterruptGuard::begin()?;
     let subscription = subscription::fetch(&settings.subscription_url, &settings.subscription_hwid)
-        .map_err(|_| anyhow!(message!(handover_probe)))?;
+        .map_err(|error| {
+            if error.is::<subscription::PanelNotices>() {
+                error
+            } else {
+                anyhow!(message!(handover_probe))
+            }
+        })?;
     for node in subscription
         .nodes
         .iter()

@@ -159,6 +159,7 @@ macro_rules! tui_en {
     (pending) => { "pending" };
     (diagnostic_result) => { "Diagnostic · {} · {}" };
     (skipped_entry) => { "Skipped · {}" };
+    (panel_notice) => { "Panel message: {}" };
     (no_probes) => { "No check results yet." };
     (back) => { "Back" };
     (node_legend) => { "+ available  − unavailable  ? unchecked" };
