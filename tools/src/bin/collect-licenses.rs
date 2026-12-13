@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 mod notices;
 
 const TARGETS: [&str; 5] = [
-    "aarch64-unknown-linux-gnu",
-    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
     "aarch64-linux-android",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",

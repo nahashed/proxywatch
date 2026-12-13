@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
     echo 'Usage (GNU/Linux): deploy/package.sh INPUT_DIR NEW_OUTPUT_DIR [PREPARED_LICENSE_DIR]' >&2
-    echo 'Expected Linux (x86_64 and aarch64), Android ARM64, and both macOS binaries' >&2
+    echo 'Expected static PIE Linux binaries (x86_64 and aarch64), Android ARM64, and both macOS binaries' >&2
     echo 'Generate notices offline with Cargo, or pass a prepared collect-licenses output directory.' >&2
     exit 2
 fi
@@ -16,6 +16,25 @@ version=${version//\"/}
 targets=(x86_64 aarch64 aarch64-linux-android aarch64-apple-darwin x86_64-apple-darwin)
 for arch in "${targets[@]}"; do
     [[ -s $input/proxywatch-$arch ]] || { echo "Missing input: proxywatch-$arch" >&2; exit 1; }
+done
+
+# Check both architectures without executing the release binaries on the build host.
+command -v readelf >/dev/null || { echo 'Install binutils to verify Linux binaries' >&2; exit 1; }
+for arch in x86_64 aarch64; do
+    case "$arch" in
+        x86_64) machine='Advanced Micro Devices X86-64' ;;
+        aarch64) machine='AArch64' ;;
+    esac
+    if ! LC_ALL=C readelf -Whld "$input/proxywatch-$arch" | awk -v machine="$machine" '
+        $1 == "Machine:" { cpu = substr($0, index($0, $2)) == machine }
+        $1 == "Type:" && $2 == "DYN" { dynamic = 1 }
+        $2 == "(FLAGS_1)" && /PIE/ { pie = 1 }
+        $1 == "INTERP" || $2 == "(NEEDED)" { shared = 1 }
+        END { exit !(cpu && dynamic && pie && !shared) }
+    '; then
+        echo "Expected a static PIE Linux binary for $arch built with musl" >&2
+        exit 1
+    fi
 done
 
 # Stage beside the destination so an interrupted build never exposes a partial release.
