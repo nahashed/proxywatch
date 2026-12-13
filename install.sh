@@ -218,6 +218,34 @@ check_xray() {
     printf 'Using Xray %s at %s.\n' "$detected_version" "$path"
 }
 
+# The release ZIP is authenticated before this function runs. Stream only the engine.
+extract_xray() {
+    if [[ $platform == macos ]]; then
+        /usr/bin/tar -xOf "$work/xray.zip" -- xray > "$work/xray"
+        return
+    fi
+    if ! command -v unzip >/dev/null; then
+        if command -v bsdtar >/dev/null; then
+            bsdtar -xOf "$work/xray.zip" -- xray > "$work/xray"
+            return
+        fi
+        [[ -z $source_dir ]] || fail 'Offline Xray extraction requires unzip or bsdtar'
+        if [[ $platform == android ]]; then
+            command -v pkg >/dev/null || fail 'Install unzip in Termux to extract the verified Xray archive'
+            printf 'Installing unzip with the Termux package manager.\n'
+            pkg install -y unzip
+        else
+            command -v apt-get >/dev/null || fail 'Install unzip or bsdtar to extract the verified Xray archive'
+            printf 'Installing unzip with APT to extract the verified Xray archive.\n'
+            if ! apt-cache policy unzip | awk '$1 == "Candidate:" && $2 != "(none)" { found=1 } END { exit !found }'; then
+                DEBIAN_FRONTEND=noninteractive apt-get update
+            fi
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-upgrade unzip
+        fi
+    fi
+    unzip -p "$work/xray.zip" xray > "$work/xray"
+}
+
 prepare_xray() {
     local path archive expected actual directory
     local -a candidates=("$private_xray" /usr/local/bin/xray /usr/bin/xray)
@@ -251,30 +279,7 @@ prepare_xray() {
     fi
     actual=$(archive_checksum < "$work/xray.zip")
     [[ ${actual%% *} == "$expected" ]] || fail 'Xray archive SHA-256 mismatch'
-    if ! command -v unzip >/dev/null && ! command -v python3 >/dev/null; then
-        [[ -z $source_dir ]] || fail 'Offline Xray extraction requires unzip or Python 3'
-        if [[ $platform == android ]]; then
-            command -v pkg >/dev/null || fail 'Install unzip in Termux to extract the verified Xray archive'
-            printf 'Installing unzip with the Termux package manager.\n'
-            pkg install -y unzip
-        else
-            command -v apt-get >/dev/null || fail 'Install unzip or Python 3 to extract the verified Xray archive'
-            printf 'Installing unzip with APT to extract the verified Xray archive.\n'
-            if ! apt-cache policy unzip | awk '$1 == "Candidate:" && $2 != "(none)" { found=1 } END { exit !found }'; then
-                DEBIAN_FRONTEND=noninteractive apt-get update
-            fi
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-upgrade unzip
-        fi
-    fi
-    if command -v unzip >/dev/null; then
-        unzip -p "$work/xray.zip" xray > "$work/xray"
-    elif command -v python3 >/dev/null; then
-        python3 -I -c 'import shutil, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as archive, archive.open("xray") as binary:
-    shutil.copyfileobj(binary, sys.stdout.buffer)' "$work/xray.zip" > "$work/xray"
-    else
-        fail 'Install unzip or Python 3 to extract the verified Xray archive, then rerun the installer'
-    fi
+    extract_xray
     verify_binary "$work/xray"
     directory=${private_xray%/*}
     ensure_directory "$directory"

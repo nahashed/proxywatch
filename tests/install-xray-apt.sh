@@ -10,7 +10,7 @@ case ${archive_path##*/} in
 esac
 docker run --rm -i --platform "$platform" --network none -v "$assets:/release:ro" -v "$archive_path:/xray.zip:ro" debian:bookworm-slim bash -se <<'LINUX'
 set -euo pipefail
-if command -v unzip || command -v python3; then exit 1; fi
+if command -v unzip || command -v bsdtar; then exit 1; fi
 case "$(uname -m)" in
     x86_64) archive=Xray-linux-64.zip ;;
     aarch64) archive=Xray-linux-arm64-v8a.zip ;;
@@ -49,8 +49,12 @@ esac
 APT
 chmod 755 /usr/bin/{curl,apt-cache,apt-get}
 
+# A preinstalled Python must neither suppress the native-tool check nor run.
+printf '%s\n' '#!/bin/sh' 'touch /tmp/python-invoked; exit 1' > /usr/bin/python3
+chmod 755 /usr/bin/python3
+
 if output=$(bash /release/install.sh --from /tmp/assets --version "$version" 2>&1); then exit 1; fi
-[[ $output == *'Offline Xray extraction requires unzip or Python 3'* && ! -e /tmp/apt-calls ]]
+[[ $output == *'Offline Xray extraction requires unzip or bsdtar'* && ! -e /tmp/apt-calls ]]
 
 bash /release/install.sh
 install_command='install -y --no-install-recommends --no-upgrade unzip'
@@ -60,5 +64,6 @@ cmp /bin/true /usr/local/lib/proxywatch/xray
 rm /tmp/apt-calls /usr/bin/unzip /usr/local/lib/proxywatch/xray
 bash /release/install.sh
 [[ $(cat /tmp/apt-calls) == "$install_command" ]]
+[[ ! -e /tmp/python-invoked ]]
 printf 'PASS: %s offline, missing APT index, existing APT index\n' "$(uname -m)"
 LINUX
