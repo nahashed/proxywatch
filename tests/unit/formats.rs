@@ -88,3 +88,23 @@ fn panel_json_uses_only_the_validated_proxy_and_rejects_unsafe_names() -> Result
     crate::test_fixtures::xray_accepts(&config)?;
     Ok(())
 }
+
+#[test]
+fn encoded_panel_links_never_become_nodes_or_expose_credentials() -> Result<()> {
+    let notices = "vless://private-canary@0.0.0.0:1#Plan%20expired\nvless://fixture@0.0.0.0:1#https%3A%2F%2Fexample.org%2Fprivate-canary";
+    let error = parse_body(STANDARD.encode(notices).as_bytes(), Format::Auto)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.downcast_ref::<PanelNotices>().unwrap().0,
+        ["Plan expired"]
+    );
+    assert!(!error.to_string().contains("private-canary"));
+    let mixed = format!("{notices}\nhy2://fixture@host.test:443#Node");
+    let mut result = parse_body(mixed.as_bytes(), Format::Links)?;
+    assert_eq!(result.take_notices(), ["Plan expired"]);
+    assert_eq!(result.nodes.len(), 1);
+    assert_eq!(result.nodes[0].name, "Node");
+    assert_eq!(result.skipped.len(), 1);
+    Ok(())
+}

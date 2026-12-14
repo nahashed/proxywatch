@@ -119,7 +119,7 @@ fn xray_node(mut profile: Value, index: usize) -> NodeResult<Node> {
 
 fn links(content: &str) -> Result<Subscription> {
     ensure!(is_links(content), message!(subscription_format));
-    inventory(link_lines(content).map(link_node))
+    parse_proxies(link_lines(content).map(share_link::parse))
 }
 
 pub(super) fn link_node(link: &str) -> NodeResult<Node> {

@@ -182,7 +182,7 @@ fn panel_message_without_metadata_is_retained_and_superseded_by_the_latest_notic
 }
 
 #[test]
-fn device_rejection_deduplicates_until_recovery_and_suppresses_panel_notices() {
+fn device_rejection_keeps_status_notices_without_duplicate_alerts() {
     let mut state = State::default();
     let settings = config();
     for at in [1, 2] {
@@ -192,8 +192,12 @@ fn device_rejection_deduplicates_until_recovery_and_suppresses_panel_notices() {
             announce: Some("Limit reached".into()),
             ..Default::default()
         };
-        state.update_panel(&settings, Some(profile), vec![], at);
+        state.update_panel(&settings, Some(profile), vec!["Plan expired".into()], at);
     }
+    assert_eq!(
+        crate::automation::summary(&state, true)["subscription_notices"],
+        serde_json::json!(["Plan expired"])
+    );
     assert_eq!(state.history.len(), 1);
     assert_eq!(state.history[0].kind, "subscription_rejected");
     assert_eq!(
@@ -201,6 +205,7 @@ fn device_rejection_deduplicates_until_recovery_and_suppresses_panel_notices() {
         Some(4)
     );
     state.update_panel(&settings, Some(Metadata::default()), vec![], 3);
+    assert!(state.subscription_notices.is_empty());
     assert!(state.subscription_alerts.pending.is_empty());
     let unsupported = Metadata {
         hwid_not_supported: true,

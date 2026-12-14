@@ -139,3 +139,32 @@ fn hwid_rejection_keeps_metadata_and_does_not_retry_direct_or_log_urls() -> Resu
     assert_eq!(origin.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     Ok(())
 }
+
+#[test]
+fn rejected_panels_keep_safe_notices_even_with_usable_nodes_or_http_errors() -> Result<()> {
+    for (status, body) in [
+        ("200 OK", "vless://fixture@0.0.0.0:1#Plan%20expired"),
+        (
+            "403 Forbidden",
+            "vless://fixture@0.0.0.0:1#Plan%20expired\nhy2://fixture@host.test:443#Node",
+        ),
+        (
+            "200 OK",
+            "proxies:\n - {name: Plan expired, server: 0.0.0.0, port: 1}\n - {name: Node, type: hy2, server: host.test, port: 443, password: fixture}",
+        ),
+    ] {
+        let origin = TcpListener::bind("127.0.0.1:0")?;
+        let settings = Settings {
+            subscription_url: format!("http://{}/private-token", origin.local_addr()?),
+            ..Default::default()
+        };
+        let server = serve(origin, status, "x-hwid-max-devices-reached: true\r\n", body);
+        let error = load(&settings).err().unwrap();
+        server.join().unwrap()?;
+        let panel = error.downcast_ref::<PanelNotices>().unwrap();
+        assert!(panel.1.as_ref().unwrap().rejected());
+        assert_eq!(panel.0, ["Plan expired"]);
+        assert!(!error.to_string().contains("fixture"));
+    }
+    Ok(())
+}

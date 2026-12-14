@@ -291,19 +291,27 @@ fn from_source(address: &str, settings: &Settings, route: Option<Route>) -> Resu
     let response = fetch(address, settings, route)?;
     let metadata = Metadata::read(response.headers());
     let rejected = metadata.as_ref().is_some_and(Metadata::rejected);
-    let result = parse_response(response, settings.subscription_format);
-    match result {
+    let status = response.status();
+    ensure!(
+        status.is_success() || rejected,
+        message!(subscription_status, status.as_u16())
+    );
+    match parse_response(response, settings.subscription_format) {
         Err(error) if error.is::<PanelNotices>() => {
             let mut panel = error.downcast::<PanelNotices>()?;
             panel.1 = metadata;
             Err(panel.into())
         }
-        _ if rejected => {
-            let messages = metadata
-                .as_ref()
-                .and_then(|m| m.announce.clone())
-                .into_iter()
-                .collect();
+        parsed if rejected => {
+            // Keep the refusal reason, never the nodes from a rejected response.
+            let mut messages = parsed
+                .map(|mut data| data.take_notices())
+                .unwrap_or_default();
+            if messages.is_empty()
+                && let Some(text) = metadata.as_ref().and_then(|m| m.announce.clone())
+            {
+                messages.push(text);
+            }
             Err(PanelNotices(messages, metadata).into())
         }
         parsed => {
@@ -315,11 +323,6 @@ fn from_source(address: &str, settings: &Settings, route: Option<Route>) -> Resu
 }
 
 fn parse_response(response: Download, format: Format) -> Result<Subscription> {
-    let status = response.status();
-    ensure!(
-        status.is_success(),
-        message!(subscription_status, status.as_u16())
-    );
     ensure!(
         response.content_length().unwrap_or(0) <= MAX_BYTES as u64,
         message!(subscription_size)
@@ -344,6 +347,10 @@ pub fn parse(bytes: &[u8]) -> Result<Subscription> {
         document.proxies.len() <= 512,
         message!(subscription_node_limit)
     );
+    parse_proxies(document.proxies.into_iter().map(Ok))
+}
+
+fn parse_proxies(entries: impl Iterator<Item = NodeResult<Value>>) -> Result<Subscription> {
     let mut result = Subscription {
         metadata: None,
         nodes: Vec::new(),
@@ -351,7 +358,18 @@ pub fn parse(bytes: &[u8]) -> Result<Subscription> {
     };
     let mut names = HashSet::new();
     let mut has_panel_entries = false;
-    for (index, value) in document.proxies.into_iter().enumerate() {
+    for (index, entry) in entries.enumerate() {
+        ensure!(index < 512, message!(subscription_node_limit));
+        let value = match entry {
+            Ok(value) => value,
+            Err(reason) => {
+                result.skipped.push(SkippedNode::Entry {
+                    index: index + 1,
+                    reason,
+                });
+                continue;
+            }
+        };
         if value["server"] == "0.0.0.0" && port(&value) == Some(1) {
             has_panel_entries = true;
             let entry = match value["name"].as_str() {
