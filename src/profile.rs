@@ -14,7 +14,7 @@ pub fn validate_outbound(value: &Value) -> NodeResult<()> {
     let protocol = string(outbound, "protocol")?;
     let stream = &value["streamSettings"];
     let settings = &value["settings"];
-    let server = match protocol {
+    let (server, encrypted) = match protocol {
         "hysteria" => return validate_hysteria(settings, stream),
         "vless" | "vmess" => {
             fields(settings, &["vnext"])?;
@@ -29,13 +29,17 @@ pub fn validate_outbound(value: &Value) -> NodeResult<()> {
             );
             if protocol == "vless" {
                 let account = fields(user, &["id", "flow", "encryption"])?;
-                string(account, "encryption")?;
+                let encryption = string(account, "encryption")?.trim();
                 if let Some(flow) = optional(account, "flow")? {
                     require!(
                         matches!(flow, "" | "xtls-rprx-vision" | "xtls-rprx-vision-udp443"),
                         require_vision
                     );
                 }
+                (
+                    server,
+                    !encryption.is_empty() && !encryption.eq_ignore_ascii_case("none"),
+                )
             } else {
                 let account = fields(user, &["id", "alterId", "security"])?;
                 require!(
@@ -46,8 +50,8 @@ pub fn validate_outbound(value: &Value) -> NodeResult<()> {
                         ),
                     unsupported_encryption
                 );
+                (server, true)
             }
-            server
         }
         "trojan" | "shadowsocks" => {
             fields(settings, &["servers"])?;
@@ -75,12 +79,11 @@ pub fn validate_outbound(value: &Value) -> NodeResult<()> {
                     "password",
                 )?;
             }
-            server
+            (server, protocol == "shadowsocks")
         }
         _ => return Err(node_error!(unsupported_outbound)),
     };
     endpoint(server)?;
-    let encrypted = matches!(protocol, "vmess" | "shadowsocks");
     if stream.is_null() && encrypted {
         return Ok(());
     }

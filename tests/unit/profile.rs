@@ -40,6 +40,30 @@ fn check_outbound(outbound: &Value) -> anyhow::Result<()> {
 }
 
 #[test]
+fn vless_encryption_protects_public_xhttp_without_tls() -> anyhow::Result<()> {
+    // Public authentication key generated with xray vlessenc.
+    let encryption = "mlkem768x25519plus.native.0rtt.-Di2QWk0Q8CvCMqrxadEBx5Ql09t1mV9kBMA6EeUtTE";
+    let mut outbound = json!({
+        "protocol": "vless",
+        "settings": {"vnext": [{
+            "address": "example.org", "port": 443,
+            "users": [{"id": "d3bd732d-0c6e-4b39-ac70-be96842fc0c0", "encryption": encryption}]
+        }]}
+    });
+    check_outbound(&outbound)?;
+    outbound["streamSettings"] = json!({"network":"xhttp","security":"none"});
+    check_outbound(&outbound)?;
+    for disabled in ["none", "NONE", " none ", " ", ""] {
+        outbound["settings"]["vnext"][0]["users"][0]["encryption"] = json!(disabled);
+        assert!(validate_outbound(&outbound).is_err());
+    }
+    outbound["settings"]["vnext"][0]["users"][0]["encryption"] = json!(encryption);
+    outbound["streamSettings"] = json!({"security":"tls","tlsSettings":{"allowInsecure":true}});
+    assert!(validate_outbound(&outbound).is_err());
+    Ok(())
+}
+
+#[test]
 fn validates_each_transport_before_handing_it_to_xray() -> anyhow::Result<()> {
     let mut outbound = json!({"protocol":"vless","settings":{"vnext":[{"address":"example.org","port":443,"users":[{"id":"d3bd732d-0c6e-4b39-ac70-be96842fc0c0","encryption":"none"}]}]}});
     for (network, key, options) in [
