@@ -120,7 +120,7 @@ Proxywatch detects the format automatically. The menu and `configure --stdin` su
 - `fallback_subscription_urls` lists up to eight backup URLs. If the primary source fails or returns no usable nodes, Proxywatch tries the backups in order. If all sources fail, it retains the last working list for the same settings.
 - `subscription_user_agent` sets the User-Agent header. Use `null` to restore the default. For Remnawave Xray JSON, use a URL such as `https://example.invalid/<shortUuid>/json` or a subscription response rule based on User-Agent. With HWID enabled, use trusted HTTPS URLs only. Each origin gets its own automatic ID. A manual ID goes to every configured source.
 
-For an Xray object or array, Proxywatch imports one validated proxy outbound per profile. It ignores supplied listeners, DNS, and routing rules. It skips proxy chains and profiles that disable certificate checks. Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. Hysteria2 supports Salamander and port hopping.
+For an Xray object or array, Proxywatch imports one validated proxy outbound per profile. It ignores supplied listeners, DNS, and routing rules. It skips proxy chains and profiles that disable certificate checks. Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. VLESS Encryption can also protect the connection without TLS or REALITY. Hysteria2 supports Salamander and port hopping.
 
 Existing settings from 0.1.x through 0.5.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
 
@@ -145,6 +145,12 @@ These are the default thresholds for `configure --stdin --merge`. Each list acce
 ```
 
 ### Route selection
+
+While Proxywatch is running, choose **Select a node** in the main menu or run `pwch select "Node name"`. With open connections on other nodes, you can let them finish within `drain_seconds`, close them immediately or cancel. Automatic selection (`pwch select auto`) needs no confirmation. The menu saves the choice. Add `--persist` in the CLI to keep it across restarts.
+
+For scripts, pass `--keep-sessions` or `--close-sessions`. Without a flag or a terminal, a busy selection leaves the route unchanged, writes a JSON error to stderr and exits with code 1. In `status --json`, each `active_sessions` entry has an `index` and a `count`. The list includes nodes still finishing connections.
+
+Both route endpoints accept `"sessions":"keep"` or `"sessions":"close"`. Omitting it when a decision is required returns HTTP 409 with `error` set to `sessions_choice_required`, the number of affected connections in `active_sessions` and the available `choices`. A service selection affects only connections for that service. A main pin limits independent services to the same node. Conflicting pins return `conflicting_pins`. `GET /v1/nodes` reports `active_sessions` for each node.
 
 In **Settings → Route selection**, use all nodes, exclude specific nodes from automatic selection, or pin a single node. For example, exclude a regional exit to keep failover across the remaining nodes. A pinned route waits for that node to recover if it fails. Selections persist across subscription refreshes and match exact node names.
 

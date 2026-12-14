@@ -2,8 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
-## Unreleased
+## [0.7.1](https://github.com/nahashed/proxywatch/releases/tag/v0.7.1)
 
+- Keep or close existing connections when selecting a node. The menu, CLI and API report how many connections would be affected. A service can change its own route without interrupting other clients.
+- Reject conflicting main and service pins before saving. Existing settings can still be opened for repair.
+- Keep the panel’s explanation in status after device rejection. Ignore minor changes to the expiration time within the same alert threshold.
+- Accept VLESS Encryption without an extra layer of TLS or REALITY.
 - English is the default for first-time setup and configurations without a language setting. Choose Russian in the wizard or set `"language":"ru"`. Saved choices stay in effect.
 
 ## [0.7.0](https://github.com/nahashed/proxywatch/releases/tag/v0.7.0)
