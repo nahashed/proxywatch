@@ -2,6 +2,14 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [0.8.0](https://github.com/nahashed/proxywatch/releases/tag/v0.8.0)
+
+- See where a node check failed in the menu, status, history, notifications, webhooks and Prometheus metrics. A failed primary check now triggers a control request through the same node.
+- Delay retries for confirmed handshake and download failures. Configure the delay or turn it off with `freeze_backoff_seconds`.
+- Optionally test a larger download, resolve node addresses over HTTPS and pace new raw TCP connections. These options are off by default. Connection pacing is experimental.
+- Import Xray JSON proxy chains in single-process mode. Profile warnings now flag a randomized or missing TLS client fingerprint.
+- Back up `settings.json` before upgrading. Proxywatch reads earlier configurations, but older versions reject the new fields after you save settings.
+
 ## [0.7.1](https://github.com/nahashed/proxywatch/releases/tag/v0.7.1)
 
 - Keep or close existing connections when selecting a node. The menu, CLI and API report how many connections would be affected. A service can change its own route without interrupting other clients.
