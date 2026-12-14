@@ -12,6 +12,7 @@ macro_rules! text {
     (invalid_route_rule) => { "Enter a domain rule, an IP address, a CIDR, geoip or port followed by a valid value" };
     (invalid_service) => { "Use at most 16 services. Give each a unique name, an HTTP(S) check URL and a check interval from 1 to 2592000 seconds." };
     (invalid_service_domains) => { "An independent route requires domain rules. Direct access is available only for independent routes." };
+    (conflicting_pins) => { "A service is pinned to a different node. Select the same node for both routes or set one route to automatic." };
     (invalid_geo_dir) => { "Choose an absolute path to the folder containing the required geoip.dat or geosite.dat file" };
 
     (routing_blocked) => { "The shared Xray engine could not start. Proxywatch has paused forwarding to enforce the routing rules." };

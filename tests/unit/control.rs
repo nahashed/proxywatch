@@ -46,7 +46,17 @@ fn pinning_is_scoped_and_respects_exclusions_and_concurrent_settings() -> Result
     assert!(select("/v1/route", "unknown", true).is_err());
     assert!(select("/v1/services/Example/route", "Excluded", true).is_err());
     assert!(select("/v1/services/Example/route", "B", true).is_ok());
-    assert!(select("/v1/route", "A", false).is_ok());
+    for persist in [false, true] {
+        assert!(matches!(
+            select("/v1/route", "A", persist),
+            Err((409, body)) if body["error"] == "conflicting_pins"
+        ));
+    }
+    assert!(select("/v1/route", "B", false).is_ok());
+    assert!(matches!(
+        select("/v1/services/Example/route", "A", false),
+        Err((409, body)) if body["error"] == "conflicting_pins"
+    ));
     assert!(select("/v1/route", "auto", false).is_ok());
     assert!(settings.fixed_node.is_none());
     on_disk.services[0].fixed_node = Some("B".into());

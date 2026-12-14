@@ -196,6 +196,20 @@ impl<'a> Matches<'a> {
     }
 }
 
+pub(crate) fn validate_pins(settings: &Settings) -> Result<()> {
+    if let Some(main) = &settings.fixed_node {
+        ensure!(
+            settings
+                .services
+                .iter()
+                .filter_map(|service| service.fixed_node.as_ref())
+                .all(|node| node == main),
+            message!(conflicting_pins)
+        );
+    }
+    Ok(())
+}
+
 pub fn validate(settings: &Settings) -> Result<()> {
     ensure!(
         !requires_single(settings) || settings.engine_mode == EngineMode::Single,

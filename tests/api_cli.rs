@@ -59,6 +59,11 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
             "POST /v1/route",
             json!({"node":"busy","persist":true}),
         ),
+        (
+            &["select", "conflict"][..],
+            "POST /v1/route",
+            json!({"node":"conflict","persist":false}),
+        ),
         (&["refresh"][..], "POST /v1/refresh", json!({})),
         (&["events"][..], "GET /v1/events", Value::Null),
     ] {
@@ -106,6 +111,11 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
                     "409 Conflict",
                     r#"{"schema_version":1,"error":"sessions_choice_required","active_sessions":7,"choices":["keep","close"],"detail":"canary"}"#,
                 )
+            } else if payload["node"] == "conflict" {
+                (
+                    "409 Conflict",
+                    r#"{"schema_version":1,"error":"conflicting_pins","detail":"canary"}"#,
+                )
             } else {
                 ("200 OK", r#"{"schema_version":1,"ok":true}"#)
             };
@@ -130,6 +140,14 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
         }
         drop(socket);
         let output = process.wait_with_output()?;
+        if payload["node"] == "conflict" {
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8(output.stderr)?;
+            assert!(error.contains("different node"));
+            assert!(!error.contains("canary"));
+            continue;
+        }
         if payload["node"] == "busy" {
             assert_eq!(output.status.code(), Some(1));
             assert!(output.stdout.is_empty());

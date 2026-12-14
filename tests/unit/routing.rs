@@ -138,6 +138,35 @@ fn only_used_geo_files_are_required() -> Result<()> {
 }
 
 #[test]
+fn conflicting_pins_can_be_loaded_for_repair_but_not_saved() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = crate::storage::Paths::resolve(Some(dir.path().into()))?;
+    let mut settings = Settings {
+        subscription_url: "https://example.org/list".into(),
+        services: vec![Service {
+            fixed_node: Some("B".into()),
+            ..example()
+        }],
+        ..Default::default()
+    };
+    paths.save_settings(&settings)?;
+    settings.fixed_node = Some("A".into());
+    assert_eq!(
+        paths.save_settings(&settings).unwrap_err().to_string(),
+        message!(conflicting_pins)
+    );
+    assert!(paths.load_settings()?.fixed_node.is_none());
+
+    let file = dir.path().join("settings.json");
+    std::fs::write(file, serde_json::to_vec(&settings)?)?;
+    assert!(paths.load_settings()? == settings);
+    settings.fixed_node = Some("B".into());
+    paths.save_settings(&settings)?;
+    settings.services[0].fixed_node = None;
+    paths.save_settings(&settings)
+}
+
+#[test]
 fn services_require_unique_safe_names_and_domain_routes() {
     let mut settings = Settings {
         services: vec![example()],

@@ -184,14 +184,17 @@ impl Control {
                 let req: RouteRequest = serde_json::from_value(body)
                     .map_err(|_| (400, json!({"error":"invalid_request"})))?;
                 let node = (req.node != "auto").then_some(req.node);
-                if node.as_deref().is_some_and(|n| {
-                    !allowed(settings, nodes, n) || service.is_some() && !settings.allows_node(n)
-                }) {
+                if node
+                    .as_deref()
+                    .is_some_and(|n| !allowed(settings, nodes, n))
+                {
                     return Err((404, json!({"error":"unknown_node"})));
                 }
                 let mut updated = settings.clone();
                 assign(&mut updated, service, node.clone())
                     .ok_or((404, json!({"error":"unknown_service"})))?;
+                crate::routing::validate_pins(&updated)
+                    .map_err(|_| (409, json!({"error":"conflicting_pins"})))?;
                 let persist = || -> Result<()> {
                     if req.persist {
                         paths.update_settings(|| {

@@ -286,6 +286,8 @@ impl Settings {
     // Pre-existing configurations with a malformed Telegram token can still use SMTP.
     pub fn validate_for_save(&self) -> Result<()> {
         self.validate()?;
+        // Keep older configurations readable so conflicting pins can be corrected.
+        crate::routing::validate_pins(self)?;
         if let Some(telegram) = &self.telegram {
             Telegram::validate_token(&telegram.token)?;
         }

@@ -62,6 +62,9 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
     if response.status() == StatusCode::CONFLICT && path == "/v1/route" {
         let value: Value =
             serde_json::from_reader(response.take(65537)).context(text().api_response)?;
+        if value["error"] == "conflicting_pins" {
+            bail!(crate::runtime_text::message!(conflicting_pins));
+        }
         ensure!(
             value["error"] == "sessions_choice_required",
             text().api_rejected
