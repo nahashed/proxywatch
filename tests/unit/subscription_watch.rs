@@ -268,3 +268,44 @@ fn validates_alert_ranges_duplicates_and_opt_out_in_settings() -> Result<()> {
     assert!(state.history.is_empty());
     Ok(())
 }
+
+#[test]
+fn expiry_drift_updates_pending_dates_without_replaying_the_threshold() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(temp.path().to_owned()))?;
+    let settings = config();
+    let mut state = paths.load_state()?;
+    state.restore_watch(&settings);
+    let refresh = |state: &mut State, expiry, at| {
+        let profile = Metadata {
+            expire_at: Some(expiry),
+            ..Default::default()
+        };
+        state.update_panel(&settings, Some(profile), vec![], at);
+    };
+    refresh(&mut state, 3 * DAY, 1);
+    refresh(&mut state, 3 * DAY + 3, 4);
+    assert_eq!(thresholds(&state.history), [Some(3)]);
+    assert_eq!(thresholds(&state.subscription_alerts.pending), [Some(3)]);
+    assert_eq!(
+        state.subscription_alerts.pending[0]
+            .subscription
+            .as_ref()
+            .unwrap()
+            .expire_at,
+        Some(3 * DAY + 3)
+    );
+    state.subscription_alerts.pending.clear();
+    paths.save_state(&mut state)?;
+    let mut restored = paths.load_state()?;
+    restored.restore_watch(&settings);
+    refresh(&mut restored, 3 * DAY - 3, 7);
+    assert!(restored.subscription_alerts.pending.is_empty());
+    refresh(&mut restored, 3 * DAY, 2 * DAY);
+    assert_eq!(thresholds(&restored.history), [Some(3), Some(1)]);
+    refresh(&mut restored, 12 * DAY, 2 * DAY);
+    assert!(restored.subscription_alerts.pending.is_empty());
+    restored.check_expiry(&settings, 11 * DAY);
+    assert_eq!(thresholds(&restored.history), [Some(3), Some(1), Some(1)]);
+    Ok(())
+}

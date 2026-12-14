@@ -86,14 +86,25 @@ impl State {
             .copied()
             .filter(|days| expiry.saturating_sub(at) <= days * 86400)
             .min();
-        if let Some(days) = days
-            && self
-                .subscription_alerts
-                .expiry
-                .is_none_or(|(old, sent)| old != expiry || days < sent)
-        {
-            self.subscription_alerts.expiry = Some((expiry, days));
-            self.panel_event(settings, at, "subscription_expiring", Some(days));
+        let watch = &mut self.subscription_alerts;
+        let previous = watch.expiry;
+        watch.expiry = days.map(|days| (expiry, days));
+        match days {
+            None => watch.pending.retain(|e| e.kind != "subscription_expiring"),
+            Some(days) if previous.is_none_or(|(_, sent)| sent != days) => {
+                self.panel_event(settings, at, "subscription_expiring", Some(days));
+            }
+            // Some panels recalculate the timestamp on every refresh.
+            Some(_) if previous != watch.expiry => {
+                for event in &mut watch.pending {
+                    if event.kind == "subscription_expiring"
+                        && let Some(profile) = &mut event.subscription
+                    {
+                        profile.expire_at = Some(expiry);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -109,7 +120,7 @@ impl State {
         self.subscription = metadata;
         self.subscription_notices = notices;
         let watch = &mut self.subscription_alerts;
-        if current.expire_at != old.expire_at {
+        if current.expire_at.is_none() {
             watch.pending.retain(|e| e.kind != "subscription_expiring");
         }
         if current.total_bytes != old.total_bytes
