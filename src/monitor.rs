@@ -730,6 +730,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     };
     let mut refresh = Instant::now();
     let mut active: Option<Current<Session>> = None;
+    let mut volumes = sessions::VolumeSchedule::default();
     let mut pool = Pool::default();
     pool.sessions = relay.sessions.clone();
     let mut inventory_changed = true;
@@ -823,6 +824,7 @@ pub fn run(paths: &Paths) -> Result<()> {
             let notices = match fresh {
                 Ok(mut fresh) => {
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes) {
+                        volumes.reset();
                         inventory_changed = true;
                         probes.reserves = Instant::now();
                     }
@@ -901,8 +903,8 @@ pub fn run(paths: &Paths) -> Result<()> {
             .check(
                 &mut state,
                 &mut active,
-                |engine| engine.check(&settings),
-                |batch| sessions::measure(batch, &settings, single, true),
+                |engine| engine.check(&settings, &volumes),
+                |batch| sessions::measure(batch, &settings, single, Some(&volumes)),
                 |engine, previous| {
                     if let Some(process) = single
                         && let Err(error) = process.select(engine.map(|e| &e.node))

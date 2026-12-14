@@ -126,6 +126,23 @@ pub enum RefreshRoute {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeCheck {
+    pub url: String,
+    #[serde(default = "default_bytes")]
+    pub bytes: u64,
+    #[serde(default = "default_volume_interval")]
+    pub interval_seconds: u64,
+}
+
+fn default_bytes() -> u64 {
+    262144
+}
+fn default_volume_interval() -> u64 {
+    900
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubscriptionAlerts {
     pub expire_days: Vec<u64>,
@@ -185,6 +202,7 @@ pub struct Settings {
     pub geo_dir: Option<String>,
     pub check_url: String,
     pub control_url: String,
+    pub volume_check: Option<VolumeCheck>,
     pub diagnostic_urls: Vec<DiagnosticResource>,
     pub interval_seconds: u64,
     pub reserve_interval_seconds: u64,
@@ -235,6 +253,7 @@ impl Default for Settings {
             services: Vec::new(),
             geo_dir: None,
             check_url: PRESETS[0].1.into(),
+            volume_check: None,
             control_url: "https://www.gstatic.com/generate_204".into(),
             diagnostic_urls: Vec::new(),
             interval_seconds: 30,
@@ -340,8 +359,16 @@ impl Settings {
             message!(invalid_device_model)
         );
         crate::subscription::validate_sources(self)?;
+        if let Some(check) = &self.volume_check {
+            ensure!(
+                check.bytes > 0
+                    && (1..=MAX_DIAGNOSTIC_INTERVAL_SECONDS).contains(&check.interval_seconds),
+                message!(invalid_volume)
+            );
+        }
         for raw in [self.check_url.as_str(), self.control_url.as_str()]
             .into_iter()
+            .chain(self.volume_check.iter().map(|v| v.url.as_str()))
             .chain(self.diagnostic_urls.iter().map(DiagnosticResource::url))
         {
             ensure!(!raw.chars().any(char::is_control), message!(invalid_urls));
@@ -438,6 +465,7 @@ pub struct Event {
 pub enum FailureStage {
     Address,
     Handshake,
+    Volume,
     Target,
 }
 

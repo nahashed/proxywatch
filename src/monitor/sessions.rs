@@ -5,7 +5,59 @@ use crate::{
     single::Single,
 };
 use reqwest::blocking::Client;
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub(super) struct VolumeSchedule(Mutex<BTreeMap<String, Instant>>);
+
+impl VolumeSchedule {
+    pub fn reset(&mut self) {
+        self.0.get_mut().unwrap().clear();
+    }
+
+    fn verify(
+        &self,
+        session: &Session,
+        check: &crate::storage::VolumeCheck,
+        timeout: Duration,
+    ) -> Probe<()> {
+        let name = &session.node.name;
+        if self
+            .0
+            .lock()
+            .unwrap()
+            .get(name)
+            .is_some_and(|at| *at > Instant::now())
+        {
+            return Ok(());
+        }
+        let response = session
+            .client
+            .get(&check.url)
+            .timeout(timeout)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| FailureStage::Volume)?;
+        if !response.status().is_success() {
+            return Err(FailureStage::Volume);
+        }
+        let received = std::io::copy(&mut response.take(check.bytes), &mut std::io::sink())
+            .map_err(|_| FailureStage::Volume)?;
+        if received != check.bytes {
+            return Err(FailureStage::Volume);
+        }
+        self.0.lock().unwrap().insert(
+            name.clone(),
+            Instant::now() + Duration::from_secs(check.interval_seconds),
+        );
+        Ok(())
+    }
+}
 
 pub(super) struct Session {
     pub node: Node,
@@ -31,9 +83,12 @@ impl Session {
         })
     }
 
-    pub fn check(&self, settings: &Settings) -> Probe<u64> {
+    pub fn check(&self, settings: &Settings, volumes: &VolumeSchedule) -> Probe<u64> {
         let timeout = Duration::from_secs(settings.timeout_seconds);
         if let Some(latency) = self.latency(&settings.check_url, timeout) {
+            if let Some(volume) = &settings.volume_check {
+                volumes.verify(self, volume, timeout)?;
+            }
             return Ok(latency);
         }
         // Only diagnose a failed target. A healthy check needs no extra traffic.
@@ -84,7 +139,7 @@ pub(super) fn measure(
     batch: &[&Node],
     settings: &Settings,
     single: Option<&Single>,
-    diagnose: bool,
+    diagnose: Option<&VolumeSchedule>,
 ) -> Vec<Probe<Measurement<Session>>> {
     std::thread::scope(|scope| {
         let tasks: Vec<_> = batch
@@ -93,8 +148,8 @@ pub(super) fn measure(
                 std::thread::Builder::new().spawn_scoped(scope, move || {
                     let engine =
                         Session::start(settings, single, node).ok_or(FailureStage::Handshake)?;
-                    let latency = if diagnose {
-                        engine.check(settings)?
+                    let latency = if let Some(volumes) = diagnose {
+                        engine.check(settings, volumes)?
                     } else {
                         engine
                             .latency(

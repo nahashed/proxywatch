@@ -599,3 +599,37 @@ fn control_url_defaults_and_rejects_private_credentials() -> Result<()> {
     assert_eq!(saved, fs::read(path.join("settings.json"))?);
     Ok(())
 }
+
+#[test]
+fn volume_check_is_optional_and_rejects_invalid_limits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let config = json!({"subscription_url":"https://example.org/list","volume_check":{"url":"https://example.org/body"}});
+    assert!(
+        cli(
+            path,
+            &["configure", "--stdin"],
+            &serde_json::to_vec(&config)?
+        )?
+        .status
+        .success()
+    );
+    let saved = fs::read(path.join("settings.json"))?;
+    let data: Value = serde_json::from_slice(&saved)?;
+    assert_eq!(data["volume_check"]["bytes"], 262144);
+    assert_eq!(data["volume_check"]["interval_seconds"], 900);
+    for bad in [
+        json!({"bytes":0}),
+        json!({"interval_seconds":0}),
+        json!({"url":"file:///example"}),
+    ] {
+        let out = cli(
+            path,
+            &["configure", "--stdin", "--merge"],
+            &serde_json::to_vec(&json!({"volume_check":bad}))?,
+        )?;
+        assert!(!out.status.success());
+        assert_eq!(saved, fs::read(path.join("settings.json"))?);
+    }
+    Ok(())
+}

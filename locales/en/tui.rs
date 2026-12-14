@@ -10,6 +10,7 @@ macro_rules! tui_en {
     (auto_route) => { "Automatic selection" };
     (stage_address) => { "Address · TCP connection to the node failed" };
     (stage_handshake) => { "Handshake · control request through the node failed" };
+    (stage_volume) => { "Volume · download did not reach the requested size" };
     (stage_target) => { "Target · only the selected resource failed" };
     (active_sessions) => { "Open connections · {}" };
     (sessions_question) => { "Open connections on other nodes · {}. What should happen to them?" };

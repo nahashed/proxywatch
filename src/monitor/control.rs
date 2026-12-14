@@ -321,7 +321,7 @@ impl Control {
             &batch,
             &config,
             pool.single.as_ref(),
-            false,
+            None,
         )) {
             let name =
                 (!node.name.contains("://") && !node.name.contains('?')).then_some(&node.name);

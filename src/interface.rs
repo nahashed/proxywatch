@@ -1871,6 +1871,7 @@ impl Interface {
                 self.line(match stage {
                     FailureStage::Address => tui!(self.language, stage_address),
                     FailureStage::Handshake => tui!(self.language, stage_handshake),
+                    FailureStage::Volume => tui!(self.language, stage_volume),
                     FailureStage::Target => tui!(self.language, stage_target),
                 })?;
             }

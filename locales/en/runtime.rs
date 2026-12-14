@@ -114,6 +114,7 @@ macro_rules! text {
     (unknown_fingerprint) => { "Unknown or unsupported fingerprint for Xray" };
     (invalid_node_selection) => { "Use unique subscription node names. A fixed node cannot also be excluded." };
     (invalid_labels) => { "Use up to 64 characters for the name and 160 for the description. Omit links and control characters." };
+    (invalid_volume) => { "Set a positive download size and a volume check interval between 1 and 2592000 seconds." };
     (invalid_urls) => { "Use complete HTTP(S) URLs for the subscription and probes." };
     (enable_listener) => { "Enable at least one local listener" };
     (different_ports) => { "Choose a distinct port from 1 to 65535 for each local listener" };
