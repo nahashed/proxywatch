@@ -197,17 +197,35 @@ fn tcp_auth_and_metrics_are_isolated() -> Result<()> {
     let token = root.path().join("token");
     fs::write(&token, "canary-local-token\n")?;
     fs::set_permissions(&token, Permissions::from_mode(0o600))?;
-    let api = address()?;
-    let metrics = address()?;
-    let settings = Settings {
-        api: Config {
-            listen: Some(api.clone()),
-            token_file: Some(token.display().to_string()),
-        },
-        metrics_listen: Some(metrics.clone()),
-        ..Default::default()
+    // The server binds after our temporary listeners close. Other parallel
+    // tests can take either address in that gap. Retry only this bind race.
+    let mut retries = 3;
+    let (api, metrics, server) = loop {
+        let first = TcpListener::bind(("127.0.0.1", 0))?;
+        let api = first.local_addr()?.to_string();
+        let metrics = address()?;
+        drop(first);
+        let settings = Settings {
+            api: Config {
+                listen: Some(api.clone()),
+                token_file: Some(token.display().to_string()),
+            },
+            metrics_listen: Some(metrics.clone()),
+            ..Default::default()
+        };
+        match Server::start(&paths, &settings, mpsc::sync_channel(1).0) {
+            Ok(server) => break (api, metrics, server),
+            Err(error)
+                if retries > 0
+                    && error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse) =>
+            {
+                retries -= 1
+            }
+            Err(error) => return Err(error),
+        }
     };
-    let server = Server::start(&paths, &settings, mpsc::sync_channel(1).0)?;
     server.update(&state(), &[]);
     for header in [
         "",

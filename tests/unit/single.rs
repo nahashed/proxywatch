@@ -79,10 +79,6 @@ impl Drop for Server {
     }
 }
 
-fn endpoint() -> Result<SocketAddr> {
-    Ok(TcpListener::bind((LOCAL, 0))?.local_addr()?)
-}
-
 fn connect(address: SocketAddr) -> Result<TcpStream> {
     let socket = TcpStream::connect_timeout(&address, TIMEOUT)?;
     socket.set_read_timeout(Some(TIMEOUT))?;
@@ -213,7 +209,9 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
     };
     let root = tempfile::tempdir()?;
     let paths = Paths::resolve(Some(root.path().to_owned()))?;
-    let front = endpoint()?;
+    let listener = TcpListener::bind((LOCAL, 0))?;
+    let front = listener.local_addr()?;
+    let relay = Relay::mixed_listener(listener)?;
     let mut settings = Settings {
         xray_binary: binary.clone(),
         http_port: None,
@@ -226,7 +224,7 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
         }),
         ..Default::default()
     };
-    let relay = Relay::open(front.ip(), None, None, Some(front.port()))?;
+    let mut reserved = Vec::new();
     let mut nodes = Vec::new();
     let mut listeners = Vec::new();
     let mut inbounds = Vec::new();
@@ -234,7 +232,8 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
     let mut rules = Vec::new();
     for tag in ["a", "b", "c", "d"] {
         let listener = TcpListener::bind((LOCAL, 0))?;
-        let upstream = endpoint()?;
+        let (socket, upstream) = crate::engine::reserve_port()?;
+        reserved.push(socket);
         nodes.push(node(tag, upstream.port()));
         inbounds.push(
             json!({"tag":tag,"protocol":"vless","listen":LOCAL,"port":upstream.port(),
@@ -252,6 +251,8 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
         let (_, config) = plan.configure(&settings, &server_api.socket)?;
         server_api.check(&config)?;
     }
+    // Keep the fixture addresses distinct until Xray can take ownership.
+    drop(reserved);
     let _server =
         Server(server_api.launch(
             &json!({"inbounds":inbounds,"outbounds":outbounds,"routing":{"rules":rules}}),

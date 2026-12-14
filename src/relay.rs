@@ -207,6 +207,12 @@ impl Relay {
         Self::start(listeners)
     }
 
+    #[cfg(test)]
+    pub(crate) fn mixed_listener(listener: TcpListener) -> Result<Self> {
+        listener.set_nonblocking(true)?;
+        Self::start(vec![(listener, Protocol::Mixed, false)])
+    }
+
     fn start(listeners: Vec<(TcpListener, Protocol, bool)>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
