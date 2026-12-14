@@ -633,3 +633,30 @@ fn volume_check_is_optional_and_rejects_invalid_limits() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn v1_reference_examples_match_default_settings_and_initial_status() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let status = cli(dir.path(), &["status", "--json"], &[])?;
+    assert!(status.status.success());
+    let status: Value = serde_json::from_slice(&status.stdout)?;
+    // Fix the machine-dependent defaults and provide a source without fetching it.
+    let input = br#"{"instance_name":"Example","xray_binary":"xray","subscription_url":"https://example.invalid/sub"}"#;
+    let result = cli(dir.path(), &["configure", "--stdin"], input)?;
+    assert!(result.status.success());
+    let settings: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+    for reference in [
+        include_str!("../docs/reference.md"),
+        include_str!("../docs/reference.ru.md"),
+    ] {
+        let mut examples = reference.split("```json\n").skip(1);
+        for expected in [&settings, &status] {
+            let (body, _) = examples
+                .next()
+                .and_then(|s| s.split_once("\n```"))
+                .ok_or("missing example")?;
+            assert_eq!(&serde_json::from_str::<Value>(body)?, expected);
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,90 @@
+English | [Русский](reference.ru.md) | [Setup and examples](../README.md)
+
+# Proxywatch 1.x configuration and API v1
+
+The documented settings, JSON status fields and HTTP v1 operations are stable within 1.x. Clients should ignore additional response fields, tolerate new event types and check `schema_version` on JSON responses. The interface language affects human messages only. SQLite tables, Xray configuration and terminal text are internal.
+
+## settings.json
+
+`proxywatch configure --stdin` reads one JSON object and replaces the saved configuration after validation. Unknown settings are errors. With `--merge`, nested objects merge recursively, arrays replace entire arrays and `null` clears nullable fields. Restart the monitor after editing. Protect this file like a password.
+
+This is the saved configuration for three explicit inputs, `instance_name`, `subscription_url` and `xray_binary`. All other fields show defaults. The name normally comes from the hostname, with `Proxywatch` as fallback. The executable defaults to an installed Xray or `xray` on PATH. Supply a real subscription URL or leave it empty and supply `manual_links`.
+
+```json
+{
+  "language": "en", "instance_name": "Example", "instance_description": "",
+  "subscription_url": "https://example.invalid/sub", "subscription_format": "auto",
+  "subscription_user_agent": null, "fallback_subscription_urls": [], "manual_links": [],
+  "subscription_hwid": false, "device_model": null, "resolve_doh": null,
+  "honor_profile_update_interval": true, "refresh_route": "auto", "refresh_seconds": 3600,
+  "engine_mode": "single", "xray_binary": "xray",
+  "listen_address": "127.0.0.1", "proxy_auth": null,
+  "http_port": 10809, "socks_port": 10808, "mixed_port": null, "udp": false,
+  "fixed_node": null, "excluded_nodes": [], "drain_seconds": 600, "connection_pacing": null,
+  "tun": null, "direct_bypass": null, "node_bypass": {},
+  "routing": {"default": "proxy", "direct": [], "proxy": [], "block": []},
+  "services": [], "geo_dir": null,
+  "check_url": "https://telegram.org/", "control_url": "https://www.gstatic.com/generate_204",
+  "interval_seconds": 30, "reserve_interval_seconds": 900, "failure_threshold": 3,
+  "timeout_seconds": 8, "freeze_backoff_seconds": [120, 600],
+  "volume_check": null, "diagnostic_urls": [],
+  "subscription_alerts": {"expire_days": [7, 3, 1], "traffic_percent": [80, 95]},
+  "notification_interval_seconds": 1800, "notification_mode": "summary",
+  "telegram": null, "smtp": null, "webhooks": [],
+  "api": {"listen": "unix", "token_file": null}, "metrics_listen": null
+}
+```
+
+- **Compatibility.** Missing fields take defaults. Proxywatch reads legacy `"per-node"` as `"single"` and writes `"single"` on the next save. The only engine uses one shared Xray.
+- **Sources.** Formats are `auto`, `mihomo`, `xray-json` and `links`. Up to eight fallback URLs require a primary URL. Refresh routes are `auto`, `proxy` and `direct`. HWID accepts a boolean or a custom ID and requires HTTPS when enabled. `resolve_doh` accepts an HTTPS URL.
+- **Listeners.** Keep at least one distinct port in 1–65535. Use `null` to disable a listener. Outside loopback, supply `proxy_auth` with `username` and `password`. UDP requires SOCKS5 or mixed on loopback. `drain_seconds` accepts 0–86400. Pacing takes positive `max_new` and `window_ms`.
+- **Checks.** Active and reserve intervals accept 1–86400 seconds, timeout 1–300, failure threshold 1–100. Refresh and notification intervals accept 1–2592000 seconds. Up to 16 diagnostics accept a URL or `{url, interval_seconds}`. Volume checks take `{url, bytes, interval_seconds}` with defaults of 262144 bytes and 900 seconds.
+- **Routes.** Node names are case-sensitive. Each of up to 16 services needs `name`, `check_url` and `interval_seconds`. Optional keys are `domains`, `own_route`, `fixed_node`, `allow_direct` and `allow_direct_bypass`. Independent routes need domains. Both direct permissions default to false. See [DPI bypass](zapret.md).
+- **Experimental Linux TUN.** `tun` takes `{name, gateway, routes}`. Use an unused interface name, one interface CIDR per address family in `gateway` and explicit non-overlapping network CIDRs of the same families in `routes`. Startup requires access to `/dev/net/tun`, `CAP_NET_ADMIN` for Proxywatch and Xray, a common uplink and no route conflicts. Keep a proxy listener enabled.
+- **Notifications.** Choose `summary` or `changes`. Telegram needs `{token, chat_id}` as strings. SMTP needs `{host, port, from, to, username, password}`. Leave both credentials empty for anonymous delivery. Up to 16 webhooks accept `{url, secret, events, route}`. An omitted or empty event list selects all. Delivery defaults to `direct` and can use `proxy`.
+
+## status --json
+
+The CLI reads the latest saved snapshot even when the daemon is offline. Exit codes are 0 for success, 1 for runtime or validation errors and 2 for invalid command syntax. An unconfigured directory returns this object.
+
+```json
+{
+  "schema_version": 1, "configured": false, "paused": false,
+  "status": "unknown", "updated_at": 0, "active_is_preferred": null,
+  "services": [], "active_sessions": [], "failure_stage": [], "node_traffic": [],
+  "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,
+  "subscription": null, "subscription_notices": []
+}
+```
+
+- `status` is `unknown`, `starting`, `healthy`, `degraded`, `outage` or `stopped`. Timestamps use Unix seconds. `active_is_preferred` is null if either node is unknown.
+- Service records carry `index`, `available`, `direct`, `direct_bypass` and `checked_at`. Session records carry `index` and `count`, including draining connections. Failure records carry `index` and `stage` (null, `address`, `handshake`, `target` or `volume`). Traffic records carry `index`, `upload_bytes` and `download_bytes` when both counters are available.
+- Indices start at 1 in name order within each inventory. Lists can differ and change. Use the node name from the live API for commands.
+- `subscription` is null or contains `title`, `expire_at`, `used_bytes`, `total_bytes` and `refill_at`. Values may be null. `subscription_notices` contains provider messages.
+
+## Local HTTP API v1
+
+The default socket is `api.sock` in the settings directory (0600). Set `api.listen` to null to disable it or `127.0.0.1:PORT` for TCP. TCP requires `Authorization: Bearer TOKEN` and an absolute `api.token_file` path to a regular 0600 file. A separate `metrics_listen` on `127.0.0.1:PORT` serves unauthenticated `GET /metrics`. Use distinct ports.
+
+### Reads
+
+- `GET /v1/status` returns the current summary plus nullable `active` and `preferred` names. The API filters sensitive labels and may omit the subscription title.
+- `GET /v1/nodes` returns `nodes` with `index`, `name`, `tag`, `active_sessions`, `retry_at`, `failure_stage`, `available`, `latency_ms`, `upload_bytes` and `download_bytes`. Unknown values can be null. Entries in `skipped` have a source index and a reason or warning.
+- `GET /v1/endpoints` returns `endpoints` with `protocol` (`http`, `socks5`, `mixed`), `address`, `port`, `auth_required`, `temporary` and `until`.
+- `GET /v1/events` streams new events over SSE. Each data record contains `id`, `type`, `at`, `instance` and `data`. Refresh status after reconnecting. There is no replay.
+
+### Commands and errors
+
+Use a JSON object up to 16 KiB without query parameters. An empty body means `{}`. Commands other than checks return HTTP 202 with `accepted: true`. Verify the outcome with status or events.
+
+- `POST /v1/refresh`, `POST /v1/pause` and `POST /v1/resume` take `{}` to refresh sources, hold the current main node or resume selection.
+- `POST /v1/route` and `POST /v1/services/{name}/route` accept `{"node":"Example","persist":false,"sessions":"keep"}`. Percent-encode the UTF-8 service name. Use `auto` to clear a pin. Persistence defaults to false. Choose `keep` or `close` for affected connections. Omitting the choice when required returns 409 with `sessions_choice_required`, `active_sessions` and `choices`, leaving the route unchanged.
+- `POST /v1/check` accepts `{"node":"active","url":"https://example.org/"}`. Use `active`, `all` or an eligible node name. HTTP 200 returns `results` with `node`, `available` and nullable `latency_ms`.
+
+JSON replies include `schema_version: 1`. Errors include a machine-readable `error` code.
+
+- 400 `invalid_json`, `invalid_request`, `invalid_url`, `unexpected_query`
+- 401 `unauthorized`, 404 `not_found`, `unknown_node`, `unknown_service`, 405 `method_not_allowed`
+- 408 `request_timeout`, 413 `body_too_large`
+- 409 `sessions_choice_required`, `conflicting_pins`, `no_route`, `save_failed`, `node_backoff`, `route_unavailable`, `busy`
+- 503 `busy`, `unavailable`, 504 `command_timeout`

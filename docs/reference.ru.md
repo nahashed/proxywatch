@@ -1,0 +1,90 @@
+[English](reference.md) | Русский | [Настройка и примеры](../README.ru.md)
+
+# Настройки Proxywatch 1.x и API v1
+
+Описанные настройки, поля JSON состояния и операции HTTP API v1 сохраняют совместимость в пределах 1.x. Клиентам следует проверять `schema_version` в ответах JSON, игнорировать дополнительные поля и учитывать возможность новых типов событий. Язык интерфейса влияет только на сообщения для человека. Таблицы SQLite, конфигурация Xray и текст в терминале относятся к внутренней реализации.
+
+## settings.json
+
+`proxywatch configure --stdin` читает один объект JSON и после проверки заменяет сохранённые настройки. Неизвестные поля вызывают ошибку. С флагом `--merge` вложенные объекты объединяются рекурсивно, массивы заменяются целиком, а `null` очищает поля, которые допускают такое значение. После изменения настроек перезапустите монитор. Храните файл так же бережно, как пароль.
+
+Ниже показан сохранённый файл с тремя заданными полями `instance_name`, `subscription_url` и `xray_binary`. Остальные поля получили значения по умолчанию. Обычно имя установки совпадает с именем машины, а если оно недоступно, используется `Proxywatch`. Для запуска программа выбирает установленный Xray или команду `xray` из PATH. Укажите рабочий URL подписки или оставьте поле пустым и заполните `manual_links`.
+
+```json
+{
+  "language": "en", "instance_name": "Example", "instance_description": "",
+  "subscription_url": "https://example.invalid/sub", "subscription_format": "auto",
+  "subscription_user_agent": null, "fallback_subscription_urls": [], "manual_links": [],
+  "subscription_hwid": false, "device_model": null, "resolve_doh": null,
+  "honor_profile_update_interval": true, "refresh_route": "auto", "refresh_seconds": 3600,
+  "engine_mode": "single", "xray_binary": "xray",
+  "listen_address": "127.0.0.1", "proxy_auth": null,
+  "http_port": 10809, "socks_port": 10808, "mixed_port": null, "udp": false,
+  "fixed_node": null, "excluded_nodes": [], "drain_seconds": 600, "connection_pacing": null,
+  "tun": null, "direct_bypass": null, "node_bypass": {},
+  "routing": {"default": "proxy", "direct": [], "proxy": [], "block": []},
+  "services": [], "geo_dir": null,
+  "check_url": "https://telegram.org/", "control_url": "https://www.gstatic.com/generate_204",
+  "interval_seconds": 30, "reserve_interval_seconds": 900, "failure_threshold": 3,
+  "timeout_seconds": 8, "freeze_backoff_seconds": [120, 600],
+  "volume_check": null, "diagnostic_urls": [],
+  "subscription_alerts": {"expire_days": [7, 3, 1], "traffic_percent": [80, 95]},
+  "notification_interval_seconds": 1800, "notification_mode": "summary",
+  "telegram": null, "smtp": null, "webhooks": [],
+  "api": {"listen": "unix", "token_file": null}, "metrics_listen": null
+}
+```
+
+- **Совместимость.** Пропущенные поля получают значения по умолчанию. Proxywatch читает устаревший режим `"per-node"` как `"single"` и при следующем сохранении записывает `"single"`. Все узлы обслуживает один процесс Xray.
+- **Источники.** Доступны форматы `auto`, `mihomo`, `xray-json` и `links`. При наличии основного URL можно добавить до восьми резервных. Маршрут обновления выбирают из `auto`, `proxy` и `direct`. HWID принимает логическое значение или заданный идентификатор. Для передачи HWID и для URL резолвера `resolve_doh` нужен HTTPS.
+- **Порты.** Оставьте хотя бы один порт в диапазоне 1–65535. Номера должны различаться. Значение `null` отключает вход. Для адреса вне loopback задайте `proxy_auth` с полями `username` и `password`. Для UDP нужен SOCKS5 или смешанный вход на loopback. Допустимый диапазон `drain_seconds` составляет 0–86400. Для ограничения частоты соединений задайте положительные `max_new` и `window_ms`.
+- **Проверки.** Интервалы для активного и резервных узлов составляют 1–86400 секунд, тайм-аут 1–300 секунд, порог ошибок 1–100. Интервалы обновлений и уведомлений задаются в пределах 1–2592000 секунд. До 16 дополнительных проверок принимают URL или `{url, interval_seconds}`. Для проверки объёма задайте `{url, bytes, interval_seconds}`. По умолчанию это 262144 байта и 900 секунд.
+- **Маршруты.** Регистр в именах узлов важен. Для каждого из 16 возможных сервисов обязательны `name`, `check_url` и `interval_seconds`. Необязательные поля включают `domains`, `own_route`, `fixed_node`, `allow_direct` и `allow_direct_bypass`. Для отдельного маршрута нужны домены. Оба прямых выхода по умолчанию запрещены. Подробнее в [руководстве по обходу DPI](zapret.ru.md).
+- **Экспериментальный TUN в Linux.** В `tun` укажите `{name, gateway, routes}`. Выберите свободное имя интерфейса. В `gateway` укажите по одному адресу интерфейса с длиной префикса на каждое семейство IP, в `routes` перечислите непересекающиеся сети тех же семейств в формате CIDR. Для запуска нужен доступ к `/dev/net/tun`, право `CAP_NET_ADMIN` у Proxywatch и Xray, общий выходной интерфейс и отсутствие конфликтов маршрутов. Оставьте включённым хотя бы один порт прокси.
+- **Уведомления.** Режимы доставки включают `summary` и `changes`. Telegram принимает строки `{token, chat_id}`, SMTP требует `{host, port, from, to, username, password}`. Для анонимной отправки оставьте пустыми имя и пароль. До 16 вебхуков принимают `{url, secret, events, route}`. Отсутствие списка событий или пустой список означает все события. Маршрут по умолчанию `direct`, также доступен `proxy`.
+
+## status --json
+
+Команда читает последний сохранённый снимок даже при остановленном мониторе. Код выхода 0 означает успех, 1 означает ошибку настройки или выполнения, 2 означает ошибку синтаксиса команды. Для каталога без настроек программа вернёт следующий объект.
+
+```json
+{
+  "schema_version": 1, "configured": false, "paused": false,
+  "status": "unknown", "updated_at": 0, "active_is_preferred": null,
+  "services": [], "active_sessions": [], "failure_stage": [], "node_traffic": [],
+  "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,
+  "subscription": null, "subscription_notices": []
+}
+```
+
+- Значения `status` включают `unknown`, `starting`, `healthy`, `degraded`, `outage` и `stopped`. Время указано в секундах Unix. Если неизвестен активный или приоритетный узел, `active_is_preferred` равен `null`.
+- В записях сервисов есть `index`, `available`, `direct`, `direct_bypass` и `checked_at`. Для соединений указаны `index` и `count` с учётом завершающихся соединений. Для отказов передаются `index` и `stage` (`null`, `address`, `handshake`, `target` или `volume`). Записи трафика содержат `index`, `upload_bytes` и `download_bytes`, когда доступны оба счётчика.
+- Нумерация начинается с 1 в порядке имён в каждом списке. Состав списков может различаться и меняться. Для команд используйте имя узла из работающего API.
+- Поле `subscription` равно `null` или содержит `title`, `expire_at`, `used_bytes`, `total_bytes` и `refill_at`. Отдельные значения могут быть равны `null`. В `subscription_notices` находятся сообщения провайдера.
+
+## Локальный HTTP API v1
+
+По умолчанию в каталоге настроек создаётся сокет `api.sock` с правами 0600. Для отключения задайте `api.listen` значение `null`, для TCP укажите `127.0.0.1:PORT`. TCP требует заголовок `Authorization: Bearer TOKEN` и абсолютный путь `api.token_file` к обычному файлу с правами 0600. Отдельный адрес `metrics_listen` вида `127.0.0.1:PORT` обслуживает `GET /metrics` без авторизации. Используйте разные порты.
+
+### Чтение
+
+- `GET /v1/status` возвращает текущую сводку с именами `active` и `preferred`, которые могут быть равны `null`. API фильтрует потенциально чувствительные данные и может пропускать название подписки.
+- `GET /v1/nodes` возвращает `nodes` с полями `index`, `name`, `tag`, `active_sessions`, `retry_at`, `failure_stage`, `available`, `latency_ms`, `upload_bytes` и `download_bytes`. Неизвестные значения могут быть равны `null`. В `skipped` указываются номер записи в источнике и причина пропуска или предупреждение.
+- `GET /v1/endpoints` возвращает `endpoints` с полями `protocol` (`http`, `socks5`, `mixed`), `address`, `port`, `auth_required`, `temporary` и `until`.
+- `GET /v1/events` передаёт новые события по SSE. Каждая запись данных содержит `id`, `type`, `at`, `instance` и `data`. После переподключения запросите статус заново. Пропущенные события не повторяются.
+
+### Команды и ошибки
+
+Передавайте объект JSON размером до 16 КиБ. Параметры в строке запроса запрещены. Пустое тело равнозначно `{}`. Все команды, кроме проверки, при успехе возвращают HTTP 202 с `accepted: true`. Результат проверяйте по статусу или событиям.
+
+- `POST /v1/refresh`, `POST /v1/pause` и `POST /v1/resume` принимают `{}` для обновления источников, временной фиксации основного узла или возобновления выбора.
+- `POST /v1/route` и `POST /v1/services/{name}/route` принимают `{"node":"Example","persist":false,"sessions":"keep"}`. Закодируйте имя сервиса в UTF-8 с процентным кодированием. Значение `auto` снимает закрепление. По умолчанию выбор действует до перезапуска. Для затронутых соединений выберите `keep` или `close`. Если выбор нужен, а параметр пропущен, API возвращает 409 с `sessions_choice_required`, `active_sessions` и `choices`. Маршрут сохраняется.
+- `POST /v1/check` принимает `{"node":"active","url":"https://example.org/"}`. Вместо `active` можно передать `all` или имя разрешённого узла. Ответ HTTP 200 содержит `results` с полями `node`, `available` и `latency_ms`. Задержка может быть равна `null`.
+
+В ответах JSON есть поле `schema_version: 1`. При ошибке в `error` указан машиночитаемый код.
+
+- 400 `invalid_json`, `invalid_request`, `invalid_url`, `unexpected_query`
+- 401 `unauthorized`, 404 `not_found`, `unknown_node`, `unknown_service`, 405 `method_not_allowed`
+- 408 `request_timeout`, 413 `body_too_large`
+- 409 `sessions_choice_required`, `conflicting_pins`, `no_route`, `save_failed`, `node_backoff`, `route_unavailable`, `busy`
+- 503 `busy`, `unavailable`, 504 `command_timeout`

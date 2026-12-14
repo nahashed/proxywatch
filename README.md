@@ -116,6 +116,8 @@ The main menu lets you start the monitor or stop a running instance after confir
 
 ## Settings
 
+See the [1.x settings and API v1 reference](docs/reference.md) for defaults, compatibility guarantees and examples of machine-readable responses.
+
 Reopen `proxywatch` to change settings, view skipped subscription entries, or inspect events. The default data directory is `~/.config/proxywatch` (or `$XDG_CONFIG_HOME/proxywatch`). Use `--directory PATH` for a separate instance.
 
 Under **Checks and intervals**, select additional resources or add your own URLs. Press Enter to keep the suggested interval. For example, set Gemini to `86400` seconds to check it once a day while the primary Telegram check runs every `30` seconds. Additional results appear in the status screen. The primary check controls failover.
@@ -126,7 +128,7 @@ Choose an IPv4 or IPv6 address under **Settings → Proxy address and access**. 
 
 In JSON, `listen_address` sets the address and `proxy_auth` contains the shared `username` and `password`. Use `null` to disable authentication on loopback only. For network access, select the intended interface address and set both credentials. Use a trusted network or encrypted tunnel. Proxy authentication alone does not encrypt the connection. Keep the settings directory private.
 
-When the preferred node recovers, new connections use it immediately. Existing connections on the healthy backup get up to `drain_seconds` to finish (default 600, range 0–86400). Change **Settings → Xray mode and UDP → Connection drain timeout** or use zero to close them immediately. Failed, excluded or removed nodes and service shutdown bypass this grace period.
+When the preferred node recovers, new connections use it immediately. Existing connections on the healthy backup get up to `drain_seconds` to finish (default 600, range 0–86400). Change **Settings → UDP and connection draining → Connection drain timeout** or use zero to close them immediately. Failed, excluded or removed nodes and service shutdown bypass this grace period.
 
 Experimental connection pacing is off by default (`connection_pacing: null`). Set `{"connection_pacing":{"max_new":3,"window_ms":1000}}` to admit up to three new TCP connections per rolling second across the HTTP, SOCKS5 and mixed listeners when the main route uses raw TCP without multiplexing. Other connections wait. Each node has its own window. Both values must be positive integers. Pacing happens before Xray chooses a service or a direct route. Prometheus counts admitted connections in `proxywatch_pacing_admitted_total` and the subset that waited in `proxywatch_pacing_delayed_total`.
 
@@ -140,13 +142,13 @@ To use only the shared port with an existing configuration, run the following co
 printf '%s\n' '{"mixed_port":10810,"http_port":null,"socks_port":null}' | proxywatch configure --stdin --merge
 ```
 
-UDP is off by default. Enable **SOCKS5 UDP** under **Settings → Xray mode and UDP** or set `udp` to `true`. It requires a SOCKS5 or shared port on a loopback address, such as `127.0.0.1` or `::1`, and a client that supports UDP ASSOCIATE. **Use UDP only on a trusted device.** SOCKS5 does not authenticate individual UDP datagrams, even with a proxy password.
+UDP is off by default. Enable **SOCKS5 UDP** under **Settings → UDP and connection draining** or set `udp` to `true`. It requires a SOCKS5 or shared port on a loopback address, such as `127.0.0.1` or `::1`, and a client that supports UDP ASSOCIATE. **Use UDP only on a trusted device.** SOCKS5 does not authenticate individual UDP datagrams, even with a proxy password.
 
-### Xray mode and node traffic
+### Xray and node traffic
 
-By default, one Xray process handles all eligible nodes (`engine_mode` set to `"single"`). Proxywatch checks up to four nodes at a time and can switch routes and update the node list without restarting Xray. If the shared process cannot start, Proxywatch can fall back to separate processes only when custom rules, independent service routes and both DPI bypass settings are disabled. To use the previous mode explicitly, select **Separate Xray per node** under **Settings → Xray mode and UDP** or set `engine_mode` to `"per-node"`.
+One Xray process handles all eligible nodes. Proxywatch checks up to four nodes at a time and can switch routes and update the node list without restarting Xray. Older configurations with `"engine_mode":"per-node"` load as `"single"`. The next save records the new value. If the shared process fails, Proxywatch blocks traffic until it recovers.
 
-In single mode, select a node in **Nodes** to see uploaded and downloaded data since Xray loaded that node. These counters include health checks and reset when Xray restarts. Identical profiles under different names share counters. Use the provider’s subscription totals to track your data allowance.
+Select a node in **Nodes** to see uploaded and downloaded data since Xray loaded that node. These counters include health checks and reset when Xray restarts. Identical profiles under different names share counters. Use the provider’s subscription totals to track your data allowance.
 
 ### Subscription and node links
 
@@ -161,7 +163,7 @@ Proxywatch detects the format automatically. The menu and `configure --stdin` su
 
 The menu and `GET /v1/nodes` warn about the `randomized` client fingerprint and TLS profiles without a client fingerprint. These settings can cause connection problems on some networks. Proxywatch keeps the profile and its settings unchanged. The missing fingerprint warning does not apply to Hysteria2.
 
-For an Xray object or array, Proxywatch selects one proxy per profile. In `single` mode it also imports up to seven additional proxies linked by `streamSettings.sockopt.dialerProxy` in the same profile. Proxywatch validates every hop and skips the entire chain if a tag is missing, ambiguous or cyclic, or a hop disables certificate checks. The `per-node` engine skips chains. Proxywatch ignores the provider’s listeners, DNS and routing rules.
+For an Xray object or array, Proxywatch selects one proxy per profile. It also imports up to seven additional proxies linked by `streamSettings.sockopt.dialerProxy` in the same profile. Proxywatch validates every hop and skips the entire chain if a tag is missing, ambiguous or cyclic, or a hop disables certificate checks. Proxywatch ignores the provider’s listeners, DNS and routing rules.
 
 Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. VLESS Encryption can also protect the connection without TLS or REALITY. Hysteria2 supports Salamander and port hopping.
 
@@ -229,7 +231,7 @@ printf '%s\n' '{"fixed_node":"Preferred exit","excluded_nodes":[]}' | proxywatch
 
 ### Routing and services
 
-Open **Settings → Routing and services**. By default, all client connections use the main proxy. Custom rules and independent service routes require `engine_mode` set to `"single"`. If the shared Xray cannot start, forwarding stops to keep the rules in force. **If the main route has no working nodes, forwarding also stops for direct destinations and services.**
+Open **Settings → Routing and services**. By default, all client connections use the main proxy. If the shared Xray cannot start, forwarding stops to keep the rules in force. **If the main route has no working nodes, forwarding also stops for direct destinations and services.**
 
 For example, an app can use one proxy port to reach a private API directly, block telemetry and reach OpenAI through a separately checked node. Save the following example as `changes.json`, substitute your destinations and run `proxywatch configure --stdin --merge < changes.json`. This replaces the listed rule arrays and services. Restart the monitor after saving.
 
@@ -279,7 +281,7 @@ Use TUN for an application that cannot set an HTTP or SOCKS proxy. Set `tun` in 
 
 ### Experimental DPI bypass
 
-Both features are off by default and require `engine_mode: "single"`.
+Both features are off by default.
 
 - **For a service**, set `direct_bypass` to `{"mode":"fragment"}` for Xray TLS fragmentation, or configure [local SOCKS5 or Linux packet marking with zapret](docs/zapret.md). Enable `own_route` and `allow_direct_bypass` for that service. Proxywatch tries eligible tunnels first, then ordinary direct access if allowed, then the bypass exit. A service pinned to a node cannot use either fallback. Both direct exits expose the server’s IP.
 - **For one tunnel**, set `{"node_bypass":{"Example exit":"fragment"}}` using the exact, case-sensitive node name. This splits the first physical hop’s TLS or REALITY handshake over TCP. Hysteria2 and XHTTP with `downloadSettings` are unsupported. Fragmentation can disrupt a working tunnel. Proxywatch never enables it automatically.
@@ -347,7 +349,7 @@ In `diagnostic_urls`, a URL string uses the primary check interval. An object wi
 
 The `services` array reports `index`, `available`, `direct`, `direct_bypass` and `checked_at` (Unix seconds). The two direct flags identify the active exit. Both are false on a tunnel or during an outage. Indices start at 1 in the same name order as the status screen. The JSON omits service names and URLs.
 
-The `node_traffic` array lists available counters as `index`, `upload_bytes` and `download_bytes`. It omits node names. The index starts at 1 and follows the name order in **Nodes**. It can change when the list changes. The array is empty when counters are unavailable, including in `per-node` mode.
+The `node_traffic` array lists available counters as `index`, `upload_bytes` and `download_bytes`. It omits node names. The index starts at 1 and follows the name order in **Nodes**. It can change when the list changes. The array is empty when counters are unavailable.
 
 The `subscription` object contains `title`, `used_bytes`, `total_bytes`, `expire_at` and `refill_at`. Both dates are Unix timestamps in seconds. Missing values, unlimited data and an open-ended expiry appear as `null`. If there is no metadata, `subscription` itself is `null`.
 
