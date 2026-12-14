@@ -144,7 +144,7 @@ UDP is off by default. Enable **SOCKS5 UDP** under **Settings → Xray mode and 
 
 ### Xray mode and node traffic
 
-By default, one Xray process handles all eligible nodes (`engine_mode` set to `"single"`). Proxywatch checks up to four nodes at a time and can switch routes and update the node list without restarting Xray. If the shared process cannot start, Proxywatch can fall back to separate processes only when no custom routing rules or independent service routes are configured. To use the previous mode explicitly, select **Separate Xray per node** under **Settings → Xray mode and UDP** or set `engine_mode` to `"per-node"`.
+By default, one Xray process handles all eligible nodes (`engine_mode` set to `"single"`). Proxywatch checks up to four nodes at a time and can switch routes and update the node list without restarting Xray. If the shared process cannot start, Proxywatch can fall back to separate processes only when custom rules, independent service routes and both DPI bypass settings are disabled. To use the previous mode explicitly, select **Separate Xray per node** under **Settings → Xray mode and UDP** or set `engine_mode` to `"per-node"`.
 
 In single mode, select a node in **Nodes** to see uploaded and downloaded data since Xray loaded that node. These counters include health checks and reset when Xray restarts. Identical profiles under different names share counters. Use the provider’s subscription totals to track your data allowance.
 
@@ -265,6 +265,13 @@ For example, an app can use one proxy port to reach a private API directly, bloc
 - With `own_route: false`, Proxywatch checks the main node without changing traffic routing. Existing `diagnostic_urls` still work.
 - With `own_route: true`, the service needs at least one domain rule. Proxywatch chooses a preferred node for this service, switches to a working backup when needed and returns when the preferred node recovers. Set `allow_direct` to `true` only if Proxywatch may try a direct connection when all eligible nodes fail the service check.
 
+### Experimental DPI bypass
+
+Both features are off by default and require `engine_mode: "single"`.
+
+- **For a service**, set `direct_bypass` to `{"mode":"fragment"}` for Xray TLS fragmentation, or configure [local SOCKS5 or Linux packet marking with zapret](docs/zapret.md). Enable `own_route` and `allow_direct_bypass` for that service. Proxywatch tries eligible tunnels first, then ordinary direct access if allowed, then the bypass exit. A service pinned to a node cannot use either fallback. Both direct exits expose the server’s IP.
+- **For one tunnel**, set `{"node_bypass":{"Example exit":"fragment"}}` using the exact, case-sensitive node name. This splits the first physical hop’s TLS or REALITY handshake over TCP. Hysteria2 and XHTTP with `downloadSettings` are unsupported. Fragmentation can disrupt a working tunnel. Proxywatch never enables it automatically.
+
 ### Notifications
 
 In **Settings → Notifications**, choose periodic summaries or delivery only when something changes, and set the delivery interval. The first report can be sent immediately. Later changes share a report for the interval. Detailed events remain in local history. The Telegram bot sends messages to the configured chat. Paste the full token from BotFather in the form `bot_id:secret` and enter the chat ID. Proxywatch stores the credentials in `settings.json` with access limited to the account that runs the service.
@@ -326,7 +333,7 @@ In `diagnostic_urls`, a URL string uses the primary check interval. An object wi
 
 `status --json` returns the latest saved snapshot, including node counts, the last update as a Unix timestamp, and pending alerts. JSON keys, values, and exit codes are independent of the interface language. Exit codes are `0` for success, `1` for a configuration or runtime error, and `2` for invalid command syntax.
 
-The `services` array reports `index`, `available`, `direct` and `checked_at` (Unix seconds). Indices start at 1 in the same name order as the status screen. The JSON omits service names and URLs.
+The `services` array reports `index`, `available`, `direct`, `direct_bypass` and `checked_at` (Unix seconds). The two direct flags identify the active exit. Both are false on a tunnel or during an outage. Indices start at 1 in the same name order as the status screen. The JSON omits service names and URLs.
 
 The `node_traffic` array lists available counters as `index`, `upload_bytes` and `download_bytes`. It omits node names. The index starts at 1 and follows the name order in **Nodes**. It can change when the list changes. The array is empty when counters are unavailable, including in `per-node` mode.
 

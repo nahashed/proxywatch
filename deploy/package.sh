@@ -113,6 +113,7 @@ for arch in "${targets[@]}"; do
     fi
     install -m 755 "$input/proxywatch-$arch" "$stage/$name/proxywatch"
     install -m 644 "$source_root"/{LICENSE,README.md,README.ru.md,CHANGELOG.md,CHANGELOG.ru.md} "$stage/$name/"
+    install -Dm644 -t "$stage/$name/docs" "$source_root"/docs/zapret{,.ru}.md
     cp -R -- "$stage/THIRD-PARTY-LICENSES" "$stage/$name/"
     tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
         -C "$stage" -cf - "$name" | gzip -n >"$stage/assets/$name.tar.gz"
