@@ -353,3 +353,24 @@ fn profile_warnings_retain_valid_links_without_leaking_secrets() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn disabled_certificate_checks_offer_a_safe_subscription_hint() -> Result<()> {
+    for &field in mihomo_fields::DISABLED_ONLY {
+        let mut profile = json!({"name":"private-node","type":"trojan","server":"example.invalid",
+            "port":443,"password":"private-value",field:true});
+        let parsed = parse_proxies(std::iter::once(Ok(profile.clone())))?;
+        assert!(parsed.nodes.is_empty());
+        let [SkippedNode::Entry { reason, .. }] = parsed.skipped.as_slice() else {
+            panic!("expected a skipped profile");
+        };
+        for language in [Language::En, Language::Ru] {
+            let text = reason.text(language);
+            assert!(text.contains(field) && text.contains("Remnawave") && text.contains("/json"));
+            assert!(!text.contains("private-"));
+        }
+        profile[field] = json!(false);
+        assert_eq!(parse_proxies(std::iter::once(Ok(profile)))?.nodes.len(), 1);
+    }
+    Ok(())
+}

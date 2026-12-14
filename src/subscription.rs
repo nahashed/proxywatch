@@ -562,6 +562,11 @@ fn warnings(value: &Value) -> Vec<NodeError> {
 fn validate_fields(fields: &Map<String, Value>) -> NodeResult<()> {
     for &key in mihomo_fields::DISABLED_ONLY {
         require!(
+            fields.get(key) != Some(&Value::Bool(true)),
+            certificate_check_disabled,
+            key
+        );
+        require!(
             fields.get(key).is_none_or(|value| value == false),
             unsupported_option,
             key

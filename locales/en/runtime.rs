@@ -90,6 +90,7 @@ macro_rules! text {
     (missing_fingerprint) => { "TLS has no client fingerprint set. Some networks may block this connection" };
     (ignored_options) => { "Ignored unrecognized Mihomo options" };
     (required_string) => { "The {} field must contain a string" };
+    (certificate_check_disabled) => { "{} disables certificate verification. For Remnawave, try the /json subscription URL." };
     (unsupported_mihomo_fields) => { "The profile contains unsupported Mihomo options" };
     (unsupported_option) => { "The {} option is unsupported" };
     (unsupported_smux) => { "smux multiplexing is unsupported" };
