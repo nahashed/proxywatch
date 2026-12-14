@@ -8,6 +8,23 @@ use std::{
 
 const WAIT: Duration = Duration::from_secs(5);
 
+#[test]
+fn distinguishes_missing_addresses_and_protocols_from_port_conflicts() {
+    let address = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+    for code in [
+        nix::libc::EADDRNOTAVAIL,
+        nix::libc::EAFNOSUPPORT,
+        nix::libc::EPROTONOSUPPORT,
+    ] {
+        let error = bind_error(address, 12345, io::Error::from_raw_os_error(code));
+        let text = error.to_string();
+        assert!(text.contains("::1") && text.contains("IPv6"));
+        assert!(!text.contains("12345"));
+    }
+    let error = bind_error(address, 12345, io::ErrorKind::AddrInUse.into());
+    assert_eq!(error.to_string(), message!(port_unavailable, 12345));
+}
+
 fn listener() -> io::Result<TcpListener> {
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     socket.set_nonblocking(true)?;

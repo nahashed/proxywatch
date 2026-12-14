@@ -59,6 +59,7 @@ macro_rules! text {
     (probe_status) => { "The probe returned HTTP {}" };
     (stop_xray) => { "Could not stop the Xray child process" };
     (wait_xray) => { "Could not wait for Xray to exit" };
+    (listen_address_unavailable) => { "Cannot listen on {}. Check that IPv{} is enabled or choose another listen address." };
     (port_unavailable) => { "Local port {} is unavailable" };
     (no_listeners) => { "No local listeners are configured" };
     (listeners_stopped) => { "The local listeners stopped" };

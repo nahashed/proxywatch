@@ -1,7 +1,7 @@
 mod pacing;
 mod sessions;
 use crate::runtime_text::message;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 pub(crate) use pacing::ConnectionPacing;
 pub(crate) use sessions::{Choice, PacingStats, SelectionError, Sessions};
 use std::{
@@ -165,6 +165,20 @@ async fn serve(
     }
 }
 
+fn bind_error(address: IpAddr, port: u16, error: io::Error) -> anyhow::Error {
+    let context = if error.kind() == io::ErrorKind::AddrNotAvailable
+        || matches!(
+            error.raw_os_error(),
+            Some(nix::libc::EAFNOSUPPORT | nix::libc::EPROTONOSUPPORT)
+        ) {
+        let family = if address.is_ipv6() { 6 } else { 4 };
+        message!(listen_address_unavailable, address, family)
+    } else {
+        message!(port_unavailable, port)
+    };
+    anyhow::Error::new(error).context(context)
+}
+
 impl Relay {
     pub fn open(
         address: IpAddr,
@@ -198,7 +212,7 @@ impl Relay {
                 }
                 (Some(_), None) => anyhow::bail!(message!(invalid_activation)),
                 (None, Some(port)) => TcpListener::bind((address, port))
-                    .with_context(|| message!(port_unavailable, port))?,
+                    .map_err(|error| bind_error(address, port, error))?,
                 (None, None) => continue,
             };
             listener.set_nonblocking(true)?;
