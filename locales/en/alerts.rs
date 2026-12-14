@@ -31,6 +31,7 @@ AlertText {
     service_route: "Service route changed",
     service: "Service",
     direct: "direct",
+    direct_bypass: "direct with DPI bypass",
     subscription_expiring: "Subscription expiry reminder",
     subscription_quota: "Subscription traffic threshold reached",
     subscription_rejected: "Subscription rejected this device",

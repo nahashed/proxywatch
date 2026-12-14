@@ -91,6 +91,9 @@ fn unix_api_serves_safe_snapshots_and_closes_cleanly() -> Result<()> {
     let endpoints = get(&path, "/v1/endpoints")?;
     assert_eq!(endpoints["endpoints"][0]["auth_required"], true);
     let mut state = state();
+    let service = state.services.get_mut("SecretService").unwrap();
+    service.active = None;
+    service.direct_bypass = true;
     state.endpoints = vec![
         json!({"protocol":"http","address":"127.0.0.1","port":4567,"auth_required":true,"temporary":true,"until":100,"password":"canary"}),
     ];
@@ -107,6 +110,9 @@ fn unix_api_serves_safe_snapshots_and_closes_cleanly() -> Result<()> {
     );
     let result = get(&path, "/v1/status")?;
     assert_eq!(result["paused"], true);
+    assert_eq!(result["services"][0]["direct_bypass"], true);
+    assert_eq!(result["services"][0]["direct"], false);
+    assert!(!result.to_string().contains("SecretService"));
     assert_eq!(result["active"], "Belgium");
     let result = get(&path, "/v1/nodes")?;
     assert_eq!(result["nodes"][0]["latency_ms"], 23);

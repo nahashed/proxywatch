@@ -18,6 +18,7 @@ fn new_service(index: usize, interval_seconds: u64) -> Service {
         own_route: !domains.is_empty(),
         fixed_node: None,
         allow_direct: false,
+        allow_direct_bypass: false,
     }
 }
 
@@ -32,7 +33,9 @@ pub(super) fn service_status(
     } else if !state.available {
         tui!(lang, unavailable).to_owned()
     } else {
-        let route = if state.direct {
+        let route = if state.direct_bypass {
+            tui!(lang, route_direct_bypass).to_owned()
+        } else if state.direct {
             tui!(lang, route_direct).to_owned()
         } else {
             state
@@ -144,6 +147,7 @@ impl Interface {
         let lang = self.language;
         loop {
             self.screen(tui!(lang, routing_menu))?;
+            let bypass = settings.direct_bypass.is_some();
             let mut choices = vec![tui!(lang, add_service).to_owned()];
             choices.extend(settings.services.iter().map(|s| display_text(&s.name)));
             choices.push(tui!(lang, back).to_owned());
@@ -164,13 +168,13 @@ impl Interface {
                         draft.name = self.text(tui!(lang, service_name), "", false)?;
                         draft.check_url = self.secret(tui!(lang, check_url), "")?;
                     }
-                    if let ServiceEdit::Save = self.edit_service(&mut draft, false)? {
+                    if let ServiceEdit::Save = self.edit_service(&mut draft, false, bypass)? {
                         settings.services.push(draft);
                     }
                 }
                 Some(index) if index <= settings.services.len() => {
                     let mut draft = settings.services[index - 1].clone();
-                    match self.edit_service(&mut draft, true)? {
+                    match self.edit_service(&mut draft, true, bypass)? {
                         ServiceEdit::Save => settings.services[index - 1] = draft,
                         ServiceEdit::Remove => {
                             settings.services.remove(index - 1);
@@ -183,19 +187,33 @@ impl Interface {
         }
     }
 
-    fn edit_service(&self, service: &mut Service, existing: bool) -> Result<ServiceEdit> {
+    fn edit_service(
+        &self,
+        service: &mut Service,
+        existing: bool,
+        bypass: bool,
+    ) -> Result<ServiceEdit> {
         let lang = self.language;
-        let mode = [
+        let mut mode = vec![
             tui!(lang, diagnose_only),
             tui!(lang, own_proxy),
             tui!(lang, own_direct),
         ];
+        if bypass {
+            mode.extend([tui!(lang, own_bypass), tui!(lang, own_direct_and_bypass)]);
+        }
         loop {
             self.screen(&display_text(&service.name))?;
-            let selected = if service.own_route {
-                1 + usize::from(service.allow_direct)
-            } else {
-                0
+            let selected = match (
+                service.own_route,
+                service.allow_direct,
+                bypass && service.allow_direct_bypass,
+            ) {
+                (false, _, _) => 0,
+                (true, false, false) => 1,
+                (true, true, false) => 2,
+                (true, false, true) => 3,
+                (true, true, true) => 4,
             };
             let mut choices = vec![
                 tui!(lang, save).to_owned(),
@@ -243,7 +261,8 @@ impl Interface {
                         if !service.own_route {
                             service.fixed_node = None;
                         }
-                        service.allow_direct = index == 2;
+                        service.allow_direct = matches!(index, 2 | 4);
+                        service.allow_direct_bypass = matches!(index, 3 | 4);
                     }
                 }
                 Some(5) => {

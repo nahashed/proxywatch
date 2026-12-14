@@ -76,8 +76,10 @@ impl Alert {
         let mut sections = vec![vec![Line::Heading(summary)], identity];
         let subscription_event = event.kind.starts_with("subscription_");
         if event.kind == "service_route" {
-            let label = |node: Option<&str>, direct: bool| {
-                if direct {
+            let label = |node: Option<&str>, direct: bool, bypass: bool| {
+                if bypass {
+                    words.direct_bypass.to_owned()
+                } else if direct {
                     words.direct.to_owned()
                 } else {
                     node.map_or_else(
@@ -86,8 +88,16 @@ impl Alert {
                     )
                 }
             };
-            let previous = label(event.from.as_deref(), event.service_was_direct);
-            let next = label(event.to.as_deref(), event.service_direct);
+            let previous = label(
+                event.from.as_deref(),
+                event.service_was_direct,
+                event.service_was_direct_bypass,
+            );
+            let next = label(
+                event.to.as_deref(),
+                event.service_direct,
+                event.service_direct_bypass,
+            );
             sections.push(vec![
                 Line::Field(
                     words.service,

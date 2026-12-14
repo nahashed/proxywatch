@@ -133,15 +133,18 @@ pub fn from_history(settings: &Settings, entry: &Event) -> Vec<Value> {
             );
         }
         "service_route" => {
-            let kind = if entry.to.is_none() && !entry.service_direct {
-                "service.outage"
-            } else {
-                "service.route.switched"
-            };
+            let kind =
+                if entry.to.is_none() && !entry.service_direct && !entry.service_direct_bypass {
+                    "service.outage"
+                } else {
+                    "service.route.switched"
+                };
             emit(
                 kind,
                 json!({"service":label(entry.service.as_deref()),"from":from,"to":to,
-                "direct":entry.service_direct,"was_direct":entry.service_was_direct}),
+                "direct":entry.service_direct,"was_direct":entry.service_was_direct,
+                "direct_bypass":entry.service_direct_bypass,
+                "was_direct_bypass":entry.service_was_direct_bypass}),
             );
         }
         kind @ ("subscription_updated"

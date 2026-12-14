@@ -340,11 +340,12 @@ fn check_routing(
         own_route: true,
         fixed_node: None,
         allow_direct: false,
+        allow_direct_bypass: false,
     }];
     let mut engine = Single::start(paths, settings, &nodes[..2])?;
     engine.select(Some(&nodes[0]))?;
-    assert!(engine.select_service(0, None, true).is_err());
-    engine.select_service(0, Some(&nodes[1]), false)?;
+    assert!(engine.select_service(0, None, true, false).is_err());
+    engine.select_service(0, Some(&nodes[1]), false, false)?;
     relay.set(Some(engine.route()))?;
     tunnel(front, &listeners[0])?;
     tunnel_to(front, "service.invalid:1", &listeners[1])?;
@@ -352,7 +353,7 @@ fn check_routing(
     forbidden(denied.local_addr()?)?;
     engine.sync(settings, &nodes[..3])?;
     probe(&engine, &nodes[2], &listeners[2])?;
-    engine.select_service(0, Some(&nodes[2]), false)?;
+    engine.select_service(0, Some(&nodes[2]), false, false)?;
     tunnel_to(front, "service.invalid:1", &listeners[2])?;
     tunnel(front, &listeners[0])?;
     engine.sync(settings, &nodes[..2])?;
@@ -370,7 +371,7 @@ fn check_routing(
     settings.services[0].allow_direct = true;
     let engine = Single::start(paths, settings, &nodes[..2])?;
     engine.select(Some(&nodes[0]))?;
-    engine.select_service(0, None, true)?;
+    engine.select_service(0, None, true, false)?;
     relay.set(Some(engine.route()))?;
     forbidden(denied.local_addr()?)?;
     Ok(())
@@ -451,6 +452,7 @@ fn xray_chain_updates_replace_only_the_dialer_and_keep_service_routes_scoped() -
             own_route: true,
             fixed_node: None,
             allow_direct: false,
+            allow_direct_bypass: false,
         }],
         ..Default::default()
     };
@@ -511,7 +513,7 @@ fn xray_chain_updates_replace_only_the_dialer_and_keep_service_routes_scoped() -
         assert!(engine.client(&chains[1 - i]).is_none());
         probe(&engine, chain, &origin)?;
         engine.select(Some(chain))?;
-        engine.select_service(0, Some(chain), false)?;
+        engine.select_service(0, Some(chain), false, false)?;
         tunnel(front, &origin)?;
         tunnel_to(front, "service.invalid:1", &origin)?;
         assert_eq!(engine.aliases.lock().unwrap().len(), 1);

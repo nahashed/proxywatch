@@ -480,6 +480,10 @@ pub struct Event {
     pub service_direct: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub service_was_direct: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub service_direct_bypass: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub service_was_direct_bypass: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -513,6 +517,7 @@ pub struct ServiceState {
     pub preferred: Option<String>,
     pub available: bool,
     pub direct: bool,
+    pub direct_bypass: bool,
     pub checked_at: u64,
 }
 

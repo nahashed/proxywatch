@@ -735,14 +735,17 @@ pub fn run(paths: &Paths) -> Result<()> {
         state.last_probe = None;
     }
     state.services.retain(|name, status| {
-        settings
-            .services
-            .iter()
-            .any(|service| service.name == *name && (!status.direct || service.allow_direct))
-            && status
-                .active
-                .as_deref()
-                .is_none_or(|node| settings.allows_node(node))
+        settings.services.iter().any(|service| {
+            service.name == *name
+                && (!status.direct || service.allow_direct && service.fixed_node.is_none())
+                && (!status.direct_bypass
+                    || service.allow_direct_bypass
+                        && settings.direct_bypass.is_some()
+                        && service.fixed_node.is_none())
+        }) && status
+            .active
+            .as_deref()
+            .is_none_or(|node| settings.allows_node(node))
     });
     state.restore_watch(&settings);
     let mut data = cached_subscription(paths, &settings)?;
@@ -821,6 +824,7 @@ pub fn run(paths: &Paths) -> Result<()> {
             draining.clear();
             active = None;
             pool.single = None;
+            reset_services = true;
             inventory_changed = true;
             probes.active = Instant::now() + Duration::from_secs(1);
             probes.reserves = probes.active;

@@ -97,6 +97,7 @@ macro_rules! tui_en {
     (single_required) => { "Rules and independent service routes require one Xray for all nodes. You can still add checks on the main route." };
     (route_proxy) => { "Main proxy" };
     (route_direct) => { "Direct" };
+    (route_direct_bypass) => { "Direct with DPI bypass" };
     (services_count) => { "Services · {}" };
     (rule_count) => { "{} · {}" };
     (rule_block) => { "Block" };
@@ -118,6 +119,8 @@ macro_rules! tui_en {
     (diagnose_only) => { "Check on main route only" };
     (own_proxy) => { "Own route via proxy" };
     (own_direct) => { "Own route, allow direct" };
+    (own_bypass) => { "Proxy, then direct with DPI bypass" };
+    (own_direct_and_bypass) => { "Proxy, then direct, then direct with DPI bypass" };
     (service_target) => { "Check URL · {}" };
     (service_interval) => { "Check every {} s" };
     (service_seconds) => { "Check interval in seconds" };

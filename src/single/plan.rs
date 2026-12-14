@@ -64,6 +64,7 @@ fn credentials() -> Result<ProxyAuth> {
 #[derive(Default)]
 pub(super) struct Plan {
     pub registry: Registry,
+    pub bypass: Option<(SocketAddr, ProxyAuth)>,
     pub inbounds: Vec<Value>,
     pub outbounds: Vec<Value>,
     pub rules: Vec<Value>,
@@ -146,6 +147,15 @@ impl Plan {
     }
 
     pub fn configure(&mut self, settings: &Settings, socket: &str) -> Result<(Route, Value)> {
+        if settings.services.iter().any(|s| s.allow_direct_bypass) {
+            let address = self.reserve()?;
+            let auth = credentials()?;
+            let mut probe = inbound("http", address.port(), Some(&auth), false);
+            probe["tag"] = json!("probe-direct-dpi");
+            self.inbounds.push(probe);
+            self.rules.push(json!({"type":"field","inboundTag":["probe-direct-dpi"],"outboundTag":"direct-dpi"}));
+            self.bypass = Some((address, auth));
+        }
         let mut tags = Vec::new();
         let mut endpoint = |protocol: &str, port: Option<u16>| -> Result<Option<SocketAddr>> {
             if port.is_none() {

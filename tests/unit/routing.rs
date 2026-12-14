@@ -9,6 +9,7 @@ fn example() -> Service {
         own_route: true,
         fixed_node: None,
         allow_direct: false,
+        allow_direct_bypass: false,
     }
 }
 

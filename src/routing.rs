@@ -41,6 +41,8 @@ pub struct Service {
     pub fixed_node: Option<String>,
     #[serde(default)]
     pub allow_direct: bool,
+    #[serde(default)]
+    pub allow_direct_bypass: bool,
 }
 
 pub fn requires_single(settings: &Settings) -> bool {
@@ -265,6 +267,10 @@ pub fn validate(settings: &Settings) -> Result<()> {
                 && (!service.allow_direct || service.own_route)
                 && (!service.own_route || !service.domains.is_empty()),
             message!(invalid_service_domains)
+        );
+        ensure!(
+            !service.allow_direct_bypass || (settings.direct_bypass.is_some() && service.own_route),
+            message!(service_needs_bypass)
         );
         Matches::parse(settings, &service.domains, true)?;
     }

@@ -33,7 +33,8 @@ pub struct Single {
     registry: Registry,
     route: Route,
     selected: Mutex<BTreeMap<String, String>>,
-    services: BTreeMap<usize, bool>,
+    services: BTreeMap<usize, (bool, bool)>,
+    bypass: Option<(SocketAddr, ProxyAuth)>,
     aliases: Mutex<BTreeMap<String, String>>,
     sessions: crate::relay::Sessions,
     binary: String,
@@ -67,6 +68,7 @@ impl Single {
             binary: settings.xray_binary.clone(),
             api,
             registry: plan.registry,
+            bypass: plan.bypass,
             route,
             selected: Mutex::new(BTreeMap::new()),
             services: settings
@@ -74,7 +76,9 @@ impl Single {
                 .iter()
                 .enumerate()
                 .filter(|(_, service)| service.own_route)
-                .map(|(index, service)| (index, service.allow_direct))
+                .map(|(index, service)| {
+                    (index, (service.allow_direct, service.allow_direct_bypass))
+                })
                 .collect(),
         };
         if let Some(pipe) = engine.child.stdout.take() {
@@ -203,13 +207,19 @@ impl Single {
         self.override_route("main", tag)
     }
 
-    pub fn select_service(&self, index: usize, node: Option<&Node>, direct: bool) -> Result<()> {
-        let allow_direct = *self
+    pub fn select_service(
+        &self,
+        index: usize,
+        node: Option<&Node>,
+        direct: bool,
+        bypass: bool,
+    ) -> Result<()> {
+        let (allow_direct, allow_bypass) = *self
             .services
             .get(&index)
             .context(message!(invalid_service_domains))?;
-        let tag = match (node, direct) {
-            (Some(node), false) => {
+        let tag = match (node, direct, bypass) {
+            (Some(node), false, false) => {
                 // Distinct dispatcher tags identify a service even when its node
                 // and the main route are identical. Install only on first use.
                 let base = self.registered(node)?;
@@ -230,8 +240,9 @@ impl Single {
                 self.sessions.target(&tag, Some(index), &node.name);
                 tag
             }
-            (None, true) if allow_direct => "direct".to_owned(),
-            (None, false) => "block".to_owned(),
+            (None, false, true) if allow_bypass => "direct-dpi".to_owned(),
+            (None, true, false) if allow_direct => "direct".to_owned(),
+            (None, false, false) => "block".to_owned(),
             _ => anyhow::bail!(message!(invalid_service_domains)),
         };
         self.override_route(&crate::routing::service_tag(index), tag)
@@ -296,7 +307,14 @@ impl Single {
     }
 
     pub fn client(&self, node: &Node) -> Option<Client> {
-        let (address, auth) = self.probe_endpoint(node)?;
+        Self::build_client(self.probe_endpoint(node)?)
+    }
+
+    pub fn bypass_client(&self) -> Option<Client> {
+        Self::build_client(self.bypass.clone()?)
+    }
+
+    fn build_client((address, auth): (SocketAddr, ProxyAuth)) -> Option<Client> {
         let proxy = authenticated_proxy(&format!("http://{address}"), Some(&auth)).ok()?;
         // Each blocking Client owns a runtime thread. Build only for the nodes
         // currently being checked instead of one per subscription entry.

@@ -31,6 +31,7 @@ AlertText {
     service_route: "Маршрут сервиса изменился",
     service: "Сервис",
     direct: "напрямую",
+    direct_bypass: "напрямую с обходом DPI",
     subscription_expiring: "Напоминание о сроке подписки",
     subscription_quota: "Достигнут порог расхода трафика",
     subscription_rejected: "Сервис подписки отклонил устройство",

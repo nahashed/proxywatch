@@ -66,7 +66,8 @@ pub fn summary(state: &crate::storage::State, configured: bool) -> Value {
         "updated_at": state.updated_at,
         "active_is_preferred": state.active.as_ref().zip(state.preferred.as_ref()).map(|(active, preferred)| active == preferred),
         "services": state.services.values().enumerate().map(|(index, service)| json!({
-            "index": index + 1, "available": service.available, "direct": service.direct, "checked_at": service.checked_at
+            "index": index + 1, "available": service.available, "direct": service.direct,
+            "direct_bypass": service.direct_bypass, "checked_at": service.checked_at
         })).collect::<Vec<_>>(),
         "active_sessions": state.nodes.keys().chain(state.active_sessions.keys()).collect::<std::collections::BTreeSet<_>>().into_iter().enumerate().map(|(index,name)|json!({"index":index+1,"count":state.active_sessions.get(name).copied().unwrap_or_default()})).collect::<Vec<_>>(),
         "failure_stage":state.nodes.values().enumerate().map(|(i,h)|json!({"index":i+1,"stage":h.failure_stage})).collect::<Vec<_>>(),

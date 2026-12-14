@@ -633,6 +633,29 @@ fn service_changes_render_the_route_and_escape_untrusted_labels() -> Result<()> 
                 .text()
                 .contains(&format!("{} → {}", words.direct, words.stopped))
         );
+        let bypass = Event {
+            service_direct_bypass: true,
+            ..blocked
+        };
+        let alert = Alert::from_event(&settings, &bypass, false)?;
+        assert!(
+            alert
+                .html()
+                .contains(&format!("{} → {}", words.direct, words.direct_bypass))
+        );
+        let restored = Event {
+            service_direct_bypass: false,
+            service_was_direct_bypass: true,
+            service_was_direct: false,
+            to: Some("B".into()),
+            ..bypass
+        };
+        let alert = Alert::from_event(&settings, &restored, false)?;
+        assert!(
+            alert
+                .text()
+                .contains(&format!("{} → B", words.direct_bypass))
+        );
     }
     Ok(())
 }

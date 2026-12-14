@@ -18,6 +18,7 @@ const PARALLELISM: usize = 4;
 enum Target {
     Node(usize),
     Direct,
+    DirectBypass,
 }
 
 #[derive(Default)]
@@ -25,10 +26,10 @@ struct Scan {
     preferred: Option<usize>,
     candidates: VecDeque<usize>,
     reserves: VecDeque<usize>,
-    allow_direct: bool,
+    fallbacks: VecDeque<Target>,
     pending: usize,
     best: Option<(Duration, usize)>,
-    direct: bool,
+    fallback: Option<Target>,
 }
 
 impl Scan {
@@ -67,7 +68,14 @@ impl Scan {
             scan.candidates.extend(scan.preferred);
             return scan;
         }
-        scan.allow_direct = service.allow_direct;
+        // These permissions are independent. Probe each fallback only after the previous
+        // candidate has failed, never in parallel with a tunnel or another fallback.
+        if service.allow_direct {
+            scan.fallbacks.push_back(Target::Direct);
+        }
+        if service.allow_direct_bypass && settings.direct_bypass.is_some() {
+            scan.fallbacks.push_back(Target::DirectBypass);
+        }
         // Warm checks need only the preferred node and, during failover, the active reserve.
         // A cold scan measures the entire permitted inventory before fixing the priority.
         if let Some(preferred) = scan.preferred {
@@ -96,7 +104,9 @@ impl Scan {
     fn finished(&self) -> bool {
         self.pending == 0
             && self.candidates.is_empty()
-            && (self.best.is_some() || self.reserves.is_empty() && !self.allow_direct)
+            && (self.best.is_some()
+                || self.fallback.is_some()
+                || self.reserves.is_empty() && self.fallbacks.is_empty())
     }
 
     fn take(&mut self) -> Option<Target> {
@@ -105,10 +115,9 @@ impl Scan {
         } else if self.pending == 0
             && self.best.is_none()
             && self.reserves.is_empty()
-            && self.allow_direct
+            && self.fallback.is_none()
         {
-            self.allow_direct = false;
-            Target::Direct
+            self.fallbacks.pop_front()?
         } else {
             return None;
         };
@@ -129,7 +138,7 @@ impl Scan {
                         self.best = Some((duration, i));
                     }
                 }
-                Target::Direct => self.direct = true,
+                Target::Direct | Target::DirectBypass => self.fallback = Some(target),
             }
         }
         self.advance();
@@ -140,8 +149,9 @@ impl Scan {
         let selected = self.best.map(|(_, i)| i);
         ServiceState {
             active: selected.map(name),
-            direct: self.direct,
-            available: selected.is_some() || self.direct,
+            direct: self.fallback == Some(Target::Direct),
+            direct_bypass: self.fallback == Some(Target::DirectBypass),
+            available: selected.is_some() || self.fallback.is_some(),
             checked_at: at,
             preferred: if own_route {
                 self.preferred.or(selected).map(name)
@@ -157,8 +167,11 @@ fn change(service: &Service, old: Option<&ServiceState>, new: &ServiceState) -> 
         return None;
     }
     let old = old?;
-    (old.active != new.active || old.direct != new.direct || old.available != new.available).then(
-        || Event {
+    (old.active != new.active
+        || old.direct != new.direct
+        || old.direct_bypass != new.direct_bypass
+        || old.available != new.available)
+        .then(|| Event {
             at: new.checked_at,
             kind: "service_route".into(),
             service: Some(service.name.clone()),
@@ -166,9 +179,10 @@ fn change(service: &Service, old: Option<&ServiceState>, new: &ServiceState) -> 
             to: new.active.clone(),
             service_direct: new.direct,
             service_was_direct: old.direct,
+            service_direct_bypass: new.direct_bypass,
+            service_was_direct_bypass: old.direct_bypass,
             ..Event::default()
-        },
-    )
+        })
 }
 
 struct Task {
@@ -317,7 +331,12 @@ impl Services {
                 && (slot.reapply || event.is_some() || previous.is_none())
                 && let Some(single) = single
             {
-                single.select_service(index, scan.best.map(|(_, i)| &nodes[i]), status.direct)?;
+                single.select_service(
+                    index,
+                    scan.best.map(|(_, i)| &nodes[i]),
+                    status.direct,
+                    status.direct_bypass,
+                )?;
             }
             events.extend(event);
             state.services.insert(service.name.clone(), status);
@@ -350,6 +369,7 @@ impl Services {
                     Some(session) if session.node == nodes[i] => Some(session.client.clone()),
                     _ => single.and_then(|s| s.client(&nodes[i])),
                 },
+                Target::DirectBypass => single.and_then(Single::bypass_client),
                 Target::Direct => Client::builder()
                     .no_proxy()
                     .redirect(Policy::none())

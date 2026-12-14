@@ -9,6 +9,7 @@ fn service() -> Service {
         own_route: true,
         fixed_node: None,
         allow_direct: false,
+        allow_direct_bypass: false,
     }
 }
 
@@ -116,9 +117,10 @@ fn route_loss_missing_engine_and_revoked_nodes_fail_closed() {
     let nodes = inventory();
     let settings = Settings {
         fixed_node: Some("C".into()),
-        ..Default::default()
+        ..bypass_settings()
     };
     let mut service = service();
+    service.allow_direct_bypass = true;
     service.allow_direct = true;
     let old = ServiceState {
         preferred: Some("B".into()),
@@ -153,13 +155,14 @@ fn route_loss_missing_engine_and_revoked_nodes_fail_closed() {
 #[test]
 fn diagnostics_only_use_the_active_session_without_service_override() {
     let mut service = service();
+    service.allow_direct_bypass = true;
     service.own_route = false;
     let nodes = inventory();
     let mut scan = Scan::new(
         &service,
         None,
         &nodes,
-        &Settings::default(),
+        &bypass_settings(),
         Some(&nodes[1]),
         false,
     );
@@ -250,10 +253,11 @@ fn completed_background_request_wakes_monitor_without_polling() -> Result<()> {
 
 #[test]
 fn pinned_service_never_uses_reserves_or_direct_on_failure() {
-    let settings = Settings::default();
+    let settings = bypass_settings();
     let nodes = inventory();
     let mut pinned = service();
     pinned.allow_direct = true;
+    pinned.allow_direct_bypass = true;
     pinned.fixed_node = Some("B".into());
     let scan = || Scan::new(&pinned, None, &nodes, &settings, Some(&nodes[0]), true);
     let healthy = finish(scan(), &nodes, [Some(1), Some(80), Some(5)]);
@@ -263,4 +267,93 @@ fn pinned_service_never_uses_reserves_or_direct_on_failure() {
     pinned.fixed_node = Some("missing".into());
     let missing = Scan::new(&pinned, None, &nodes, &settings, Some(&nodes[0]), true);
     assert!(missing.finished() && missing.best.is_none());
+}
+
+fn bypass_settings() -> Settings {
+    serde_json::from_value(serde_json::json!({
+        "direct_bypass": {"mode":"socks","socks":"127.0.0.1:988"}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn direct_bypass_is_last_and_never_runs_alongside_a_pending_probe() -> Result<()> {
+    let settings = bypass_settings();
+    let mut service = service();
+    service.allow_direct = true;
+    service.allow_direct_bypass = true;
+    let nodes = inventory();
+    let start = |old| Scan::new(&service, old, &nodes, &settings, Some(&nodes[0]), true);
+    let tunnel = finish(start(None), &nodes, [None, Some(50), None]);
+    assert_eq!(tunnel.active.as_deref(), Some("B"));
+    assert!(!tunnel.direct && !tunnel.direct_bypass);
+
+    let failed_tunnels = || {
+        let mut scan = start(Some(&tunnel));
+        for i in [1, 0, 2] {
+            assert_eq!(scan.take(), Some(Target::Node(i)));
+            scan.complete(Target::Node(i), None);
+        }
+        assert_eq!(scan.take(), Some(Target::Direct));
+        assert!(scan.take().is_none() && !scan.finished());
+        scan
+    };
+    let mut scan = failed_tunnels();
+    scan.complete(Target::Direct, Some(Duration::ZERO));
+    assert!(scan.finished() && scan.take().is_none());
+    let direct = scan.result(&nodes, true, 101);
+    assert!(direct.available && direct.direct && !direct.direct_bypass);
+
+    let mut scan = failed_tunnels();
+    scan.complete(Target::Direct, None);
+    assert!(!scan.finished());
+    assert_eq!(scan.take(), Some(Target::DirectBypass));
+    assert!(scan.take().is_none() && !scan.finished());
+    scan.complete(Target::DirectBypass, Some(Duration::ZERO));
+    assert!(scan.finished() && scan.take().is_none());
+    let bypass = scan.result(&nodes, true, 102);
+    assert!(bypass.available && bypass.direct_bypass && !bypass.direct);
+    assert!(bypass.active.is_none());
+    assert_eq!(bypass.preferred, tunnel.active);
+    let switched = change(&service, Some(&direct), &bypass).unwrap();
+    let dir = tempfile::tempdir()?;
+    let paths = crate::storage::Paths::resolve(Some(dir.path().to_owned()))?;
+    let mut state = State::default();
+    state.services.insert(service.name.clone(), bypass.clone());
+    state.history.push(switched);
+    paths.save_state(&mut state)?;
+    let state = paths.load_state()?;
+    assert!(state.services[&service.name].direct_bypass);
+    let restored = &state.history[0];
+    assert!(restored.service_was_direct && restored.service_direct_bypass);
+    assert!(!restored.service_direct && !restored.service_was_direct_bypass);
+    assert!(change(&service, Some(&bypass), &bypass).is_none());
+    let recovered = finish(start(Some(&bypass)), &nodes, [None, Some(10), None]);
+    let event = change(&service, Some(&bypass), &recovered).unwrap();
+    assert!(event.service_was_direct_bypass && !event.service_direct_bypass);
+    assert_eq!(event.to, tunnel.active);
+    Ok(())
+}
+
+#[test]
+fn bypass_requires_service_permission_and_configuration_and_cannot_enable_plain_direct() {
+    let nodes = inventory();
+    let start = |s: &Service, settings: &Settings| {
+        Scan::new(s, None, &nodes[..1], settings, Some(&nodes[0]), true)
+    };
+    let mut service = service();
+    let settings = bypass_settings();
+    let denied = finish(start(&service, &settings), &nodes, [None; 3]);
+    assert!(!denied.available);
+    service.allow_direct_bypass = true;
+    let missing = finish(start(&service, &Settings::default()), &nodes, [None; 3]);
+    assert!(!missing.available);
+    let mut scan = start(&service, &settings);
+    assert_eq!(scan.take(), Some(Target::Node(0)));
+    scan.complete(Target::Node(0), None);
+    assert_eq!(scan.take(), Some(Target::DirectBypass));
+    scan.complete(Target::DirectBypass, None);
+    assert!(scan.finished() && scan.take().is_none());
+    let failed = scan.result(&nodes, true, 103);
+    assert!(!failed.available && !failed.direct_bypass && !failed.direct);
 }

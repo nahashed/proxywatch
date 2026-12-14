@@ -33,6 +33,7 @@ pub struct AlertText {
     pub service_route: &'static str,
     pub service: &'static str,
     pub direct: &'static str,
+    pub direct_bypass: &'static str,
     pub subscription_expiring: &'static str,
     pub subscription_quota: &'static str,
     pub subscription_rejected: &'static str,

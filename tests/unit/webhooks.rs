@@ -111,6 +111,19 @@ fn events_publish_route_node_and_service_changes_without_private_panel_data() {
     let changed = from_history(&settings, &entry);
     assert_eq!(changed[0]["type"], "service.route.switched");
     assert_eq!(changed[0]["data"]["direct"], true);
+    entry.service_direct = false;
+    entry.service_was_direct = true;
+    entry.service_direct_bypass = true;
+    let changed = from_history(&settings, &entry);
+    assert_eq!(changed[0]["type"], "service.route.switched");
+    assert_eq!(changed[0]["data"]["direct_bypass"], true);
+    assert_eq!(changed[0]["data"]["was_direct"], true);
+    entry.service_was_direct = false;
+    entry.service_direct_bypass = false;
+    entry.service_was_direct_bypass = true;
+    let changed = from_history(&settings, &entry);
+    assert_eq!(changed[0]["type"], "service.outage");
+    assert_eq!(changed[0]["data"]["was_direct_bypass"], true);
     entry.subscription = Some(crate::subscription::Metadata {
         used_bytes: Some(100),
         announce: Some("private-canary".into()),
