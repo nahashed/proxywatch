@@ -76,6 +76,8 @@ macro_rules! text {
     (secure_transport) => { "Use TLS or REALITY for a public server" };
     (invalid_ss_key) => { "Invalid Shadowsocks 2022 key" };
     (invalid_hop_interval) => { "Hysteria2 port hopping requires an interval of at least five seconds" };
+    (randomized_fingerprint) => { "A randomized client fingerprint may cause connection failures on some networks" };
+    (missing_fingerprint) => { "TLS has no client fingerprint set. Some networks may block this connection" };
     (ignored_options) => { "Ignored unrecognized Mihomo options" };
     (required_string) => { "The {} field must contain a string" };
     (unsupported_mihomo_fields) => { "The profile contains unsupported Mihomo options" };

@@ -9,6 +9,49 @@ use std::net::IpAddr;
 #[path = "../data/xray-transports.rs"]
 mod transports;
 
+// Inspect only normalized client settings. A certificate pin is independent
+// of the TLS client fingerprint, and QUIC does not use this Xray option.
+pub fn warnings(outbound: &Value) -> Vec<crate::runtime_text::NodeError> {
+    let mut randomized = false;
+    let mut missing = false;
+    let mut inspect = |stream: &Value| {
+        let fp = match stream["security"].as_str() {
+            Some("tls") if stream["network"] != "hysteria" => {
+                let fp = stream["tlsSettings"]["fingerprint"]
+                    .as_str()
+                    .unwrap_or_default();
+                missing |= fp.is_empty();
+                fp
+            }
+            Some("reality") => stream["realitySettings"]["fingerprint"]
+                .as_str()
+                .unwrap_or_default(),
+            _ => return,
+        };
+        randomized |= fp.eq_ignore_ascii_case("randomized");
+    };
+    for hop in outbound
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(outbound))
+    {
+        let stream = &hop["streamSettings"];
+        inspect(stream);
+        let xhttp = &stream["xhttpSettings"];
+        if let Some(download) = xhttp.get("extra").unwrap_or(xhttp).get("downloadSettings") {
+            inspect(download);
+        }
+    }
+    let mut warnings = Vec::new();
+    if randomized {
+        warnings.push(node_error!(randomized_fingerprint));
+    }
+    if missing {
+        warnings.push(node_error!(missing_fingerprint));
+    }
+    warnings
+}
+
 pub fn validate_outbound(value: &Value) -> NodeResult<()> {
     let outbound = fields(value, &["protocol", "settings", "streamSettings"])?;
     let protocol = string(outbound, "protocol")?;

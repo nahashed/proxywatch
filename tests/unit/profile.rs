@@ -250,3 +250,32 @@ fn raw_profiles_cannot_read_files_redirect_traffic_or_expose_untrusted_values() 
         }
     }
 }
+
+#[test]
+fn fingerprint_warnings_cover_nested_streams_and_deduplicate_per_node() {
+    let tls = json!({"security":"tls","tlsSettings":{"fingerprint":""}});
+    let reality = json!({"security":"reality","realitySettings":{"fingerprint":"RaNdOmIzEd"}});
+    let chain = json!([
+        {"streamSettings":tls},
+        {"streamSettings":reality},
+        {"streamSettings":{"security":"tls","network":"xhttp","xhttpSettings":{"extra":{"downloadSettings":reality}}}}
+    ]);
+    assert_eq!(warnings(&chain).len(), 2);
+    for stream in [
+        json!({"security":"tls"}),
+        tls.clone(),
+        reality.clone(),
+        json!({"network":"xhttp","xhttpSettings":{"downloadSettings":tls}}),
+        json!({"network":"xhttp","xhttpSettings":{"extra":{"downloadSettings":reality}}}),
+    ] {
+        assert_eq!(warnings(&json!({"streamSettings":stream})).len(), 1);
+    }
+    for stream in [
+        json!({"network":"hysteria","security":"tls"}),
+        json!({"security":"tls","tlsSettings":{"fingerprint":"chrome"}}),
+        json!({"security":"reality"}),
+        json!({"security":"none"}),
+    ] {
+        assert!(warnings(&json!({"streamSettings":stream})).is_empty());
+    }
+}

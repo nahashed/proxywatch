@@ -76,6 +76,8 @@ macro_rules! text {
     (secure_transport) => { "Для публичного сервера требуется TLS или REALITY" };
     (invalid_ss_key) => { "Некорректный ключ Shadowsocks 2022" };
     (invalid_hop_interval) => { "Интервал смены портов Hysteria2 должен быть не менее пяти секунд" };
+    (randomized_fingerprint) => { "Случайный отпечаток клиента может мешать подключению в некоторых сетях" };
+    (missing_fingerprint) => { "В настройках TLS не задан отпечаток клиента. Некоторые сети могут блокировать такое подключение" };
     (ignored_options) => { "Неизвестные параметры Mihomo пропущены" };
     (required_string) => { "Требуется строковое поле {}" };
     (unsupported_mihomo_fields) => { "Профиль содержит неподдерживаемые параметры Mihomo" };

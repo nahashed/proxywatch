@@ -698,11 +698,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         state.skipped.clear();
     }
     if data.is_none() && !settings.manual_links.is_empty() {
-        data = Some(Subscription {
-            metadata: None,
-            nodes: subscription::manual_nodes(&settings)?,
-            skipped: Vec::new(),
-        });
+        data = Some(Subscription::from_manual(subscription::manual_nodes(
+            &settings,
+        )?));
     }
     let mut bootstrap = data.is_some()
         && !settings.subscription_url.is_empty()

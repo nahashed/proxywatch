@@ -160,7 +160,16 @@ proxies:
 "#;
     let parsed = parse(yaml)?;
     assert_eq!(parsed.nodes.len(), 10);
-    assert_eq!(parsed.skipped.len(), 2);
+    assert!(matches!(
+        parsed.skipped.as_slice(),
+        [
+            SkippedNode::Warning { index: 6, .. },
+            SkippedNode::Warning { index: 7, .. },
+            SkippedNode::Warning { index: 9, .. },
+            SkippedNode::Notice { index: 11, .. },
+            SkippedNode::Entry { index: 12, .. }
+        ]
+    ));
     for node in &parsed.nodes {
         let mut config = crate::config::private_config(node, Some(18080), None)?;
         if let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") {
@@ -301,5 +310,46 @@ fn manual_links_work_offline_and_all_origins_obey_hwid_rules() -> Result<()> {
     assert!(validate_sources(&settings).is_err());
     settings.fallback_subscription_urls = vec!["https://example.invalid/second".into()];
     validate_sources(&settings)?;
+    Ok(())
+}
+
+#[test]
+fn profile_warnings_retain_valid_links_without_leaking_secrets() -> Result<()> {
+    let settings = Settings {
+        manual_links: vec![
+            "trojan://private-canary@node.test:443?fp=randomized#First".into(),
+            "trojan://private-canary@node.test:443#Second".into(),
+            "trojan://private-canary@node.test:443?fp=chrome#Third".into(),
+        ],
+        ..Default::default()
+    };
+    let data = load(&settings)?;
+    assert_eq!(data.nodes.len(), 3);
+    assert!(matches!(
+        data.skipped.as_slice(),
+        [
+            SkippedNode::Warning { index: 1, .. },
+            SkippedNode::Warning { index: 2, .. }
+        ]
+    ));
+    for entry in &data.skipped {
+        assert_ne!(entry.text(Language::En), entry.text(Language::Ru));
+        assert!(!entry.text(Language::En).contains("private-canary"));
+        assert!(!entry.text(Language::Ru).contains("private-canary"));
+    }
+    assert_eq!(
+        data.nodes[0].outbound["streamSettings"]["tlsSettings"]["fingerprint"],
+        "randomized"
+    );
+    assert!(
+        data.nodes[1].outbound["streamSettings"]["tlsSettings"]
+            .get("fingerprint")
+            .is_none()
+    );
+    let saved: Subscription = serde_json::from_slice(&serde_json::to_vec(&data)?)?;
+    assert_eq!(
+        serde_json::to_value(&saved.skipped)?,
+        serde_json::to_value(&data.skipped)?
+    );
     Ok(())
 }

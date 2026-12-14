@@ -122,6 +122,8 @@ Proxywatch detects the format automatically. The menu and `configure --stdin` su
 - `fallback_subscription_urls` lists up to eight backup URLs. If the primary source fails or returns no usable nodes, Proxywatch tries the backups in order. If all sources fail, it retains the last working list for the same settings.
 - `subscription_user_agent` sets the User-Agent header. Use `null` to restore the default. For Remnawave Xray JSON, use a URL such as `https://example.invalid/<shortUuid>/json` or a subscription response rule based on User-Agent. With HWID enabled, use trusted HTTPS URLs only. Each origin gets its own automatic ID. A manual ID goes to every configured source.
 
+The menu and `GET /v1/nodes` warn about the `randomized` client fingerprint and TLS profiles without a client fingerprint. These settings can cause connection problems on some networks. Proxywatch keeps the profile and its settings unchanged. The missing fingerprint warning does not apply to Hysteria2.
+
 For an Xray object or array, Proxywatch imports one validated proxy outbound per profile. It ignores supplied listeners, DNS, and routing rules. It skips proxy chains and profiles that disable certificate checks. Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. VLESS Encryption can also protect the connection without TLS or REALITY. Hysteria2 supports Salamander and port hopping.
 
 Existing settings from 0.1.x through 0.5.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.

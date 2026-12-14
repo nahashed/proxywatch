@@ -139,7 +139,7 @@ fn inventory(entries: impl Iterator<Item = NodeResult<Node>>) -> Result<Subscrip
             require!(names.insert(node.name.clone()), duplicate_node);
             Ok(node)
         }) {
-            Ok(node) => result.nodes.push(node),
+            Ok(node) => result.push_node(node, index + 1),
             Err(reason) => result.skipped.push(SkippedNode::Entry {
                 index: index + 1,
                 reason,

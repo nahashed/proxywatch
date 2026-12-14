@@ -80,7 +80,14 @@ fn panel_json_uses_only_the_validated_proxy_and_rejects_unsafe_names() -> Result
         Format::Auto,
     )?;
     assert_eq!(result.nodes.len(), 1);
-    assert_eq!(result.skipped.len(), 2);
+    assert!(matches!(
+        result.skipped.as_slice(),
+        [
+            SkippedNode::Warning { index: 1, .. },
+            SkippedNode::Entry { index: 2, .. },
+            SkippedNode::Entry { index: 3, .. }
+        ]
+    ));
     assert!(!serde_json::to_string(&result)?.contains("private-canary"));
     let config = crate::config::private_config(&result.nodes[0], Some(10809), None)?;
     assert_eq!(config["outbounds"][0]["protocol"], "vless");

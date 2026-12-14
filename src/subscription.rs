@@ -78,6 +78,27 @@ impl std::fmt::Display for PanelNotices {
 impl std::error::Error for PanelNotices {}
 
 impl Subscription {
+    fn push_node(&mut self, node: Node, index: usize) {
+        self.skipped.extend(
+            crate::profile::warnings(&node.outbound)
+                .into_iter()
+                .map(|warning| SkippedNode::Warning { index, warning }),
+        );
+        self.nodes.push(node);
+    }
+
+    pub(crate) fn from_manual(nodes: Vec<Node>) -> Self {
+        let mut result = Self {
+            metadata: None,
+            nodes: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for (i, node) in nodes.into_iter().enumerate() {
+            result.push_node(node, i + 1);
+        }
+        result
+    }
+
     // Provider messages describe the last refresh, not the cached proxy inventory.
     pub fn take_notices(&mut self) -> Vec<String> {
         let mut notices = Vec::new();
@@ -239,11 +260,7 @@ pub fn load_via(settings: &Settings, route: Option<Route>) -> Result<Subscriptio
     let manual = manual_nodes(settings)?;
     if settings.subscription_url.is_empty() {
         ensure!(!manual.is_empty(), message!(invalid_subscription_url));
-        return Ok(Subscription {
-            metadata: None,
-            nodes: manual,
-            skipped: Vec::new(),
-        });
+        return Ok(Subscription::from_manual(manual));
     }
     let route = match settings.refresh_route {
         RefreshRoute::Direct => None,
@@ -270,12 +287,19 @@ pub fn load_via(settings: &Settings, route: Option<Route>) -> Result<Subscriptio
                     data.nodes.len() + manual.len() <= 512,
                     message!(subscription_node_limit)
                 );
-                for node in manual {
+                // Warnings share the source index of an accepted profile.
+                let offset = data.nodes.len()
+                    + data
+                        .skipped
+                        .iter()
+                        .filter(|item| !matches!(item, SkippedNode::Warning { .. }))
+                        .count();
+                for (i, node) in manual.into_iter().enumerate() {
                     ensure!(
                         !data.nodes.iter().any(|old| old.name == node.name),
                         message!(duplicate_node)
                     );
-                    data.nodes.push(node);
+                    data.push_node(node, offset + i + 1);
                 }
                 return Ok(data);
             }
@@ -403,7 +427,7 @@ fn parse_proxies(entries: impl Iterator<Item = NodeResult<Value>>) -> Result<Sub
                                 warning,
                             }),
                     );
-                result.nodes.push(node);
+                result.push_node(node, index + 1);
             }
             Err(reason) => result.skipped.push(SkippedNode::Entry {
                 index: index + 1,
