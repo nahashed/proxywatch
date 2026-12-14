@@ -520,3 +520,199 @@ fn xray_chain_updates_replace_only_the_dialer_and_keep_service_routes_scoped() -
     }
     Ok(())
 }
+
+fn tls_node(name: &str, port: u16) -> Node {
+    let mut profile = node(name, port);
+    profile.outbound["streamSettings"] = json!({"network":"raw","security":"tls","tlsSettings":{"serverName":"edge.invalid","fingerprint":"chrome"}});
+    profile
+}
+
+#[test]
+fn node_bypass_validates_settings_and_preserves_aliases() -> Result<()> {
+    let mut settings =
+        serde_json::from_str::<Settings>(r#"{"subscription_url":"https://panel.invalid/list"}"#)?;
+    assert!(settings.node_bypass.is_empty());
+    for (name, mode) in [
+        ("  ", "fragment"),
+        ("bad\nname", "fragment"),
+        ("https://secret.invalid", "fragment"),
+        ("A", "auto"),
+        ("A", "Fragment"),
+        ("A", "direct"),
+    ] {
+        settings.node_bypass = BTreeMap::from([(name.into(), mode.into())]);
+        assert!(settings.validate_for_save().is_err());
+    }
+    settings.node_bypass = BTreeMap::from([("A".into(), "fragment".into())]);
+    settings.engine_mode = crate::storage::EngineMode::PerNode;
+    assert!(settings.validate_for_save().is_err());
+    settings.engine_mode = crate::storage::EngineMode::Single;
+    settings.validate_for_save()?;
+    assert!(crate::routing::requires_single(&settings));
+    let mut manual = settings.clone();
+    manual.subscription_url.clear();
+    manual.manual_links = vec!["trojan://fixture@edge.invalid:443#a".into()];
+    assert!(manual.validate_for_save().is_err());
+    manual.manual_links = vec!["trojan://fixture@edge.invalid:443#A".into()];
+    manual.validate_for_save()?;
+    manual.manual_links = vec!["hy2://fixture@edge.invalid:443#A".into()];
+    assert!(manual.validate_for_save().is_err());
+    let plain = node("A", 443);
+    let mut udp = plain.clone();
+    udp.outbound = json!({"protocol":"hysteria","settings":{"address":"node.test","port":443,"version":2},
+        "streamSettings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"node.test","alpn":["h3"]},"hysteriaSettings":{"version":2,"auth":"fixture"}}});
+    let mut split = tls_node("A", 443);
+    split.outbound["streamSettings"]["network"] = json!("xhttp");
+    split.outbound["streamSettings"]["xhttpSettings"] =
+        json!({"downloadSettings":{"network":"xhttp","security":"tls"}});
+    for unsupported in [plain, udp, split] {
+        unsupported.validated_hops(settings.engine_mode)?;
+        assert!(
+            Plan::prepare(
+                &settings,
+                std::slice::from_ref(&unsupported),
+                &Registry::new()
+            )
+            .is_err()
+        );
+        let mut data =
+            crate::subscription::Subscription::from_manual(vec![unsupported, tls_node("a", 443)]);
+        fragment::filter(&settings, &mut data);
+        assert_eq!(data.nodes.len(), 1);
+        assert_eq!(data.nodes[0].name, "a");
+        assert!(matches!(
+            data.skipped.last(),
+            Some(crate::subscription::SkippedNode::Entry { index: 1, .. })
+        ));
+    }
+    let a = tls_node("A", 443);
+    let b = tls_node("a", 443);
+    assert_eq!(tag(&a), tag(&b));
+    let mut plan = Plan::prepare(&settings, &[a.clone(), b.clone()], &Registry::new())?;
+    assert_eq!(plan.registry.len(), 2);
+    let (_, config) = plan.configure(&settings, "/unused")?;
+    assert_eq!(config["outbounds"][0]["protocol"], "blackhole");
+    assert!(!config["routing"].to_string().contains("dial-node-"));
+    let standard = tag(&a).unwrap();
+    assert!(plan.registry[&standard].dialers.is_empty());
+    assert_eq!(
+        plan.registry[&format!("{standard}-fragment")].dialers.len(),
+        1
+    );
+    let mut chained = a.clone();
+    chained.outbound = json!([b.outbound, a.outbound]);
+    chained.outbound[1]["settings"]["vnext"][0]["address"] = json!("::1");
+    let plan = Plan::prepare(&settings, &[chained], &Registry::new())?;
+    assert_eq!(plan.outbounds[0]["settings"]["redirect"], "[::1]:443");
+    for pair in plan.outbounds.windows(2) {
+        assert_eq!(
+            pair[0]["tag"],
+            pair[1]["streamSettings"]["sockopt"]["dialerProxy"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn node_bypass_fragments_only_the_requested_alias_on_live_xray() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let settings = Settings {
+        xray_binary: binary.clone(),
+        node_bypass: BTreeMap::from([("A".into(), "fragment".into())]),
+        proxy_auth: Some(ProxyAuth {
+            username: "a".into(),
+            password: "b".into(),
+        }),
+        services: vec![crate::routing::Service {
+            name: "Example".into(),
+            check_url: "https://service.invalid/".into(),
+            interval_seconds: 60,
+            domains: vec!["domain:service.invalid".into()],
+            own_route: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let identity = rcgen::generate_simple_self_signed(vec!["edge.invalid".into()])?;
+    let pin = ring::digest::digest(&ring::digest::SHA256, identity.cert.der())
+        .as_ref()
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<String>();
+    let echo = TcpListener::bind((LOCAL, 0))?;
+    let tap = TcpListener::bind((LOCAL, 0))?;
+    let (reserved, backend) = crate::engine::reserve_port()?;
+    let mut selected = tls_node("A", tap.local_addr()?.port());
+    selected.outbound["streamSettings"]["tlsSettings"]["pinnedPeerCertSha256"] = json!(pin);
+    let mut other = selected.clone();
+    other.name = "a".into();
+    let nodes = [other, selected];
+    let config = json!({"log":{"loglevel":"none"},"inbounds":[{"protocol":"vless","listen":LOCAL,"port":backend.port(),
+        "settings":{"clients":[{"id":UUID}],"decryption":"none"},"streamSettings":{"security":"tls","tlsSettings":{
+        "certificates":[{"certificate":identity.cert.pem().lines().collect::<Vec<_>>(),"key":identity.signing_key.serialize_pem().lines().collect::<Vec<_>>()}]}}}],
+        "outbounds":[{"protocol":"freedom","settings":{"redirect":echo.local_addr()?.to_string(),"finalRules":[{"action":"allow","ip":[LOCAL]}]}}]});
+    let api = Api::new(&paths, &binary)?;
+    drop(reserved);
+    let _server = Server(api.launch(&config)?);
+    let mut engine = Single::start(&paths, &settings, &nodes)?;
+    let pid = engine.child.id();
+    let tap = std::sync::Arc::new(tap);
+    let front = engine.route().http.unwrap();
+    for step in 0..5 {
+        if step == 2 {
+            engine.sync(&settings, &nodes[..1])?;
+            assert!(engine.client(&nodes[1]).is_none());
+            engine.sync(&settings, &nodes)?;
+        }
+        let tap = tap.clone();
+        let worker = thread::spawn(move || -> Result<usize> {
+            let mut from = accept(&tap)?;
+            let mut to = connect(backend)?;
+            let header = read::<5>(&mut from)?;
+            assert_eq!(header[0], 22);
+            to.write_all(&header)?;
+            let mut client = from.try_clone()?;
+            let mut server = to.try_clone()?;
+            let upload = thread::spawn(move || {
+                let _ = std::io::copy(&mut client, &mut server);
+                let _ = server.shutdown(std::net::Shutdown::Write);
+            });
+            let _ = std::io::copy(&mut to, &mut from);
+            let _ = from.shutdown(std::net::Shutdown::Write);
+            upload.join().unwrap();
+            Ok(u16::from_be_bytes([header[3], header[4]]) as usize)
+        });
+        match step {
+            0 => probe(&engine, &nodes[0], &echo)?,
+            1 => probe(&engine, &nodes[1], &echo)?,
+            2 => {
+                engine.select(Some(&nodes[1]))?;
+                tunnel(front, &echo)?;
+            }
+            3 => {
+                engine.select(Some(&nodes[0]))?;
+                engine.select_service(0, Some(&nodes[1]), false, false)?;
+                tunnel_to(front, "service.invalid:1", &echo)?;
+            }
+            _ => {
+                let preflight = crate::engine::Engine::start(&settings, &nodes[1])?;
+                tunnel(preflight.route.http.unwrap(), &echo)?;
+            }
+        }
+        let length = worker.join().unwrap()?;
+        if step == 0 {
+            assert!(length > 200);
+        } else {
+            assert!(
+                (100..=200).contains(&length),
+                "first TLS record length {length}"
+            );
+        }
+    }
+    assert_eq!(engine.child.id(), pid);
+    Ok(())
+}

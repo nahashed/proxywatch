@@ -190,6 +190,7 @@ pub struct Settings {
     pub subscription_hwid: crate::subscription_identity::HwidMode,
     pub fixed_node: Option<String>,
     pub excluded_nodes: Vec<String>,
+    pub node_bypass: BTreeMap<String, String>,
     pub listen_address: IpAddr,
     pub proxy_auth: Option<ProxyAuth>,
     pub drain_seconds: u64,
@@ -246,6 +247,7 @@ impl Default for Settings {
             subscription_hwid: crate::subscription_identity::HwidMode::default(),
             fixed_node: None,
             excluded_nodes: Vec::new(),
+            node_bypass: BTreeMap::new(),
             listen_address: Ipv4Addr::LOCALHOST.into(),
             proxy_auth: None,
             drain_seconds: 600,
@@ -341,6 +343,15 @@ impl Settings {
                     .chain(&self.excluded_nodes)
                     .all(|name| crate::subscription::valid_node_name(name) && names.insert(name)),
             message!(invalid_node_selection)
+        );
+        ensure!(
+            self.node_bypass.len() <= 512
+                && self.node_bypass.iter().all(|(name, mode)| {
+                    crate::subscription::valid_node_name(name)
+                        && !name.contains("://")
+                        && mode == "fragment"
+                }),
+            message!(invalid_node_bypass)
         );
         ensure!(
             self.listen_address.is_loopback() || self.proxy_auth.is_some(),

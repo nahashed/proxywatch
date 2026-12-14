@@ -85,7 +85,11 @@ impl Plan {
     pub fn prepare(settings: &Settings, nodes: &[Node], existing: &Registry) -> Result<Self> {
         let mut plan = Self::default();
         for node in nodes {
-            let (tag, fingerprint) = identity(node)?;
+            let (mut tag, fingerprint) = identity(node)?;
+            let fragment = settings.node_bypass.contains_key(&node.name);
+            if fragment {
+                tag.push_str("-fragment");
+            }
             if let Some(probe) = plan.registry.get_mut(&tag) {
                 ensure!(
                     probe.fingerprint.as_ref() == fingerprint.as_ref(),
@@ -109,9 +113,14 @@ impl Plan {
                 continue;
             }
             let hops = node.validated_hops(settings.engine_mode)?;
-            let dialers = (1..hops.len())
+            let mut dialers = (1..hops.len())
                 .map(|index| format!("hop-{index}-{tag}"))
                 .collect::<Vec<_>>();
+            if fragment {
+                let name = format!("dial-{tag}");
+                plan.outbounds.push(super::fragment::dialer(node, &name)?);
+                dialers.push(name);
+            }
             // Install dependencies before their consumers, including on hot updates.
             for (index, hop) in hops.iter().enumerate().rev() {
                 let name = if index == 0 {

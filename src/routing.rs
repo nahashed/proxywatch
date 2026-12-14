@@ -46,7 +46,8 @@ pub struct Service {
 }
 
 pub fn requires_single(settings: &Settings) -> bool {
-    settings.direct_bypass.is_some()
+    !settings.node_bypass.is_empty()
+        || settings.direct_bypass.is_some()
         || settings.routing != Routing::default()
         || settings.services.iter().any(|s| s.own_route)
 }

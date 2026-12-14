@@ -760,6 +760,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     }
     let mut dns = subscription::doh::Resolver::new(&settings)?;
     if let Some(subscription) = &mut data {
+        crate::single::fragment::filter(&settings, subscription);
         dns.replace(&mut subscription.nodes);
     }
     let mut bootstrap = data.is_some()
@@ -914,6 +915,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                     paths.write("subscription.json", &cache)?;
                     let mut fresh = cache.data;
                     let failed = dns.failed.clone();
+                    crate::single::fragment::filter(&settings, &mut fresh);
                     dns.replace(&mut fresh.nodes);
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes)
                         || failed != dns.failed

@@ -1,4 +1,5 @@
 mod api;
+pub(crate) mod fragment;
 mod plan;
 
 use crate::{
@@ -186,13 +187,16 @@ impl Single {
 
     fn registered(&self, node: &Node) -> Result<String> {
         let (tag, hash) = identity(node)?;
-        ensure!(
-            self.registry
-                .get(&tag)
-                .is_some_and(|probe| probe.fingerprint.as_ref() == hash.as_ref()),
-            message!(xray_missing_node)
-        );
-        Ok(tag)
+        // Public tags identify profiles. Only the private registration differs
+        // between two aliases with different node_bypass settings.
+        [format!("{tag}-fragment"), tag]
+            .into_iter()
+            .find(|candidate| {
+                self.registry.get(candidate).is_some_and(|probe| {
+                    probe.fingerprint.as_ref() == hash.as_ref() && probe.names.contains(&node.name)
+                })
+            })
+            .context(message!(xray_missing_node))
     }
 
     pub fn select(&self, node: Option<&Node>) -> Result<()> {

@@ -77,6 +77,13 @@ impl Engine {
             settings.proxy_auth.as_ref(),
             settings.udp,
         )?;
+        // Port handover uses an isolated preflight process for a single profile.
+        if settings.node_bypass.contains_key(&node.name) {
+            let dialer = crate::single::fragment::dialer(node, "fragment")?;
+            config["outbounds"][0]["streamSettings"]["sockopt"] =
+                serde_json::json!({"dialerProxy":"fragment"});
+            config["outbounds"].as_array_mut().unwrap().push(dialer);
+        }
         crate::profile::adapt_udp_hop(&mut config, &settings.xray_binary);
         let proxy = match (http.or(mixed), socks) {
             (Some(addr), _) => format!("http://{addr}"),

@@ -199,8 +199,7 @@ pub fn validate_sources(settings: &Settings) -> Result<()> {
             message!(invalid_agent)
         );
     }
-    manual_nodes(settings)?;
-    Ok(())
+    crate::single::fragment::validate_manual(settings, &manual_nodes(settings)?)
 }
 
 fn addresses(settings: &Settings) -> impl Iterator<Item = &String> {
