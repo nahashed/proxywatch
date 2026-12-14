@@ -1,0 +1,181 @@
+/* Keep mdBook's native search, sidebar, keyboard shortcuts and theme switcher. */
+html:root {
+  --bg: var(--pw-bg);
+  --fg: var(--pw-text);
+  --mono-font: var(--pw-mono);
+  --page-padding: clamp(14px, 3vw, 40px);
+  --content-max-width: 780px;
+  --menu-bar-height: 56px;
+  --sidebar-bg: var(--pw-surface);
+  --sidebar-fg: var(--pw-muted);
+  --sidebar-active: var(--pw-accent);
+  --sidebar-spacer: var(--pw-line);
+  --sidebar-header-border-color: var(--pw-line);
+  --scrollbar: var(--pw-line);
+  --icons: var(--pw-muted);
+  --icons-hover: var(--pw-accent);
+  --copy-button-filter: invert(28%);
+  --copy-button-filter-hover: none;
+  --links: var(--pw-accent);
+  --inline-code-color: var(--pw-text);
+  --theme-popup-bg: var(--pw-surface);
+  --theme-popup-border: var(--pw-line);
+  --theme-hover: var(--pw-dim);
+  --table-border-color: var(--pw-line);
+  --table-header-bg: var(--pw-dim);
+  --table-alternate-bg: var(--pw-surface);
+  --searchbar-border-color: var(--pw-muted);
+  --searchbar-bg: var(--pw-surface);
+  --searchbar-fg: var(--pw-text);
+  --searchresults-header-fg: var(--pw-muted);
+  --searchresults-border-color: var(--pw-line);
+  --searchresults-li-bg: var(--pw-dim);
+  --search-mark-bg: var(--pw-green);
+  font-family: var(--pw-body);
+}
+
+html:is(.navy, .ayu, .coal) {
+  --copy-button-filter: invert(80%);
+  --copy-button-filter-hover: invert(100%);
+}
+
+body {
+  font-size: 1.7rem;
+  line-height: 1.6;
+}
+
+.content :is(p, ol, ul) { line-height: inherit; }
+.content li + li { margin-block-start: 0.6em; }
+.content :is(ol, ul) { padding-inline-start: 1.25em; }
+.content li::marker { color: var(--pw-accent); }
+.content a:not(.header) { text-decoration: underline; text-underline-offset: 0.18em; }
+.content a:hover { text-decoration-thickness: 2px; }
+
+main {
+  overflow-wrap: anywhere;
+}
+
+main :is(h1, h2, h3), .menu-title {
+  font-family: var(--pw-mono);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+
+main :is(h1, h2, h3) {
+  margin: 1.6em 0 0.65em;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+main h1 { margin-top: 0.8em; font-size: clamp(2.6rem, 3vw, 3.6rem); }
+main h2 { font-size: clamp(2rem, 2.3vw, 2.5rem); }
+main h3 { font-size: 1.9rem; }
+.content main a.header:hover { color: var(--pw-accent); }
+
+.pw-nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 16px 0 8px;
+  border-bottom: 1px solid var(--pw-line);
+  font: 600 1.4rem/1.4 var(--pw-mono);
+}
+
+.content .pw-nav a { display: inline-flex; align-items: center; min-height: 44px; }
+.content .pw-nav .pw-home { gap: 8px; text-decoration: none; color: var(--pw-text); }
+.content .pw-nav .pw-home:hover { color: var(--pw-accent); }
+.pw-version { color: var(--pw-muted); font-weight: 450; }
+.pw-language { margin-inline-start: auto; }
+
+.menu-title { font-size: 1.6rem; color: var(--pw-text); }
+#mdbook-menu-bar { border-bottom-color: var(--pw-line); }
+#mdbook-menu-bar .icon-button, #mdbook-menu-bar .right-buttons a {
+  width: 44px;
+  height: 44px;
+  display: inline-grid;
+  place-items: center;
+  align-self: center;
+  padding: 0;
+}
+#mdbook-menu-bar .fa-svg { font-size: 1.8rem; line-height: 1; padding: 0; }
+.right-buttons { display: flex; align-items: center; margin-inline: 4px; }
+.theme-popup { padding: 8px; border-radius: 8px; font-size: 1.6rem; }
+.theme-popup .theme { min-height: 40px; font-family: var(--pw-body); }
+.theme-popup .theme-selected { color: var(--pw-accent); font-weight: 650; }
+.theme-popup .theme-selected::before { content: none; }
+#mdbook-searchbar { font: 1.6rem var(--pw-body); border-radius: 6px; margin-top: 12px; }
+#mdbook-searchbar::placeholder { color: var(--pw-muted); opacity: 1; }
+mark { color: var(--pw-ink); }
+
+/* Preserve tab access to the native sidebar checkbox when its label is an icon. */
+#mdbook-sidebar-toggle-anchor {
+  display: block !important;
+  position: fixed;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+}
+#mdbook-sidebar-toggle-anchor:focus-visible ~ .page-wrapper #mdbook-sidebar-toggle {
+  outline: 3px solid var(--pw-focus);
+}
+html:not(.js) #mdbook-menu-bar button.icon-button { display: none; }
+#mdbook-sidebar-toggle-anchor:not(:checked) ~ .sidebar { visibility: hidden; }
+.sidebar { border-inline-end: 1px solid var(--pw-line); }
+.sidebar .sidebar-scrollbox { padding: 16px 12px; }
+.chapter { margin: 0; font-size: 1.5rem; }
+.chapter li.chapter-item { margin: 0 0 4px; }
+.chapter li a {
+  width: 100%;
+  padding: 10px 12px;
+  border-inline-start: 3px solid transparent;
+  border-radius: 4px;
+  line-height: 1.4;
+}
+.chapter li a:is(.active, :hover) { background-color: var(--pw-dim); }
+.chapter li a.active { border-inline-start-color: currentColor; font-weight: 650; }
+
+main code { font-variant-ligatures: none; }
+main :not(pre) > code.hljs, main :not(pre) > code {
+  padding: 0.08em 0.28em;
+  border-radius: 4px;
+  background: var(--pw-dim);
+  color: var(--pw-text);
+}
+
+main pre {
+  background: var(--pw-surface);
+  border: 1px solid var(--pw-line);
+  border-radius: 8px;
+}
+main pre > code.hljs, main pre > code {
+  padding: 16px 52px 16px 16px;
+  background: transparent;
+  color: var(--pw-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+main pre code span[class] { color: var(--pw-text); }
+main pre code :is(.hljs-attr, .hljs-string, .hljs-keyword) { color: var(--pw-accent); }
+main pre code :is(.hljs-number, .hljs-literal, .hljs-variable, .hljs-built_in) { color: var(--pw-focus); }
+main pre code .hljs-comment { color: var(--pw-muted); }
+main pre > .buttons { visibility: visible; opacity: 1; }
+main pre > .buttons button.clip-button {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-color: var(--pw-line);
+}
+main pre .buttons button:focus-visible { outline-offset: 0; }
+
+main table { width: 100%; table-layout: fixed; font-size: 1.55rem; }
+main table :is(thead th, td) { padding: 10px 12px; text-align: start; }
+
+@media (max-width: 620px) {
+  .menu-title { display: none; }
+  #mdbook-menu-bar { justify-content: space-between; }
+  main table :is(thead th, td) { padding: 6px; }
+  main table { font-size: 1.4rem; }
+  main pre > code.hljs, main pre > code { padding-inline-start: 10px; }
+}

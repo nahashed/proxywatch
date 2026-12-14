@@ -1,0 +1,45 @@
+English | [Русский](automation.ru.md) | [Quick start](quickstart.md)
+
+# CLI and API for scripts and agents
+
+Run these commands as the account that owns the configuration. Restrict access to files containing credentials.
+
+```sh
+proxywatch configure --stdin < settings.json
+proxywatch configure --stdin --merge < changes.json
+proxywatch status --json
+```
+
+A minimal settings file is `{"subscription_url":"https://example.invalid/subscription"}`. The first command writes a complete configuration and fills omitted fields with defaults. Use `--merge` to change selected fields in an existing configuration. Nested objects are merged and arrays are replaced. For example, `{"socks_port":null}` disables SOCKS5 while keeping the HTTP settings. Input is validated before saving. Restart a running daemon after changing settings from the CLI.
+
+## Read the current status
+
+`status --json` returns the latest saved snapshot, including node counts, the last update as a Unix timestamp, and pending alerts. JSON keys, values, and exit codes are independent of the interface language. Exit codes are `0` for success, `1` for a configuration or runtime error, and `2` for invalid command syntax.
+
+The `services` array reports `index`, `available`, `direct`, `direct_bypass` and `checked_at` (Unix seconds). The two direct flags identify the active exit. Both are false on a tunnel or during an outage. Indices start at 1 in the same name order as the status screen. The JSON omits service names and URLs.
+
+The `node_traffic` array lists available counters as `index`, `upload_bytes` and `download_bytes`. It omits node names. The index starts at 1 and follows the name order in **Nodes**. It can change when the list changes. The array is empty when counters are unavailable.
+
+The `subscription` object contains `title`, `used_bytes`, `total_bytes`, `expire_at` and `refill_at`. Both dates are Unix timestamps in seconds. Missing values, unlimited data and an open-ended expiry appear as `null`. If there is no metadata, `subscription` itself is `null`.
+
+If the provider returns a message such as “Subscription expired” in place of nodes, Proxywatch shows it on the status screen and keeps using the last valid list. The `status --json` command returns these messages in the `subscription_notices` array.
+
+## Local API and events
+
+The `select`, `refresh` and `events` commands talk to a running monitor. The API defaults to an owner-only `api.sock` with mode `0600` in the settings directory. If the socket is unavailable, the monitor prints a warning and keeps running. The `status --json` command reads SQLite even with the API disabled.
+
+```sh
+sock="${XDG_CONFIG_HOME:-$HOME/.config}/proxywatch/api.sock"
+curl --unix-socket "$sock" http://localhost/v1/nodes
+curl --unix-socket "$sock" -X POST http://localhost/v1/refresh
+curl --unix-socket "$sock" -N http://localhost/v1/events
+```
+
+- `GET /v1/status`, `/v1/nodes` and `/v1/endpoints` return the status, node inventory and listener addresses. `GET /v1/events` streams new events over SSE. Read the status again after reconnecting.
+- `POST /v1/route` accepts `{"node":"auto","persist":true}`. Replace `auto` with an exact node name to pin it. The selection lasts until restart by default. Use `--persist` in the CLI to save it. For a service with an independent route, use `POST /v1/services/{name}/route` with a URL-encoded name. If its pinned node goes down, the service waits for recovery.
+- `POST /v1/pause` temporarily pins the current main route, `/v1/resume` resumes automatic switching and `/v1/refresh` requests a subscription refresh. A `202` response confirms acceptance. Check the status or events for the result.
+- `POST /v1/check` accepts `{"url":"https://example.org/","node":"active"}`. Choose `active`, `all` or an allowed node name. The `results` array reports availability and latency. Commands have a 16 KiB body limit and a 60-second response timeout.
+
+Set `{"api":{"listen":null}}` to disable the API. For TCP use `{"api":{"listen":"127.0.0.1:19090","token_file":"/etc/proxywatch/api.token"}}`. Supply an absolute path to a regular file with mode `0600` and send `Authorization: Bearer <token>`. Generate a random token with a command such as `openssl rand -hex 32`. For Prometheus set a separate address such as `{"metrics_listen":"127.0.0.1:19091"}`. Local processes can read `GET /metrics` without a token. Labels use numeric indexes.
+
+For the full list of fields, responses and errors, see the [API reference](reference.md).

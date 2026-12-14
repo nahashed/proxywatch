@@ -1,4 +1,4 @@
-English | [Русский](zapret.ru.md) | [Proxywatch](../README.md)
+English | [Русский](zapret.ru.md) | [Quick start](quickstart.md)
 
 # Experimental direct routes with Xray and zapret
 
@@ -26,7 +26,7 @@ With a working subscription or node, adapt this example and save it as `changes.
 }
 ```
 
-Run `proxywatch configure --stdin --merge < changes.json` and restart the monitor. In **Settings → Routing and services**, services can now use this exit as their last fallback. The usual [routing rules](../README.md#routing-and-services) still restrict private destinations.
+Run `proxywatch configure --stdin --merge < changes.json` and restart the monitor. In **Settings → Routing and services**, services can now use this exit as their last fallback. The usual [routing rules](routing.md) still restrict private destinations.
 
 Check `proxywatch status --json` or `GET /v1/status`. A selected exit has `direct_bypass: true` and `direct: false`. History and notifications show both routes when a service switches. Service webhooks include `direct_bypass` and `was_direct_bypass`.
 
@@ -88,4 +88,18 @@ sudo nft list table inet proxywatch_zapret
 
 Check the counter after a marked request. For production, arrange for the rule and listener to start before Proxywatch on each boot. To undo this example, disable the exit, restart Proxywatch, remove only the example table with `sudo nft delete table inet proxywatch_zapret`, then stop the dedicated listener.
 
-The zapret examples follow upstream documentation and have not been tested with live zapret processes. Proxywatch does not install zapret, change firewall rules or select strategies. Test the combination on your network.
+## What happened on two Linux servers?
+
+We downloaded the same 287,931-byte public archive from Telegram three times per path on each of two Debian LXC containers. We used Proxywatch 1.0.1 and Xray 26.11.9. With a working REALITY tunnel, Telegram stayed on that tunnel even when we enabled `allow_direct_bypass`. To measure the individual fallback paths we sent requests through their isolated probe listeners.
+
+- **REALITY** finished all three transfers on each server. Median elapsed time and throughput were 2.33 s and 124 kB/s on the first, 3.04 s and 95 kB/s on the second.
+- **Direct** timed out before the transfer on every attempt after about 7 s. **Fragment** and **nfqws2 1.0.9** reached the 8 s connection deadline every time. The queue counters recorded 30 packets per server.
+- **tpws 72.13** completed no downloads. The median time to failure was 0.05 s on the first server and 8 s on the second. A separate control request through tpws also failed on the second server, so that result cannot isolate a Telegram issue.
+
+These numbers describe one network. A timeout gives no download speed. Repeat the test with a file your application actually needs. A service check accepts a successful or redirect response as soon as the headers arrive. A slow response body can still look healthy. The separate `volume_check` tests nodes, not the speed of direct service routes.
+
+In unprivileged LXC, the host needs the queue modules for nfqws2. Choose a mapped UID and GID for zapret and make its Lua files readable by that account. Proxywatch leaves installation, firewall rules and strategy selection to the administrator.
+
+## Manual fragmentation for one node
+
+**For one tunnel**, set `{"node_bypass":{"Example exit":"fragment"}}` using the exact, case-sensitive node name. This splits the first physical hop’s TLS or REALITY handshake over TCP. Hysteria2 and XHTTP with `downloadSettings` are unsupported. Fragmentation can disrupt a working tunnel. Proxywatch never enables it automatically.

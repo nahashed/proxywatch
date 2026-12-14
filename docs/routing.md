@@ -1,0 +1,58 @@
+English | [Русский](routing.ru.md) | [Quick start](quickstart.md)
+
+# Routing by node and service
+
+## Route selection
+
+While Proxywatch is running, choose **Select a node** in the main menu or run `pwch select "Node name"`. With open connections on other nodes, you can let them finish within `drain_seconds`, close them immediately or cancel. Automatic selection (`pwch select auto`) needs no confirmation. The menu saves the choice. Add `--persist` in the CLI to keep it across restarts.
+
+For scripts, pass `--keep-sessions` or `--close-sessions`. Without a flag or a terminal, a busy selection leaves the route unchanged, writes a JSON error to stderr and exits with code 1. In `status --json`, each `active_sessions` entry has an `index` and a `count`. The list includes nodes still finishing connections.
+
+Both route endpoints accept `"sessions":"keep"` or `"sessions":"close"`. Omitting it when a decision is required returns HTTP 409 with `error` set to `sessions_choice_required`, the number of affected connections in `active_sessions` and the available `choices`. A service selection affects only connections for that service. A main pin limits independent services to the same node. Conflicting pins return `conflicting_pins`. `GET /v1/nodes` reports `active_sessions` for each node.
+
+In **Settings → Route selection**, use all nodes, exclude specific nodes from automatic selection, or pin a single node. For example, exclude a regional exit to keep failover across the remaining nodes. A pinned route waits for that node to recover if it fails. Selections persist across subscription refreshes and match exact node names.
+
+The same options are available through `configure --stdin --merge`. Substitute the name from your subscription.
+
+```sh
+printf '%s\n' '{"fixed_node":null,"excluded_nodes":["Example exit"]}' | proxywatch configure --stdin --merge
+printf '%s\n' '{"fixed_node":"Preferred exit","excluded_nodes":[]}' | proxywatch configure --stdin --merge
+```
+
+## Routing and services
+
+Open **Settings → Routing and services**. By default, all client connections use the main proxy. If the shared Xray cannot start, forwarding stops to keep the rules in force. **If the main route has no working nodes, forwarding also stops for direct destinations and services.**
+
+For example, an app can use one proxy port to reach a private API directly, block telemetry and reach OpenAI through a separately checked node. Save the following example as `changes.json`, substitute your destinations and run `proxywatch configure --stdin --merge < changes.json`. This replaces the listed rule arrays and services. Restart the monitor after saving.
+
+```json
+{
+  "engine_mode": "single",
+  "routing": {
+    "default": "proxy",
+    "block": ["domain:telemetry.example.org"],
+    "proxy": ["full:external.example.org"],
+    "direct": ["10.20.30.40", "domain:billing.example.org"]
+  },
+  "services": [
+    {
+      "name": "OpenAI",
+      "check_url": "https://openai.com/",
+      "interval_seconds": 300,
+      "domains": ["domain:openai.com", "domain:chatgpt.com", "domain:oaistatic.com", "domain:oaiusercontent.com"],
+      "own_route": true,
+      "allow_direct": false
+    }
+  ]
+}
+```
+
+**Rule order.** The first matching rule wins. Proxywatch checks `block`, then independent services in configuration order, then `proxy`, then `direct`. Unmatched connections follow `routing.default` (`proxy` or `direct`). A direct connection exposes the server’s IP to the destination. To reach a private address directly, list its IP or CIDR in `routing.direct`. Grant access only to networks your proxy clients should reach.
+
+- Match a hostname and its subdomains with `domain:`, or an exact hostname with `full:`. Other domain prefixes include `keyword:`, `regexp:` and `geosite:`. The client must pass the hostname to the proxy for domain rules to match. Use `socks5h://` with curl. Xray checks the full syntax of regular expressions when it starts.
+- Global rules also accept IP addresses, CIDR ranges, `geoip:` and ports such as `port:443` or `port:8000-8099`. Each entry is a separate match. For `geoip:` or `geosite:`, set `geo_dir` to the absolute path of a directory containing the corresponding `geoip.dat` or `geosite.dat` file.
+
+**Service checks.** Add up to 16 services with distinct names. Choose OpenAI, Claude, Gemini, Telegram, YouTube or Instagram to start with suggested domains, or enter your own. Each service has a check URL and an interval in seconds. The status screen shows the last result and selected route. Route changes appear in history and go to your configured notification channels.
+
+- With `own_route: false`, Proxywatch checks the main node without changing traffic routing. Existing `diagnostic_urls` still work.
+- With `own_route: true`, the service needs at least one domain rule. Proxywatch chooses a preferred node for this service, switches to a working backup when needed and returns when the preferred node recovers. Set `allow_direct` to `true` only if Proxywatch may try a direct connection when all eligible nodes fail the service check.

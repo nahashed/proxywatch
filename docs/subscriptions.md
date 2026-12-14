@@ -1,0 +1,48 @@
+English | [Русский](subscriptions.ru.md) | [Quick start](quickstart.md)
+
+# Subscriptions and node links
+
+Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), and Hysteria2. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
+
+In **Settings → Subscription and node links**, you can add nodes one at a time, with or without a subscription. Give each node a unique name. The menu hides the links as you enter them. Keep your settings file and subscription cache private.
+
+Proxywatch detects the format automatically. The menu and `configure --stdin` support the following options.
+
+- `subscription_format` accepts `auto`, `mihomo` (YAML with a `proxies` array), `xray-json`, or `links` (plain text or Base64, one link per line).
+- `manual_links` adds an array of `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, or `hy2://` links. Leave `subscription_url` empty to use only manual nodes.
+- `fallback_subscription_urls` lists up to eight backup URLs. If the primary source fails or returns no usable nodes, Proxywatch tries the backups in order. If all sources fail, it retains the last working list for the same settings.
+- `subscription_user_agent` sets the User-Agent header. Use `null` to restore the default. For Remnawave Xray JSON, use a URL such as `https://example.invalid/<shortUuid>/json` or a subscription response rule based on User-Agent. With HWID enabled, use trusted HTTPS URLs only. Each origin gets its own automatic ID. A manual ID goes to every configured source.
+
+The menu and `GET /v1/nodes` warn about the `randomized` client fingerprint and TLS profiles without a client fingerprint. These settings can cause connection problems on some networks. Proxywatch keeps the profile and its settings unchanged. The missing fingerprint warning does not apply to Hysteria2.
+
+A profile with certificate verification disabled (`skip-cert-verify: true` or `allowInsecure: true`) is skipped. If a Remnawave panel loses certificate pinning when it converts to Mihomo, ask the provider for Xray JSON or use its `/json` URL. Confirm that the returned profile verifies the certificate.
+
+For an Xray object or array, Proxywatch selects one proxy per profile. It also imports up to seven additional proxies linked by `streamSettings.sockopt.dialerProxy` in the same profile. Proxywatch validates every hop and skips the entire chain if a tag is missing, ambiguous or cyclic, or a hop disables certificate checks. Proxywatch ignores the provider’s listeners, DNS and routing rules.
+
+Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. VLESS Encryption can also protect the connection without TLS or REALITY. Hysteria2 supports Salamander and port hopping.
+
+## Device identification
+
+For providers that require device identification, set `subscription_hwid` to `true` for an automatic ID scoped to the provider origin and derived from the Linux machine ID or a persistent local seed on Android and macOS, or to a custom string such as `"my-x-hwid-01"`. Automatic IDs are 64 hexadecimal characters (HMAC-SHA256). A custom ID accepts 10 to 64 ASCII letters, digits, hyphens, or equals signs. Use custom values where you have permission to assign the identifier.
+
+HWID is off by default. Enabling it sends `x-hwid`, the OS (`x-device-os`), its version when available (`x-ver-os`) and the device model (`x-device-model`) to each configured subscription source over HTTPS. **The device model defaults to the installation name.** Set `device_model` to a different label before enabling HWID if you prefer to keep that name private.
+
+## Subscription updates and alerts
+
+After adding a subscription URL, open **Settings → Subscription and node links → Subscription updates and alerts**. The status screen shows the plan name, data usage and limit, expiry date, next data reset and notices when the provider supplies them.
+
+Use `refresh_route` to choose how Proxywatch downloads the subscription. This setting affects only subscription requests.
+
+- `auto` (default) tries the active proxy first. It can connect directly if no route is active or the download fails.
+- `direct` always connects directly to the provider.
+- `proxy` requires a working route and never connects directly. To start in this mode, add a working node to `manual_links` or keep a valid cached node list for this subscription. Without either, Proxywatch cannot fetch the first list.
+
+By default, Proxywatch reads `profile-update-interval` in hours and limits the interval to between 5 minutes and 30 days. If the header is missing or `honor_profile_update_interval` is `false`, it uses `refresh_seconds`.
+
+Subscription alerts arrive separately from node summaries. They use the same delivery interval and channels. By default, Proxywatch warns you a week, three days and one day before expiry and at 80% and 95% of your data limit. If usage jumps from 75% to 97% between updates, only the 95% alert fires. The same rule applies to expiry reminders. Proxywatch also alerts you when the provider posts a new notice or rejects the device.
+
+These are the default thresholds for `configure --stdin --merge`. Each list accepts up to 32 distinct integers (1–3650 days or 1–100 percent). Set either list to `[]` to disable that type of reminder.
+
+```json
+{"subscription_alerts":{"expire_days":[7,3,1],"traffic_percent":[80,95]}}
+```

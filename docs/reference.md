@@ -1,4 +1,4 @@
-English | [Русский](reference.ru.md) | [Setup and examples](../README.md)
+English | [Русский](reference.ru.md) | [Quick start](quickstart.md)
 
 # Proxywatch 1.x configuration and API v1
 
@@ -45,7 +45,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 
 ## status --json
 
-The CLI reads the latest saved snapshot even when the daemon is offline. Exit codes are 0 for success, 1 for runtime or validation errors and 2 for invalid command syntax. An unconfigured directory returns this object.
+The CLI reads the latest saved snapshot even when the daemon is offline. If the monitor no longer holds the service lock, a previously live status becomes `stopped`. The other fields describe the last snapshot. Exit codes are 0 for success, 1 for runtime or validation errors and 2 for invalid command syntax. An unconfigured directory returns this object.
 
 ```json
 {
