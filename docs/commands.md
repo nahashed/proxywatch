@@ -8,8 +8,9 @@ The main menu lets you start the monitor or stop a running instance after confir
 | --- | --- |
 | Open the terminal menu | `proxywatch` or `pwch` |
 | Stop the instance for the current configuration | `pwch stop` |
-| Pin a node until restart | `pwch select "Node name"` |
+| Pin a node temporarily | `pwch select "Node name"` |
 | Restore automatic selection and save it | `pwch select auto --persist` |
+| Apply saved settings to the running monitor | `pwch reload` |
 | Request a subscription refresh | `pwch refresh` |
 | Watch live events in JSON Lines format | `pwch events` |
 | Run the monitor in the current terminal | `proxywatch run` |
@@ -21,6 +22,8 @@ The main menu lets you start the monitor or stop a running instance after confir
 ## Settings
 
 Reopen `proxywatch` to change settings, view skipped subscription entries, or inspect events. The default data directory is `~/.config/proxywatch` (or `$XDG_CONFIG_HOME/proxywatch`). Use `--directory PATH` for a separate instance.
+
+Use `pwch reload` after editing `settings.json`. Use `pwch refresh` when only the provider’s node list has changed. A reload restores the pins saved in the file. Use `pwch select "Node name" --persist` to keep a manual choice.
 
 See the [1.x settings and API v1 reference](reference.md) for defaults, compatibility guarantees and examples of machine-readable responses.
 

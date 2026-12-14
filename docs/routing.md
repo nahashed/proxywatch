@@ -4,7 +4,7 @@ English | [Русский](routing.ru.md) | [Quick start](quickstart.md)
 
 ## Route selection
 
-While Proxywatch is running, choose **Select a node** in the main menu or run `pwch select "Node name"`. With open connections on other nodes, you can let them finish within `drain_seconds`, close them immediately or cancel. Automatic selection (`pwch select auto`) needs no confirmation. The menu saves the choice. Add `--persist` in the CLI to keep it across restarts.
+While Proxywatch is running, choose **Select a node** in the main menu or run `pwch select "Node name"`. With open connections on other nodes, you can let them finish within `drain_seconds`, close them immediately or cancel. Automatic selection (`pwch select auto`) needs no confirmation. The menu saves the choice. Add `--persist` in the CLI to keep it across reloads and restarts.
 
 For scripts, pass `--keep-sessions` or `--close-sessions`. Without a flag or a terminal, a busy selection leaves the route unchanged, writes a JSON error to stderr and exits with code 1. In `status --json`, each `active_sessions` entry has an `index` and a `count`. The list includes nodes still finishing connections.
 
@@ -23,7 +23,7 @@ printf '%s\n' '{"fixed_node":"Preferred exit","excluded_nodes":[]}' | proxywatch
 
 Open **Settings → Routing and services**. By default, all client connections use the main proxy. If the shared Xray cannot start, forwarding stops to keep the rules in force. **If the main route has no working nodes, forwarding also stops for direct destinations and services.**
 
-For example, an app can use one proxy port to reach a private API directly, block telemetry and reach OpenAI through a separately checked node. Save the following example as `changes.json`, substitute your destinations and run `proxywatch configure --stdin --merge < changes.json`. This replaces the listed rule arrays and services. Restart the monitor after saving.
+For example, an app can use one proxy port to reach a private API directly, block telemetry and reach OpenAI through a separately checked node. Save the following example as `changes.json`, substitute your destinations and run `proxywatch configure --stdin --merge < changes.json`. This replaces the listed rule arrays and services. Run `pwch reload` to apply the rules.
 
 ```json
 {

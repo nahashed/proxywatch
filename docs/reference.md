@@ -6,7 +6,7 @@ The documented settings, JSON status fields and HTTP v1 operations are stable wi
 
 ## settings.json
 
-`proxywatch configure --stdin` reads one JSON object and replaces the saved configuration after validation. Unknown settings are errors. With `--merge`, nested objects merge recursively, arrays replace entire arrays and `null` clears nullable fields. Restart the monitor after editing. Protect this file like a password.
+`proxywatch configure --stdin` reads one JSON object and replaces the saved configuration after validation. Unknown settings are errors. With `--merge`, nested objects merge recursively, arrays replace entire arrays and `null` clears nullable fields. Run `pwch reload` to apply saved changes. Protect this file like a password.
 
 This is the saved configuration for three explicit inputs, `instance_name`, `subscription_url` and `xray_binary`. All other fields show defaults. The name normally comes from the hostname, with `Proxywatch` as fallback. The executable defaults to an installed Xray or `xray` on PATH. Supply a real subscription URL or leave it empty and supply `manual_links`.
 
@@ -43,6 +43,14 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 - **Experimental Linux TUN.** `tun` takes `{name, gateway, routes}`. Use an unused interface name, one interface CIDR per address family in `gateway` and explicit non-overlapping network CIDRs of the same families in `routes`. Startup requires access to `/dev/net/tun`, `CAP_NET_ADMIN` for Proxywatch and Xray, a common uplink and no route conflicts. Keep a proxy listener enabled.
 - **Notifications.** Choose `summary` or `changes`. Telegram needs `{token, chat_id}` as strings. SMTP needs `{host, port, from, to, username, password}`. Leave both credentials empty for anonymous delivery. Up to 16 webhooks accept `{url, secret, events, route}`. An omitted or empty event list selects all. Delivery defaults to `direct` and can use `proxy`.
 
+### Reloading settings
+
+`proxywatch reload`, `POST /v1/reload` and `SIGHUP` tell the monitor to reread `settings.json`. The monitor applies the whole file or keeps its previous configuration. A rejected reload leaves the edited file on disk. Connections on unchanged routes stay open.
+
+You can change routing, services, node pins and exclusions, subscription sources, check URLs and intervals, `volume_check`, backoff, connection pacing, notifications and webhooks while running. A service can change `allow_direct_bypass` when the exit is already configured.
+
+**Restart required** for changes to `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `tun`, `geo_dir`, `direct_bypass` or `xray_binary`. See the [CLI example](automation.md) for handling a rejected reload.
+
 ## status --json
 
 The CLI reads the latest saved snapshot even when the daemon is offline. If the monitor no longer holds the service lock, a previously live status becomes `stopped`. The other fields describe the last snapshot. Exit codes are 0 for success, 1 for runtime or validation errors and 2 for invalid command syntax. An unconfigured directory returns this object.
@@ -69,22 +77,23 @@ The default socket is `api.sock` in the settings directory (0600). Set `api.list
 ### Reads
 
 - `GET /v1/status` returns the current summary plus nullable `active` and `preferred` names. The API filters sensitive labels and may omit the subscription title.
-- `GET /v1/nodes` returns `nodes` with `index`, `name`, `tag`, `active_sessions`, `retry_at`, `failure_stage`, `available`, `latency_ms`, `upload_bytes` and `download_bytes`. Unknown values can be null. Entries in `skipped` have a source index and a reason or warning.
+- `GET /v1/nodes` returns `nodes` with `index`, `name`, `tag`, `active_sessions`, `retry_at`, `failure_stage`, `available`, `latency_ms`, `upload_bytes` and `download_bytes`. Unknown values can be null. Entries in `skipped` contain `index` and either `reason` or `warning`. For Mihomo profiles with `skip-cert-verify: true`, `reason` explains why the node was skipped and suggests `/json` for Remnawave.
 - `GET /v1/endpoints` returns `endpoints` with `protocol` (`http`, `socks5`, `mixed`), `address`, `port`, `auth_required`, `temporary` and `until`.
 - `GET /v1/events` streams new events over SSE. Each data record contains `id`, `type`, `at`, `instance` and `data`. Refresh status after reconnecting. There is no replay.
 
 ### Commands and errors
 
-Use a JSON object up to 16 KiB without query parameters. An empty body means `{}`. Commands other than checks return HTTP 202 with `accepted: true`. Verify the outcome with status or events.
+Use a JSON object up to 16 KiB without query parameters. An empty body means `{}`. Commands other than `check` and `reload` return HTTP 202 with `accepted: true`. Verify the outcome with status or events.
 
+- `POST /v1/reload` takes only `{}` or an empty body. HTTP 200 returns `reloaded: true`. Invalid settings return 400 `invalid_settings`. HTTP 409 `restart_required` lists the changed fields that require a restart in `fields`. HTTP 409 `reload_failed` means the monitor could not apply the configuration, for example because the new source was unavailable.
 - `POST /v1/refresh`, `POST /v1/pause` and `POST /v1/resume` take `{}` to refresh sources, hold the current main node or resume selection.
 - `POST /v1/route` and `POST /v1/services/{name}/route` accept `{"node":"Example","persist":false,"sessions":"keep"}`. Percent-encode the UTF-8 service name. Use `auto` to clear a pin. Persistence defaults to false. Choose `keep` or `close` for affected connections. Omitting the choice when required returns 409 with `sessions_choice_required`, `active_sessions` and `choices`, leaving the route unchanged.
 - `POST /v1/check` accepts `{"node":"active","url":"https://example.org/"}`. Use `active`, `all` or an eligible node name. HTTP 200 returns `results` with `node`, `available` and nullable `latency_ms`.
 
 JSON replies include `schema_version: 1`. Errors include a machine-readable `error` code.
 
-- 400 `invalid_json`, `invalid_request`, `invalid_url`, `unexpected_query`
+- 400 `invalid_settings`, `invalid_json`, `invalid_request`, `invalid_url`, `unexpected_query`
 - 401 `unauthorized`, 404 `not_found`, `unknown_node`, `unknown_service`, 405 `method_not_allowed`
 - 408 `request_timeout`, 413 `body_too_large`
-- 409 `sessions_choice_required`, `conflicting_pins`, `no_route`, `save_failed`, `node_backoff`, `route_unavailable`, `busy`
+- 409 `restart_required`, `reload_failed`, `sessions_choice_required`, `conflicting_pins`, `no_route`, `save_failed`, `node_backoff`, `route_unavailable`, `busy`
 - 503 `busy`, `unavailable`, 504 `command_timeout`

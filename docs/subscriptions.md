@@ -15,7 +15,7 @@ Proxywatch detects the format automatically. The menu and `configure --stdin` su
 
 The menu and `GET /v1/nodes` warn about the `randomized` client fingerprint and TLS profiles without a client fingerprint. These settings can cause connection problems on some networks. Proxywatch keeps the profile and its settings unchanged. The missing fingerprint warning does not apply to Hysteria2.
 
-A profile with certificate verification disabled (`skip-cert-verify: true` or `allowInsecure: true`) is skipped. If a Remnawave panel loses certificate pinning when it converts to Mihomo, ask the provider for Xray JSON or use its `/json` URL. Confirm that the returned profile verifies the certificate.
+A profile with certificate verification disabled (`skip-cert-verify: true` or `allowInsecure: true`) is skipped. For Mihomo, the menu and `skipped[].reason` in `GET /v1/nodes` identify the setting. If a Remnawave panel loses certificate pinning when it converts to Mihomo, ask the provider for Xray JSON or use its `/json` URL. Confirm that the returned profile verifies the certificate.
 
 For an Xray object or array, Proxywatch selects one proxy per profile. It also imports up to seven additional proxies linked by `streamSettings.sockopt.dialerProxy` in the same profile. Proxywatch validates every hop and skips the entire chain if a tag is missing, ambiguous or cyclic, or a hop disables certificate checks. Proxywatch ignores the provider’s listeners, DNS and routing rules.
 

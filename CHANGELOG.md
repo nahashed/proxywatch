@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.1.0](https://github.com/nahashed/proxywatch/releases/tag/v1.1.0)
+
+- Apply saved settings with `pwch reload`, `POST /v1/reload` or `SIGHUP`. Change routes, services, subscription sources, health checks and notifications while connections on unchanged routes stay open. If any change requires a restart, Proxywatch lists the fields and applies none of the changes.
+- The menu and `GET /v1/nodes` explain why Proxywatch skips Mihomo profiles with certificate verification disabled and suggest trying the Remnawave `/json` endpoint.
+- The [new guide](https://nahashed.github.io/proxywatch/guide/) covers installation, routing and automation, including Telegram download measurements on two Linux hosts. Release archives include both languages for offline use.
+
 ## [1.0.1](https://github.com/nahashed/proxywatch/releases/tag/v1.0.1)
 
 - On Linux and Android the managed Xray process now exits when its monitor dies. On macOS the next start verifies the previous child before stopping it. Proxywatch reclaims its recorded socket directory on restart.

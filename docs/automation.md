@@ -10,7 +10,22 @@ proxywatch configure --stdin --merge < changes.json
 proxywatch status --json
 ```
 
-A minimal settings file is `{"subscription_url":"https://example.invalid/subscription"}`. The first command writes a complete configuration and fills omitted fields with defaults. Use `--merge` to change selected fields in an existing configuration. Nested objects are merged and arrays are replaced. For example, `{"socks_port":null}` disables SOCKS5 while keeping the HTTP settings. Input is validated before saving. Restart a running daemon after changing settings from the CLI.
+A minimal settings file is `{"subscription_url":"https://example.invalid/subscription"}`. The first command writes a complete configuration and fills omitted fields with defaults. Use `--merge` to change selected fields in an existing configuration. Nested objects are merged and arrays are replaced. Proxywatch validates the input before saving.
+
+## Apply settings without a restart
+
+To check the active node every minute, save the change and ask the running monitor to read `settings.json`.
+
+```sh
+printf '%s\n' '{"interval_seconds":60}' | proxywatch configure --stdin --merge &&
+  proxywatch reload
+```
+
+On success, `pwch reload` exits with code 0 and writes `{"schema_version":1,"reloaded":true}` to stdout. Connections on unchanged routes stay open.
+
+If any field [requires a restart](reference.md), the command exits with code 1 and writes an error such as `{"error":"restart_required","fields":["http_port"]}` to stderr. The monitor keeps all previous settings. The file still contains your edits. Revert the listed fields and retry, or schedule a restart.
+
+With the API disabled, send `SIGHUP` to the Proxywatch monitor process. Check its log for errors.
 
 ## Read the current status
 
@@ -26,7 +41,7 @@ If the provider returns a message such as “Subscription expired” in place of
 
 ## Local API and events
 
-The `select`, `refresh` and `events` commands talk to a running monitor. The API defaults to an owner-only `api.sock` with mode `0600` in the settings directory. If the socket is unavailable, the monitor prints a warning and keeps running. The `status --json` command reads SQLite even with the API disabled.
+The `select`, `refresh`, `reload` and `events` commands talk to a running monitor. The API defaults to an owner-only `api.sock` with mode `0600` in the settings directory. If the socket is unavailable, the monitor prints a warning and keeps running. The `status --json` command reads SQLite even with the API disabled.
 
 ```sh
 sock="${XDG_CONFIG_HOME:-$HOME/.config}/proxywatch/api.sock"
@@ -36,7 +51,8 @@ curl --unix-socket "$sock" -N http://localhost/v1/events
 ```
 
 - `GET /v1/status`, `/v1/nodes` and `/v1/endpoints` return the status, node inventory and listener addresses. `GET /v1/events` streams new events over SSE. Read the status again after reconnecting.
-- `POST /v1/route` accepts `{"node":"auto","persist":true}`. Replace `auto` with an exact node name to pin it. The selection lasts until restart by default. Use `--persist` in the CLI to save it. For a service with an independent route, use `POST /v1/services/{name}/route` with a URL-encoded name. If its pinned node goes down, the service waits for recovery.
+- `POST /v1/reload` takes an empty body or `{}`. HTTP 200 confirms the settings were applied.
+- `POST /v1/route` accepts `{"node":"auto","persist":true}`. Replace `auto` with an exact node name to pin it. By default the selection lasts until the next settings reload or restart. Use `--persist` in the CLI to save it. For a service with an independent route, use `POST /v1/services/{name}/route` with a URL-encoded name. If its pinned node goes down, the service waits for recovery.
 - `POST /v1/pause` temporarily pins the current main route, `/v1/resume` resumes automatic switching and `/v1/refresh` requests a subscription refresh. A `202` response confirms acceptance. Check the status or events for the result.
 - `POST /v1/check` accepts `{"url":"https://example.org/","node":"active"}`. Choose `active`, `all` or an allowed node name. The `results` array reports availability and latency. Commands have a 16 KiB body limit and a 60-second response timeout.
 

@@ -10,7 +10,7 @@ For a summary every half hour, use `proxywatch configure --stdin --merge` with `
 
 ## Webhooks
 
-Replace the address and secret in this example for `configure --stdin --merge`, then restart the monitor.
+Replace the address and secret in this example for `configure --stdin --merge`, then run `pwch reload`.
 
 ```json
 {"webhooks":[{"url":"https://example.org/hook","secret":"replace-me","events":["route.outage","route.recovered","endpoint.changed"],"route":"direct"}]}

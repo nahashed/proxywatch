@@ -10,7 +10,7 @@
 
 ## Вебхуки
 
-Пример для `configure --stdin --merge`. Замените адрес и секрет, затем перезапустите монитор.
+Пример для `configure --stdin --merge`. Замените адрес и секрет, затем выполните `pwch reload`.
 
 ```json
 {"webhooks":[{"url":"https://example.org/hook","secret":"replace-me","events":["route.outage","route.recovered","endpoint.changed"],"route":"direct"}]}

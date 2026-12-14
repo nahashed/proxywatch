@@ -27,6 +27,7 @@ The installer checks SHA-256 and finds or installs a compatible Xray. [Install o
 ## What can I do with it?
 
 - [Keep a service on its own route](https://nahashed.github.io/proxywatch/guide/routing.html) or pick a node and decide what happens to open connections.
+- [Apply saved settings](https://nahashed.github.io/proxywatch/guide/automation.html) with `pwch reload`. Connections on unchanged routes stay open.
 - [Diagnose a failing node](https://nahashed.github.io/proxywatch/guide/checks.html) when a small request works but a download stalls.
 - [Get alerts](https://nahashed.github.io/proxywatch/guide/alerts.html) through Telegram or SMTP, sign webhooks and scrape Prometheus metrics.
 - [Automate setup](https://nahashed.github.io/proxywatch/guide/automation.html) with JSON, the CLI and the local API.
