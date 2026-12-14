@@ -72,6 +72,20 @@ proxywatch status --json
 
 Короткая команда `pwch` устанавливается, если имя свободно. Параметры установки конкретной версии и установки без сети перечислены в `bash install.sh --help`.
 
+### Docker Compose
+
+[Пример Compose](deploy/compose.yaml) запускает `ghcr.io/nahashed/proxywatch:latest` со встроенным Xray на Linux amd64, arm64 и arm/v7. Чтобы закрепить версию, замените `:latest` на `:0.9.0`. Сохраните [настройки в JSON](#cli-для-скриптов-и-агентов) вне репозитория и выполните команды из его корня.
+
+```sh
+docker compose -f deploy/compose.yaml run --rm -T proxywatch configure --stdin < "$HOME/proxywatch.json"
+docker compose -f deploy/compose.yaml up -d
+docker compose -f deploy/compose.yaml exec proxywatch proxywatch status --json
+```
+
+В примере порты доступны только внутри контейнера. Для подключения доверенного сервиса из того же файла Compose добавьте в описание этого сервиса `network_mode: "service:proxywatch"` и укажите адрес прокси `127.0.0.1`. Чтобы запрашивать имя и пароль, задайте `proxy_auth`.
+
+Для обновления выполните `docker compose -f deploy/compose.yaml pull` и повторите `up -d`. Том `state` сохраняет настройки и историю при обновлении. Команда `down -v` удаляет этот том.
+
 ## Основные команды
 
 В главном меню можно запустить монитор или остановить работающий экземпляр с подтверждением. Закрытие меню оставляет отдельно запущенный монитор в работе.

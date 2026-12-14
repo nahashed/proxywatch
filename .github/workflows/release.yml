@@ -110,7 +110,7 @@ jobs:
           retention-days: 5
 
   draft:
-    needs: [package, handoff]
+    needs: [package, handoff, container]
     if: github.event_name == 'push' && github.repository == 'nahashed/proxywatch'
     runs-on: ubuntu-latest
     permissions:
@@ -143,3 +143,9 @@ jobs:
           [English guide]($base/README.md#install-or-update) · [Русский]($base/README.ru.md#установка-и-обновление)
           EOF
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Proxywatch $version" --notes-file notes.md dist/*
+
+  container:
+    needs: package
+    uses: ./.github/workflows/container.yml
+    with:
+      publish: false

@@ -1,0 +1,17 @@
+name: Publish the container
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.repository == 'nahashed/proxywatch' && github.ref_type == 'tag' && !github.event.release.prerelease
+    uses: ./.github/workflows/container.yml
+    with:
+      publish: true

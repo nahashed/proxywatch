@@ -1,0 +1,14 @@
+services:
+  proxywatch:
+    image: ghcr.io/nahashed/proxywatch:latest
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - state:/var/lib/proxywatch
+
+volumes:
+  state:

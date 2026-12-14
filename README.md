@@ -72,6 +72,20 @@ Use `/etc/init.d/proxywatch stop` to stop the service. Otherwise `procd` restart
 
 The installer adds the `pwch` shortcut when the name is free. Run `bash install.sh --help` for offline installation or a specific version.
 
+### Docker Compose
+
+The [Compose example](deploy/compose.yaml) runs `ghcr.io/nahashed/proxywatch:latest` with Xray on Linux amd64, arm64 and arm/v7. To pin a version, replace `:latest` with `:0.9.0`. Save your [JSON settings](#cli-for-scripts-and-agents) outside the repository, then run these commands from the repository root.
+
+```sh
+docker compose -f deploy/compose.yaml run --rm -T proxywatch configure --stdin < "$HOME/proxywatch.json"
+docker compose -f deploy/compose.yaml up -d
+docker compose -f deploy/compose.yaml exec proxywatch proxywatch status --json
+```
+
+The example keeps ports on the container's loopback interface. To use the proxy from a trusted service in the same Compose file, add `network_mode: "service:proxywatch"` to that service and connect to `127.0.0.1`. Set `proxy_auth` to require credentials.
+
+Run `docker compose -f deploy/compose.yaml pull` and repeat `up -d` to update. The `state` volume keeps settings and history across upgrades. Running `down -v` deletes that volume.
+
 ## Common commands
 
 The main menu lets you start the monitor or stop a running instance after confirmation. Closing the menu leaves a separately running monitor active.
