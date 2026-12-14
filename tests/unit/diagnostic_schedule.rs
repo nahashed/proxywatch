@@ -37,7 +37,10 @@ fn fast_and_slow_diagnostics_have_independent_deadlines_from_the_primary() -> Re
             probes.active = tick + Duration::from_secs(5);
         }
         if let Some(resource) = diagnostics.due(tick) {
-            requests.entry(resource.url).or_default().push(seconds);
+            requests
+                .entry(resource.url.clone())
+                .or_default()
+                .push(seconds);
             resource.complete(&mut state, resource.url != "slow", tick, 100 + seconds);
         }
         if seconds == 8 {
@@ -76,7 +79,7 @@ fn restarting_reuses_only_matching_recent_results_and_handles_wall_clock_jumps()
     );
     let mut immediately_due = Vec::new();
     while let Some(resource) = diagnostics.due(start) {
-        immediately_due.push(resource.url);
+        immediately_due.push(resource.url.clone());
         resource.complete(&mut state, true, start, 90);
     }
     assert_eq!(immediately_due, ["future", "old", "legacy"]);

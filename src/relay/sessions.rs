@@ -187,6 +187,19 @@ impl Sessions {
             .insert(tag.to_owned(), (service, name.to_owned()));
     }
 
+    pub fn remap_services(&self, old: &[crate::routing::Service], new: &[crate::routing::Service]) {
+        let mut registry = self.0.lock().unwrap();
+        for client in registry.clients.values_mut() {
+            client.service = client
+                .service
+                .and_then(|i| old.get(i))
+                .and_then(|previous| {
+                    new.iter()
+                        .position(|s| s.own_route && s.name == previous.name)
+                });
+        }
+    }
+
     pub fn forget(&self, tag: &str) {
         self.0.lock().unwrap().targets.remove(tag);
     }
@@ -240,7 +253,12 @@ impl Sessions {
         }
         let mut registry = self.0.lock().unwrap();
         let target = registry.targets.get(tag).cloned();
-        if target.is_none() && !matches!(tag, "direct" | "block") {
+        if target.is_none()
+            && !matches!(
+                tag,
+                "direct" | "direct-alt" | "direct-dpi" | "direct-dpi-alt" | "block"
+            )
+        {
             return;
         }
         if let Some(client) = registry

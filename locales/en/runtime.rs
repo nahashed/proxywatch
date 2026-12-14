@@ -90,6 +90,8 @@ macro_rules! text {
     (missing_fingerprint) => { "TLS has no client fingerprint set. Some networks may block this connection" };
     (ignored_options) => { "Ignored unrecognized Mihomo options" };
     (required_string) => { "The {} field must contain a string" };
+    (reload_cache) => { "Settings applied. Could not save the subscription cache." };
+    (reload_restart) => { "Restart Proxywatch to apply changes to {}." };
     (certificate_check_disabled) => { "{} disables certificate verification. For Remnawave, try the /json subscription URL." };
     (unsupported_mihomo_fields) => { "The profile contains unsupported Mihomo options" };
     (unsupported_option) => { "The {} option is unsupported" };

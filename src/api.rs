@@ -39,19 +39,57 @@ mod transport;
 use bytes::Bytes;
 use snapshot::Snapshot;
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::Read,
     net::{Ipv4Addr, SocketAddrV4},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::{Arc, RwLock},
 };
 use tokio::sync::broadcast;
 use zeroize::Zeroizing;
 
-pub fn read_token(settings: &Settings) -> Result<Zeroizing<String>> {
-    let path = settings
-        .api
+const RECORD: &str = "api.runtime";
+
+impl Config {
+    // The running endpoint can differ from the settings that reload must
+    // validate. Record only the address and token file path, never the token.
+    fn publish(&self, paths: &Paths) -> Result<(File, tempfile::TempPath)> {
+        let file = tempfile::NamedTempFile::new_in(paths.directory())?;
+        fs2::FileExt::try_lock_exclusive(file.as_file())?;
+        serde_json::to_writer(file.as_file(), self)?;
+        let path = paths.directory().join(RECORD);
+        let file = file.persist(&path)?;
+        Ok((file, tempfile::TempPath::try_from_path(path)?))
+    }
+
+    fn running(paths: &Paths) -> Result<Self> {
+        let unavailable = crate::cli_text::text().api_connect;
+        ensure!(crate::stop::running(paths)?, unavailable);
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(paths.directory().join(RECORD))?;
+        let meta = file.metadata()?;
+        // SAFETY: geteuid takes no arguments and has no preconditions.
+        let uid = unsafe { nix::libc::geteuid() };
+        ensure!(
+            meta.is_file() && meta.uid() == uid && meta.mode() & 0o077 == 0,
+            unavailable
+        );
+        // A stale record can survive SIGKILL, including during the interval
+        // between a new monitor taking daemon.lock and binding its own API.
+        ensure!(
+            fs2::FileExt::try_lock_shared(&file)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock),
+            unavailable
+        );
+        Ok(serde_json::from_reader(file.take(65536))?)
+    }
+}
+
+fn read_token(api: &Config) -> Result<Zeroizing<String>> {
+    let path = api
         .token_file
         .as_deref()
         .map(Path::new)
@@ -102,7 +140,7 @@ pub fn validate(settings: &Settings) -> Result<()> {
         None | Some("unix") => None,
         Some(raw) => {
             let address = loopback(raw)?;
-            read_token(settings)?;
+            read_token(&settings.api)?;
             Some(address)
         }
     };
@@ -134,6 +172,7 @@ pub struct Server {
     shared: Arc<Shared>,
     commands: mpsc::Receiver<Command>,
     worker: Option<transport::Worker>,
+    _endpoint: (File, tempfile::TempPath),
     metrics: bool,
     configured: bool,
 }
@@ -144,7 +183,7 @@ impl Server {
         let (commands, receiver) = mpsc::sync_channel(16);
         let auth = match settings.api.listen.as_deref() {
             None | Some("unix") => None,
-            _ => Some(http::Bearer::new(&read_token(settings)?)?),
+            _ => Some(http::Bearer::new(&read_token(&settings.api)?)?),
         };
         let configured = paths.has_settings();
         let endpoints = crate::webhooks::current_endpoints(settings);
@@ -163,6 +202,7 @@ impl Server {
             shared,
             commands: receiver,
             worker,
+            _endpoint: settings.api.publish(paths).context(message!(api_start))?,
             metrics: settings.metrics_listen.is_some(),
             configured,
         })

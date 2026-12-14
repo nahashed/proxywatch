@@ -28,13 +28,17 @@ impl std::fmt::Display for SessionConflict {
 }
 
 fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
-    let settings = paths.load_settings()?;
+    let api = if path == "/v1/reload" {
+        super::Config::running(paths).context(text().api_connect)?
+    } else {
+        paths.load_settings()?.api
+    };
     let mut builder = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(5))
         .timeout(body.as_ref().map(|_| Duration::from_secs(65)));
-    let (origin, token) = match settings.api.listen.as_deref() {
+    let (origin, token) = match api.listen.as_deref() {
         None => bail!(text().api_disabled),
         Some("unix") => {
             builder = builder.unix_socket(paths.directory().join("api.sock"));
@@ -42,7 +46,7 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
         }
         Some(address) => (
             format!("http://{}", super::loopback(address)?),
-            Some(super::read_token(&settings)?),
+            Some(super::read_token(&api)?),
         ),
     };
     let client = builder.build().context(text().api_connect)?;
@@ -74,6 +78,12 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
             .filter(|n| *n > 0)
             .context(text().api_response)?;
         bail!(SessionConflict(count));
+    }
+    if path == "/v1/reload" && !response.status().is_success() {
+        let status = response.status();
+        let value: Value =
+            serde_json::from_reader(response.take(65537)).context(text().api_response)?;
+        return Err(reload_error(status, &value));
     }
     ensure!(response.status().is_success(), text().api_rejected);
     Ok(response)
@@ -138,6 +148,53 @@ pub fn select(paths: &Paths, node: &str, persist: bool, sessions: Option<Session
 pub fn refresh(paths: &Paths) -> Result<()> {
     let value = post(paths, "/v1/refresh", json!({}))?;
     write_json(&mut io::stdout().lock(), &value)
+}
+
+#[derive(Debug)]
+pub struct RestartRequired(Vec<String>);
+
+impl std::fmt::Display for RestartRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        json!({"error":"restart_required","fields":self.0}).fmt(f)
+    }
+}
+
+fn reload_error(status: StatusCode, value: &Value) -> anyhow::Error {
+    let labels = text();
+    match (status, value["error"].as_str()) {
+        (StatusCode::BAD_REQUEST, Some("invalid_settings")) => {
+            anyhow::anyhow!(labels.invalid_settings)
+        }
+        (StatusCode::CONFLICT, Some("reload_failed")) => anyhow::anyhow!(labels.reload_failed),
+        (StatusCode::CONFLICT, Some("restart_required")) => {
+            // Only print field names from the settings schema, never values
+            // or arbitrary text returned by the API.
+            let schema = json!(crate::storage::Settings::default());
+            let fields: Option<Vec<_>> = value["fields"].as_array().and_then(|items| {
+                items
+                    .iter()
+                    .map(|v| {
+                        let field = v.as_str()?;
+                        schema.get(field).map(|_| field.to_owned())
+                    })
+                    .collect()
+            });
+            match fields {
+                Some(fields) if !fields.is_empty() => anyhow::anyhow!(RestartRequired(fields)),
+                _ => anyhow::anyhow!(labels.api_response),
+            }
+        }
+        _ => anyhow::anyhow!(labels.api_rejected),
+    }
+}
+
+pub fn reload(paths: &Paths) -> Result<()> {
+    let value = post(paths, "/v1/reload", json!({}))?;
+    ensure!(value["reloaded"] == true, text().api_response);
+    write_json(
+        &mut io::stdout().lock(),
+        &json!({"schema_version":1,"reloaded":true}),
+    )
 }
 
 pub fn events(paths: &Paths) -> Result<()> {

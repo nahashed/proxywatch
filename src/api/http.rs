@@ -102,7 +102,9 @@ fn events(shared: &Shared) -> Reply {
 
 fn command_path(raw: &str) -> Option<String> {
     match raw {
-        "/v1/route" | "/v1/refresh" | "/v1/check" | "/v1/pause" | "/v1/resume" => Some(raw.into()),
+        "/v1/route" | "/v1/refresh" | "/v1/reload" | "/v1/check" | "/v1/pause" | "/v1/resume" => {
+            Some(raw.into())
+        }
         _ => {
             let name = raw.strip_prefix("/v1/services/")?.strip_suffix("/route")?;
             if name.contains('/')
@@ -148,6 +150,9 @@ async fn command(request: Request<Incoming>, shared: &Shared) -> Reply {
             _ => return error(400, "invalid_json"),
         }
     };
+    if path == "/v1/reload" && body != json!({}) {
+        return error(400, "invalid_request");
+    }
     let (reply, receiver) = oneshot::channel();
     if shared
         .commands

@@ -1,3 +1,4 @@
+use super::dispatch::{Dispatch, probe_rule};
 use crate::{
     config::inbound,
     profile::adapt_udp_hop,
@@ -64,6 +65,7 @@ fn credentials() -> Result<ProxyAuth> {
 #[derive(Default)]
 pub(super) struct Plan {
     pub registry: Registry,
+    pub dispatch: Dispatch,
     pub bypass: Option<(SocketAddr, ProxyAuth)>,
     pub inbounds: Vec<Value>,
     pub outbounds: Vec<Value>,
@@ -139,7 +141,7 @@ impl Plan {
             let auth = credentials()?;
             let mut probe = inbound("http", address.port(), Some(&auth), false);
             probe["tag"] = json!(format!("probe-{tag}"));
-            plan.rules.push(json!({"type":"field","ruleTag":probe["tag"],"inboundTag":[probe["tag"]],"outboundTag":tag}));
+            plan.rules.push(probe_rule(&tag));
             plan.inbounds.push(probe);
             plan.registry.insert(
                 tag,
@@ -156,16 +158,14 @@ impl Plan {
     }
 
     pub fn configure(&mut self, settings: &Settings, socket: &str) -> Result<(Route, Value)> {
-        if settings.services.iter().any(|s| s.allow_direct_bypass) {
+        if settings.direct_bypass.is_some() {
             let address = self.reserve()?;
             let auth = credentials()?;
             let mut probe = inbound("http", address.port(), Some(&auth), false);
             probe["tag"] = json!("probe-direct-dpi");
             self.inbounds.push(probe);
-            self.rules.push(json!({"type":"field","inboundTag":["probe-direct-dpi"],"outboundTag":"direct-dpi"}));
             self.bypass = Some((address, auth));
         }
-        let mut tags = Vec::new();
         let mut endpoint = |protocol: &str, port: Option<u16>| -> Result<Option<SocketAddr>> {
             if port.is_none() {
                 return Ok(None);
@@ -177,7 +177,6 @@ impl Plan {
                 settings.proxy_auth.as_ref(),
                 settings.udp,
             ));
-            tags.push(protocol.to_owned());
             Ok(Some(address))
         };
         let route = Route {
@@ -185,15 +184,18 @@ impl Plan {
             socks: endpoint("socks", settings.socks_port)?,
             mixed: endpoint("mixed", settings.mixed_port)?,
         };
-        ensure!(!tags.is_empty(), message!(no_listeners));
+        ensure!(
+            route.http.is_some() || route.socks.is_some() || route.mixed.is_some(),
+            message!(no_listeners)
+        );
         if let Some(tun) = &settings.tun {
             // Repeat preflight for each new Xray process. Route changes can
             // invalidate the interface discovered when the monitor started.
             self.inbounds.push(tun.inbound()?);
-            tags.push("tun".into());
         }
-        let balancers =
-            crate::routing::configure(settings, &tags, &mut self.rules, &mut self.outbounds)?;
+        let empty = Dispatch::default();
+        self.dispatch = Dispatch::prepare(settings, &empty)?;
+        self.outbounds.extend(self.dispatch.added(&empty).cloned());
         self.outbounds
             .insert(0, json!({"tag":"block","protocol":"blackhole"}));
         // Override may select any registered outbound. Restrict the automatic
@@ -203,7 +205,7 @@ impl Plan {
             "api":{"tag":"api","listen":format!("{socket},0600"),"services":["RoutingService","HandlerService","StatsService"]},
             "stats":{}, "policy":{"system":{"statsOutboundUplink":true,"statsOutboundDownlink":true}},
             "inbounds":self.inbounds, "outbounds":self.outbounds,
-            "routing":{"domainStrategy":"AsIs","balancers":balancers,"rules":self.rules}
+            "routing":self.dispatch.routing(&self.registry)
         });
         Ok((route, config))
     }

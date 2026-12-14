@@ -91,6 +91,9 @@ fn unix_api_serves_safe_snapshots_and_closes_cleanly() -> Result<()> {
     let endpoints = get(&path, "/v1/endpoints")?;
     assert_eq!(endpoints["endpoints"][0]["auth_required"], true);
     let mut state = state();
+    state.skipped = crate::subscription::parse(
+        b"proxies: [{name: canary, type: trojan, server: node.test, port: 443, password: canary, skip-cert-verify: true}]",
+    )?.skipped;
     let service = state.services.get_mut("SecretService").unwrap();
     service.active = None;
     service.direct_bypass = true;
@@ -115,6 +118,8 @@ fn unix_api_serves_safe_snapshots_and_closes_cleanly() -> Result<()> {
     assert!(!result.to_string().contains("SecretService"));
     assert_eq!(result["active"], "Belgium");
     let result = get(&path, "/v1/nodes")?;
+    let reason = result["skipped"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("skip-cert-verify") && reason.contains("/json"));
     assert_eq!(result["nodes"][0]["latency_ms"], 23);
     assert!(
         result["nodes"][0]["tag"]
@@ -308,5 +313,65 @@ fn unavailable_socket_does_not_break_proxy_or_unlink_unrelated_files() -> Result
         assert!(server.worker.is_none());
     }
     assert_eq!(fs::read(&path)?, b"canary");
+    Ok(())
+}
+
+#[test]
+fn reload_uses_the_live_endpoint_and_rejects_inline_changes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let _lock = paths.lock()?;
+    let (wake, reader) = mpsc::sync_channel(1);
+    let server = Server::start(&paths, &Settings::default(), wake)?;
+    let path = root.path().join("api.sock");
+    let invalid = send(
+        unix(&path)?,
+        "POST /v1/reload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n\r\n{\"canary\":1}",
+    )?;
+    assert!(invalid.starts_with("HTTP/1.1 400") && !invalid.contains("canary"));
+    assert!(server.try_command().is_none());
+
+    fs::write(root.path().join("settings.json"), b"{invalid canary")?;
+    let request = thread::spawn(move || client::reload(&paths));
+    reader.recv_timeout(LIMIT)?;
+    let command = server.try_command().unwrap();
+    assert_eq!(command.path, "/v1/reload");
+    assert_eq!(command.body, json!({}));
+    command
+        .reply
+        .send((
+            409,
+            json!({
+                "error":"restart_required","fields":["http_port"],"unexpected":"canary"
+            }),
+        ))
+        .unwrap();
+    let error = request.join().unwrap().unwrap_err();
+    assert!(error.is::<client::RestartRequired>());
+    assert_eq!(
+        serde_json::from_str::<Value>(&error.to_string())?,
+        json!({"error":"restart_required","fields":["http_port"]})
+    );
+    Ok(())
+}
+
+#[test]
+fn reload_endpoint_is_private_and_only_valid_during_this_run() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let config = Config {
+        listen: Some(address()?),
+        token_file: Some("/example/token".into()),
+    };
+    let (file, path) = config.publish(&paths)?;
+    assert!(Config::running(&paths).is_err());
+    let _lock = paths.lock()?;
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+    assert!(Config::running(&paths)? == config);
+    fs::set_permissions(&path, Permissions::from_mode(0o644))?;
+    assert!(Config::running(&paths).is_err());
+    fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+    drop(file);
+    assert!(Config::running(&paths).is_err());
     Ok(())
 }

@@ -403,6 +403,48 @@ fn check_routing(
         info.lines().nth(1).unwrap().split_whitespace().nth(1),
         Some("block")
     );
+    // Replace rules, direct network permissions and node registrations on the
+    // same Xray. Existing streams and probe endpoints must remain intact.
+    let pid = engine.child.id();
+    let endpoint = engine.probe_endpoint(&nodes[0]).unwrap().0;
+    let (mut client, mut remote) = tunnel(front, &listeners[0])?;
+    let mut revised = settings.clone();
+    revised.routing = Routing {
+        default: DefaultRoute::Direct,
+        proxy: vec!["port:1".into()],
+        ..Default::default()
+    };
+    revised.services.clear();
+    engine.reconfigure(&revised, &nodes[..3], Some(&nodes[0]))?;
+    assert_eq!(engine.probe_endpoint(&nodes[0]).unwrap().0, endpoint);
+    assert!(
+        engine
+            .select_service(0, Some(&nodes[1]), false, false)
+            .is_err()
+    );
+    forbidden(denied.local_addr()?)?;
+    tunnel_to(front, "service.invalid:1", &listeners[0])?;
+    probe(&engine, &nodes[2], &listeners[2])?;
+    // Rust accepts the balanced delimiters; Go rejects this lookahead.
+    let mut rejected = revised.clone();
+    rejected.routing.block = vec!["regexp:(?!)".into()];
+    assert!(
+        engine
+            .reconfigure(&rejected, &nodes[..2], Some(&nodes[1]))
+            .is_err()
+    );
+    probe(&engine, &nodes[2], &listeners[2])?;
+    tunnel(front, &listeners[0])?;
+    engine.reconfigure(settings, &nodes[..2], Some(&nodes[1]))?;
+    assert!(engine.client(&nodes[2]).is_none());
+    engine.select_service(0, Some(&nodes[0]), false, false)?;
+    tunnel_to(front, "service.invalid:1", &listeners[0])?;
+    tunnel_to(front, &direct.local_addr()?.to_string(), &direct)?;
+    tunnel(front, &listeners[1])?;
+    client.write_all(b"z")?;
+    assert_eq!(read::<1>(&mut remote)?, *b"z");
+    assert_eq!(pid, engine.child.id());
+    assert!(engine.alive());
     relay.set(None)?;
     drop(engine);
     settings.routing = Routing {

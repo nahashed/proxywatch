@@ -118,11 +118,13 @@ enum Command {
     },
     #[command(about = text().refresh, help_template = template("refresh"))]
     Refresh,
+    #[command(about = text().reload, help_template = template("reload"))]
+    Reload,
     #[command(about = text().events, help_template = template("events"))]
     Events,
     #[command(about = text().help_command, help_template = template("help"))]
     Help {
-        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "refresh", "events", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
+        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "refresh", "reload", "events", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
         command: Option<String>,
     },
 }
@@ -166,7 +168,9 @@ fn main() -> ExitCode {
     match execute(arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            if error.is::<api::client::SessionConflict>() {
+            if error.is::<api::client::SessionConflict>()
+                || error.is::<api::client::RestartRequired>()
+            {
                 eprintln!("{error}");
             } else {
                 eprintln!("{}: {error}", text().error);
@@ -218,6 +222,7 @@ fn execute(arguments: Arguments) -> Result<()> {
             )
         }
         Command::Refresh => api::client::refresh(&storage::Paths::resolve(arguments.directory)?),
+        Command::Reload => api::client::reload(&storage::Paths::resolve(arguments.directory)?),
         Command::Events => api::client::events(&storage::Paths::resolve(arguments.directory)?),
         Command::Stop => {
             let paths = storage::Paths::resolve(arguments.directory.clone())?;

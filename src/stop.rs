@@ -12,11 +12,36 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 const ENDPOINT: &str = "daemon.stop";
+
+static RELOAD: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_reload(_: nix::libc::c_int) {
+    RELOAD.store(true, Ordering::Relaxed);
+}
+
+// Install after ctrlc, which otherwise treats SIGHUP as a shutdown request.
+pub fn install_reload_handler() -> Result<()> {
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+    let action = SigAction::new(
+        SigHandler::Handler(request_reload),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    // SAFETY: The handler only stores a lock-free atomic flag. The monitor
+    // performs all I/O and validation outside the signal handler.
+    unsafe { sigaction(Signal::SIGHUP, &action) }?;
+    Ok(())
+}
+
+pub fn take_reload() -> bool {
+    RELOAD.swap(false, Ordering::Relaxed)
+}
 
 /// A FIFO works inside the Termux app sandbox, without a service manager or access to /proc.
 pub struct Endpoint {

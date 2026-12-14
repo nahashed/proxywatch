@@ -260,6 +260,18 @@ impl Relay {
         self.set_named(route, "", None)
     }
 
+    pub fn update_pacing(&self, pacing: Option<ConnectionPacing>) {
+        // Keep the existing client channel open when only admission changes.
+        self.route.send_if_modified(|current| {
+            let Some(slot) = current else { return false };
+            if slot.pacing == pacing {
+                return false;
+            }
+            slot.pacing = pacing;
+            true
+        });
+    }
+
     pub fn set_named(
         &self,
         route: Option<Route>,

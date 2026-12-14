@@ -66,6 +66,7 @@ pub(super) struct Control {
 }
 
 pub(super) enum Action {
+    Reload(Option<Command>),
     Refresh,
     Rescan,
     Services,
@@ -96,6 +97,21 @@ impl Control {
             ..Self::default()
         }
     }
+    pub fn reconcile(&mut self, state: &mut State, settings: &Settings) {
+        if self.pause.as_ref().is_some_and(|(name, _)| {
+            !settings.allows_node(name) || state.active.as_ref() != Some(name)
+        }) {
+            self.pause = None;
+            state.paused = false;
+        }
+        if let Some(check) = self.check.take() {
+            let _ = check
+                .command
+                .reply
+                .send((409, json!({"error":"route_unavailable"})));
+        }
+    }
+
     pub fn paused_settings(&self, settings: &Settings) -> Option<Settings> {
         let (name, _) = self.pause.as_ref()?;
         let mut frozen = settings.clone();
@@ -113,6 +129,9 @@ impl Control {
     ) -> Action {
         if cmd.reply.is_closed() {
             return Action::None;
+        }
+        if cmd.path == "/v1/reload" {
+            return Action::Reload(Some(cmd));
         }
         if cmd.path == "/v1/check" {
             return match self.prepare_check(settings, state, nodes, &cmd.body) {

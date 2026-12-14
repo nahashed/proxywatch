@@ -1,4 +1,5 @@
 mod api;
+mod dispatch;
 pub(crate) mod fragment;
 mod lifetime;
 mod plan;
@@ -13,6 +14,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use api::Api;
+use dispatch::Dispatch;
 use plan::{Plan, Registry, identity};
 use reqwest::{blocking::Client, redirect::Policy};
 use serde::Deserialize;
@@ -35,6 +37,7 @@ pub struct Single {
     _owner: Option<tempfile::TempPath>,
     api: Api,
     registry: Registry,
+    dispatch: Dispatch,
     route: Route,
     selected: Mutex<BTreeMap<String, String>>,
     services: BTreeMap<usize, (bool, bool)>,
@@ -60,9 +63,9 @@ impl Single {
         api.geo_dir = settings.geo_dir.clone();
         let mut plan = Plan::prepare(settings, nodes, &Registry::new())?;
         let (route, mut config) = plan.configure(settings, &api.socket)?;
-        if settings.services.iter().any(|s| s.own_route) || settings.routing != Default::default() {
-            config["log"] = json!({"loglevel":"warning","access":""});
-        }
+        // A later reload can add the first service. Keep the private dispatcher
+        // pipe ready for session attribution without writing access logs to disk.
+        config["log"] = json!({"loglevel":"warning","access":""});
         plan.release();
         let child = api.launch(&config)?;
         let mut engine = Self {
@@ -73,18 +76,11 @@ impl Single {
             binary: settings.xray_binary.clone(),
             api,
             registry: plan.registry,
+            dispatch: plan.dispatch,
             bypass: plan.bypass,
             route,
             selected: Mutex::new(BTreeMap::new()),
-            services: settings
-                .services
-                .iter()
-                .enumerate()
-                .filter(|(_, service)| service.own_route)
-                .map(|(index, service)| {
-                    (index, (service.allow_direct, service.allow_direct_bypass))
-                })
-                .collect(),
+            services: Self::permissions(settings),
         };
         engine._owner = Some(
             lifetime::record(paths, engine.api.directory.path(), engine.child.id())
@@ -116,6 +112,16 @@ impl Single {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn permissions(settings: &Settings) -> BTreeMap<usize, (bool, bool)> {
+        settings
+            .services
+            .iter()
+            .enumerate()
+            .filter(|(_, service)| service.own_route)
+            .map(|(index, service)| (index, (service.allow_direct, service.allow_direct_bypass)))
+            .collect()
     }
 
     // A failed RPC may leave a partial batch on the server. The caller must
@@ -189,18 +195,134 @@ impl Single {
         Ok(())
     }
 
+    // Install new handlers under private tags first. A single adrules call
+    // replaces the rules and balancers, so every new selector initially blocks.
+    // Old handlers remain valid throughout rollback and for established streams.
+    pub fn reconfigure(
+        &mut self,
+        settings: &Settings,
+        nodes: &[Node],
+        active: Option<&Node>,
+    ) -> Result<()> {
+        let mut plan = Plan::prepare(settings, nodes, &self.registry)?;
+        let dispatch = Dispatch::prepare(settings, &self.dispatch)?;
+        let routing = dispatch.routing(&plan.registry);
+        let target = active
+            .map(|node| Self::registered_in(&plan.registry, node))
+            .transpose()?;
+        plan.outbounds
+            .extend(dispatch.added(&self.dispatch).cloned());
+        // Let Xray compile the complete rule set (including Go regular
+        // expressions and local geo data) before touching the live router.
+        self.api.check(
+            &json!({"routing":routing,"inbounds":plan.inbounds,"outbounds":plan.outbounds}),
+        )?;
+        let mut replacing = false;
+        let applied = (|| -> Result<()> {
+            if !plan.outbounds.is_empty() {
+                self.api
+                    .call("ado", &[], Some(&json!({"outbounds":plan.outbounds})))?;
+            }
+            if !plan.inbounds.is_empty() {
+                plan.release();
+                self.api
+                    .call("adi", &[], Some(&json!({"inbounds":plan.inbounds})))?;
+            }
+            replacing = true;
+            self.replace_rules(&routing)?;
+            if let Some(tag) = &target {
+                self.api.call("bo", &["-b", "main", tag], None)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = applied {
+            // Do not continue to forward if the control plane itself failed
+            // during rollback. The monitor will restore the previous settings.
+            if replacing && self.restore_rules().is_err() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            } else {
+                self.remove_handlers(
+                    "rmi",
+                    plan.inbounds.iter().map(|v| v["tag"].as_str().unwrap()),
+                );
+                self.remove_handlers(
+                    "rmo",
+                    plan.outbounds
+                        .iter()
+                        .rev()
+                        .map(|v| v["tag"].as_str().unwrap()),
+                );
+            }
+            return Err(error);
+        }
+        let selected = self.selected.get_mut().unwrap();
+        selected.clear();
+        if let (Some(tag), Some(node)) = (target, active) {
+            self.sessions.target(&tag, None, &node.name);
+            selected.insert("main".into(), tag);
+        }
+        self.services = Self::permissions(settings);
+
+        // No rule points at retired entries after the commit. A failed
+        // cleanup must never be reported as a rejected settings update.
+        let old = std::mem::replace(&mut self.registry, plan.registry);
+        let previous = std::mem::replace(&mut self.dispatch, dispatch);
+        let retired = old
+            .keys()
+            .filter(|tag| !self.registry.contains_key(*tag))
+            .collect::<Vec<_>>();
+        let probes: Vec<_> = retired.iter().map(|tag| format!("probe-{tag}")).collect();
+        self.remove_handlers("rmi", probes.iter().map(String::as_str));
+        let mut obsolete = Vec::new();
+        self.aliases.get_mut().unwrap().retain(|alias, tag| {
+            if self.registry.contains_key(tag) {
+                return true;
+            }
+            obsolete.push(alias.clone());
+            false
+        });
+        for tag in retired {
+            obsolete.push(tag.clone());
+            obsolete.extend(old[tag].dialers.iter().cloned());
+        }
+        for tag in &obsolete {
+            self.sessions.forget(tag);
+        }
+        self.remove_handlers(
+            "rmo",
+            obsolete.iter().map(String::as_str).chain(
+                previous
+                    .added(&self.dispatch)
+                    .map(|v| v["tag"].as_str().unwrap()),
+            ),
+        );
+        Ok(())
+    }
+
+    fn remove_handlers<'a>(&self, command: &str, tags: impl Iterator<Item = &'a str>) {
+        let tags = tags.collect::<Vec<_>>();
+        if !tags.is_empty() {
+            let _ = self.api.call(command, &tags, None);
+        }
+    }
+
     pub fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
 
     fn registered(&self, node: &Node) -> Result<String> {
+        Self::registered_in(&self.registry, node)
+    }
+
+    fn registered_in(registry: &Registry, node: &Node) -> Result<String> {
         let (tag, hash) = identity(node)?;
         // Public tags identify profiles. Only the private registration differs
         // between two aliases with different node_bypass settings.
         [format!("{tag}-fragment"), tag]
             .into_iter()
             .find(|candidate| {
-                self.registry.get(candidate).is_some_and(|probe| {
+                registry.get(candidate).is_some_and(|probe| {
                     probe.fingerprint.as_ref() == hash.as_ref() && probe.names.contains(&node.name)
                 })
             })
@@ -252,8 +374,8 @@ impl Single {
                 self.sessions.target(&tag, Some(index), &node.name);
                 tag
             }
-            (None, false, true) if allow_bypass => "direct-dpi".to_owned(),
-            (None, true, false) if allow_direct => "direct".to_owned(),
+            (None, false, true) if allow_bypass => self.dispatch.tag("direct-dpi"),
+            (None, true, false) if allow_direct => self.dispatch.tag("direct"),
             (None, false, false) => "block".to_owned(),
             _ => anyhow::bail!(message!(invalid_service_domains)),
         };

@@ -2,6 +2,7 @@ mod control;
 use crate::webhooks;
 use control::{Action, checkpoint, inventory};
 use serde_json::json;
+mod reload;
 mod services;
 mod sessions;
 mod subscription_watch;
@@ -435,13 +436,13 @@ impl Round<'_> {
     }
 }
 
-struct DiagnosticCheck<'a> {
-    url: &'a str,
+struct DiagnosticCheck {
+    url: String,
     interval: Duration,
     next: Instant,
 }
 
-impl DiagnosticCheck<'_> {
+impl DiagnosticCheck {
     fn complete(&mut self, state: &mut State, passed: bool, finished: Instant, timestamp: u64) {
         state.diagnostics.insert(self.url.to_owned(), passed);
         state
@@ -451,14 +452,14 @@ impl DiagnosticCheck<'_> {
     }
 }
 
-struct Diagnostics<'a> {
+struct Diagnostics {
     route: Option<Node>,
-    checks: Vec<DiagnosticCheck<'a>>,
+    checks: Vec<DiagnosticCheck>,
 }
 
-impl<'a> Diagnostics<'a> {
+impl Diagnostics {
     fn restore(
-        resources: &'a [DiagnosticResource],
+        resources: &[DiagnosticResource],
         default_interval: u64,
         cached_route: Option<Node>,
         state: &mut State,
@@ -487,7 +488,7 @@ impl<'a> Diagnostics<'a> {
                     .and_then(|previous| timestamp.checked_sub(*previous))
                     .map_or(0, |age| interval.saturating_sub(age));
                 DiagnosticCheck {
-                    url,
+                    url: url.to_owned(),
                     interval: Duration::from_secs(interval),
                     next: monotonic + Duration::from_secs(remaining),
                 }
@@ -510,7 +511,7 @@ impl<'a> Diagnostics<'a> {
         }
     }
 
-    fn due(&mut self, at: Instant) -> Option<&mut DiagnosticCheck<'a>> {
+    fn due(&mut self, at: Instant) -> Option<&mut DiagnosticCheck> {
         self.route.as_ref()?;
         self.checks
             .iter_mut()
@@ -698,8 +699,8 @@ pub fn run(paths: &Paths) -> Result<()> {
             message!(mark_requires_linux)
         );
     }
+    let configured_binary = settings.xray_binary.clone();
     crate::xray_binary::select_for_run(&mut settings.xray_binary);
-    let timeout = Duration::from_secs(settings.timeout_seconds);
     let stop = Arc::new(AtomicBool::new(false));
     let (wake, sleep) = mpsc::sync_channel(1);
     let mut services = services::Services::with_wake(wake.clone());
@@ -718,13 +719,14 @@ pub fn run(paths: &Paths) -> Result<()> {
         let _ = wake.try_send(());
     })
     .context(message!(install_signal_handler))?;
+    crate::stop::install_reload_handler().context(message!(install_signal_handler))?;
     let relay = Relay::open(
         settings.listen_address,
         settings.http_port,
         settings.socks_port,
         settings.mixed_port,
     )?;
-    relay.sessions.notify(notifier);
+    relay.sessions.notify(notifier.clone());
     let mut controls = control::Control::new(relay.sessions.clone());
     serde_json::to_writer(&lock, &(settings.listen_address, settings.ports()))?;
     let mut state = paths.load_state()?;
@@ -783,9 +785,8 @@ pub fn run(paths: &Paths) -> Result<()> {
         .cloned();
     let started = Instant::now();
     let timestamp = now()?;
-    let diagnostic_urls = settings.diagnostic_urls.clone();
     let mut diagnostics = Diagnostics::restore(
-        &diagnostic_urls,
+        &settings.diagnostic_urls,
         settings.interval_seconds,
         cached_route,
         &mut state,
@@ -813,6 +814,7 @@ pub fn run(paths: &Paths) -> Result<()> {
         reserves: started,
     };
     let mut refresh = Instant::now();
+    let mut refreshed = None;
     let mut active: Option<Current<Session>> = None;
     let mut volumes = sessions::VolumeSchedule::default();
     let mut pool = Pool {
@@ -821,7 +823,6 @@ pub fn run(paths: &Paths) -> Result<()> {
     };
     let mut inventory_changed = true;
     let mut draining: Vec<(Node, Drain)> = Vec::new();
-    let drain_timeout = Duration::from_secs(settings.drain_seconds);
     let mut previously_failed_refresh = false;
     let mut next_snapshot = Instant::now();
     let mut snapshot_pending = false;
@@ -847,10 +848,104 @@ pub fn run(paths: &Paths) -> Result<()> {
     }
     while !stop.load(Ordering::Relaxed) {
         for _ in 0..16 {
-            let Some(command) = server.try_command() else {
+            let action = if crate::stop::take_reload() {
+                Action::Reload(None)
+            } else if let Some(command) = server.try_command() {
+                controls.command(command, paths, &mut settings, &mut state, inventory(&data))
+            } else {
                 break;
             };
-            match controls.command(command, paths, &mut settings, &mut state, inventory(&data)) {
+            match action {
+                Action::Reload(reload_request) => {
+                    let tick = Instant::now();
+                    let at = now()?;
+                    let change = match reload::Change::apply(
+                        paths,
+                        &settings,
+                        &configured_binary,
+                        &data,
+                        &mut pool,
+                        active.as_ref().map(|a| &a.node),
+                    ) {
+                        Ok(change) => change,
+                        Err(error) => {
+                            if let Some(cmd) = reload_request {
+                                let _ = cmd.reply.send(error.response());
+                            } else {
+                                error.report();
+                            }
+                            continue;
+                        }
+                    };
+                    let old = std::mem::replace(&mut settings, change.settings);
+                    reload::reconcile(&mut state, &old, &settings, at);
+                    let mut events = Vec::new();
+                    if let Some(source) = change.replacement {
+                        if source.cache.is_some() {
+                            events = source.record(paths, &settings, &mut state, at);
+                            previously_failed_refresh = false;
+                            refreshed = Some(tick);
+                        }
+                        reset_freezes(&mut state, inventory(&data), &source.data.nodes);
+                        state.skipped.clone_from(&source.data.skipped);
+                        data = Some(source.data);
+                        dns = source.dns;
+                    }
+                    if let Some(last) = refreshed.filter(|_| !previously_failed_refresh) {
+                        let delay = state
+                            .subscription
+                            .as_ref()
+                            .map_or(settings.refresh_seconds, |m| m.refresh_seconds(&settings));
+                        refresh = last + Duration::from_secs(delay);
+                    }
+                    if !change.retain_active {
+                        if active.take().is_some() {
+                            relay.set(None)?;
+                            state.status = "starting".into();
+                        }
+                        state.active = None;
+                        state.last_probe = None;
+                    }
+                    if change.routed {
+                        inventory_changed = false;
+                        reset_services = true;
+                        controls.reconcile(&mut state, &settings);
+                        relay
+                            .sessions
+                            .remap_services(&old.services, &settings.services);
+                        if settings.services.is_empty() {
+                            services = services::Services::with_wake(notifier.clone());
+                        }
+                    }
+                    if let Some(current) = &active {
+                        relay.update_pacing(
+                            settings
+                                .connection_pacing
+                                .filter(|p| p.applies_to(&current.node.outbound)),
+                        );
+                    }
+                    if change.routed || settings.volume_check != old.volume_check {
+                        volumes.reset();
+                    }
+                    notifications = NotificationSchedule::restore(&settings, &mut state, tick, at);
+                    diagnostics = Diagnostics::restore(
+                        &settings.diagnostic_urls,
+                        settings.interval_seconds,
+                        active.as_ref().map(|a| a.node.clone()),
+                        &mut state,
+                        tick,
+                        at,
+                    );
+                    probes = ProbeDeadlines {
+                        active: tick,
+                        reserves: tick,
+                    };
+                    checkpoint(paths, &server, &settings, &mut state, &data, events)?;
+                    if let Some(cmd) = reload_request {
+                        let _ = cmd.reply.send((200, json!({"reloaded":true})));
+                    }
+                    break;
+                }
                 Action::Refresh => refresh = Instant::now(),
                 Action::Rescan => {
                     // Detach before the pin filters the previous node from the round.
@@ -859,7 +954,8 @@ pub fn run(paths: &Paths) -> Result<()> {
                         && active.as_ref().is_some_and(|a| a.node.name != *pin)
                         && let Some(current) = active.take()
                         && let Some(retired) = relay.set(None)?
-                        && let Some(task) = retired.drain(current.engine, drain_timeout)
+                        && let Some(task) = retired
+                            .drain(current.engine, Duration::from_secs(settings.drain_seconds))
                     {
                         draining.push((current.node, task));
                     }
@@ -873,36 +969,17 @@ pub fn run(paths: &Paths) -> Result<()> {
         }
         if !bootstrap && Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
-            // A strict proxy refresh must not inherit a direct or service rule.
-            let endpoint = pool
-                .single
-                .as_ref()
-                .zip(active.as_ref())
-                .and_then(|(process, current)| process.probe_endpoint(&current.node));
-            let mut refresh_settings;
-            let (request, route) = if let Some((address, credentials)) = endpoint {
-                refresh_settings = settings.clone();
-                refresh_settings.proxy_auth = Some(credentials);
-                (
-                    &refresh_settings,
-                    Some(crate::relay::Route {
-                        http: Some(address),
-                        socks: None,
-                        mixed: None,
-                    }),
-                )
-            } else {
-                (&settings, None)
-            };
-            let fresh = subscription::load_via(request, route).and_then(|fresh| {
-                if fresh.nodes.is_empty() {
-                    if data.is_none() {
-                        state.skipped = fresh.skipped;
+            let fresh = reload::fetch(&settings, &pool, active.as_ref().map(|a| &a.node)).and_then(
+                |fresh| {
+                    if fresh.nodes.is_empty() {
+                        if data.is_none() {
+                            state.skipped = fresh.skipped;
+                        }
+                        anyhow::bail!(message!(no_usable_profiles));
                     }
-                    anyhow::bail!(message!(no_usable_profiles));
-                }
-                Ok(fresh)
-            });
+                    Ok(fresh)
+                },
+            );
             let notices = match fresh {
                 Ok(mut fresh) => {
                     if let Some(meta) = &fresh.metadata {
@@ -929,6 +1006,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                         probes.reserves = Instant::now();
                     }
                     data = Some(fresh);
+                    refreshed = Some(Instant::now());
                     previously_failed_refresh = false;
                     Some(notices)
                 }
@@ -1033,7 +1111,8 @@ pub fn run(paths: &Paths) -> Result<()> {
                         }),
                     )?;
                     if let (Some(current), Some(retired)) = (previous, retired)
-                        && let Some(task) = retired.drain(current.engine, drain_timeout)
+                        && let Some(task) = retired
+                            .drain(current.engine, Duration::from_secs(settings.drain_seconds))
                     {
                         draining.push((current.node, task));
                     }
@@ -1151,7 +1230,10 @@ pub fn run(paths: &Paths) -> Result<()> {
             && let Some(current) = &active
             && let Some(check) = diagnostics.due(Instant::now())
         {
-            let passed = current.engine.latency(check.url, timeout).is_some();
+            let passed = current
+                .engine
+                .latency(&check.url, Duration::from_secs(settings.timeout_seconds))
+                .is_some();
             check.complete(&mut state, passed, Instant::now(), now()?);
             paths.save_state(&mut state)?;
         }
@@ -1179,7 +1261,10 @@ pub fn run(paths: &Paths) -> Result<()> {
                 next =
                     next.min(Instant::now() + Duration::from_secs(deadline.saturating_sub(now()?)));
             }
-            match sleep.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            match sleep.recv_timeout(
+                next.saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1)),
+            ) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }

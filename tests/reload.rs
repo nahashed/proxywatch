@@ -1,0 +1,270 @@
+use anyhow::{Result, ensure};
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+use reqwest::{Proxy, blocking::Client};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const WAIT: Duration = Duration::from_secs(15);
+const UUID: &str = "00112233-4455-6677-8899-aabbccddeeff";
+
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            // Let the monitor stop its own Xray on test failures, including on macOS.
+            let _ = kill(Pid::from_raw(self.0.id() as i32), Signal::SIGTERM);
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn wait(mut condition: impl FnMut() -> bool) -> Result<()> {
+    let start = Instant::now();
+    while !condition() {
+        ensure!(
+            start.elapsed() < WAIT,
+            "timed out waiting for the test server"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn cli(dir: &Path, action: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_proxywatch"));
+    cmd.arg("--directory")
+        .arg(dir)
+        .arg(action)
+        .stdin(Stdio::null());
+    cmd
+}
+
+// Serve local probes until the test drops its sender.
+fn origin() -> Result<(String, mpsc::Sender<()>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/check", listener.local_addr()?);
+    listener.set_nonblocking(true)?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || -> Result<()> {
+        while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_millis(5)) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false)?;
+                    stream.set_read_timeout(Some(WAIT))?;
+                    for line in BufReader::new(&stream).lines() {
+                        if line?.is_empty() {
+                            break;
+                        }
+                    }
+                    stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    });
+    Ok((url, tx))
+}
+
+fn edge(binary: &str) -> Result<(Process, String)> {
+    let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let config = json!({
+        "inbounds":[{"protocol":"vless","listen":"127.0.0.1","port":addr.port(),
+            "settings":{"clients":[{"id":UUID}],"decryption":"none"}}],
+        "outbounds":[{"protocol":"freedom","settings":{"finalRules":[
+            {"action":"allow","ip":["127.0.0.1/32"]},{"action":"block","ip":["0.0.0.0/0","::/0"]}
+        ]}}]
+    });
+    let mut child = Process(
+        Command::new(binary)
+            .args(["run", "-format", "json", "-config", "stdin:"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    serde_json::to_writer(child.0.stdin.take().unwrap(), &config)?;
+    wait(|| TcpStream::connect(addr).is_ok())?;
+    Ok((
+        child,
+        format!("vless://{UUID}@{addr}?encryption=none&type=tcp&security=none#local"),
+    ))
+}
+
+fn tunnel(port: u16) -> Result<(TcpStream, TcpStream)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let mut client = TcpStream::connect(("127.0.0.1", port))?;
+    client.set_read_timeout(Some(WAIT))?;
+    write!(client, "CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n")?;
+    let mut lines = BufReader::new(&client).lines();
+    assert!(lines.next().unwrap()?.starts_with("HTTP/1.1 200"));
+    for line in lines {
+        if line?.is_empty() {
+            break;
+        }
+    }
+    client.write_all(b"a")?;
+    listener.set_nonblocking(true)?;
+    let mut peer = None;
+    wait(|| {
+        peer = listener.accept().ok();
+        peer.is_some()
+    })?;
+    let mut server = peer.unwrap().0;
+    server.set_nonblocking(false)?;
+    server.set_read_timeout(Some(WAIT))?;
+    let mut data = [0];
+    server.read_exact(&mut data)?;
+    assert_eq!(&data, b"a");
+    Ok((client, server))
+}
+
+#[test]
+fn reload_is_atomic_and_keeps_an_unaffected_tunnel_open() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let settings = path.join("settings.json");
+    let (url, _origin) = origin()?;
+    let (_edge, link) = edge(&binary)?;
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let initial = json!({
+        "manual_links":[link], "xray_binary":binary, "http_port":port, "socks_port":null,
+        "check_url":url, "control_url":url, "interval_seconds":2, "timeout_seconds":3
+    });
+    fs::write(&settings, initial.to_string())?;
+    let log = path.join("monitor.log");
+    let file = fs::File::create(&log)?;
+    let mut monitor = Process(
+        cli(path, "run")
+            .stdout(file.try_clone()?)
+            .stderr(file)
+            .spawn()?,
+    );
+    let api = Client::builder()
+        .no_proxy()
+        .unix_socket(path.join("api.sock"))
+        .timeout(WAIT)
+        .build()?;
+    let status = || {
+        api.get("http://localhost/v1/status")
+            .send()?
+            .json::<Value>()
+    };
+    let reload = |code: u16| -> Result<Value> {
+        let r = api
+            .post("http://localhost/v1/reload")
+            .json(&json!({}))
+            .send()?;
+        assert_eq!(r.status().as_u16(), code);
+        let body: Value = r.json()?;
+        assert_eq!(body["schema_version"], 1);
+        assert!(!body.to_string().contains("private-canary"));
+        Ok(body)
+    };
+    wait(|| status().is_ok_and(|s| s["status"] == "healthy"))?;
+    let (mut client, mut server) = tunnel(port)?;
+    let proxy = Client::builder()
+        .proxy(Proxy::all(format!("http://127.0.0.1:{port}"))?)
+        .timeout(Duration::from_secs(3))
+        .build()?;
+    let reachable = || proxy.get(&url).send().is_ok_and(|r| r.status() == 204);
+    assert!(reachable());
+
+    fs::write(&settings, br#"{"private-canary":"#)?;
+    assert_eq!(reload(400)?["error"], "invalid_settings");
+    let mut changed = initial.clone();
+    let blocked = reqwest::Url::parse(&url)?.port().unwrap();
+    changed["routing"] = json!({"block":[format!("port:{blocked}")]});
+    changed["services"] = json!([{"name":"Example","own_route":true,"domains":["domain:example.invalid"],"interval_seconds":2,"check_url":url}]);
+    let mut conflict = changed.clone();
+    conflict["proxy_auth"] = json!({"username":"fixture","password":"private-canary"});
+    conflict["http_port"] = json!(port - 1);
+    fs::write(&settings, conflict.to_string())?;
+    let reply = reload(409)?;
+    assert_eq!(reply["error"], "restart_required");
+    let fields = reply["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields.contains(&json!("proxy_auth")) && fields.contains(&json!("http_port")));
+    let cli_error = cli(path, "reload").output()?;
+    assert!(!cli_error.status.success());
+    assert!(!String::from_utf8(cli_error.stderr)?.contains("private-canary"));
+    assert!(!String::from_utf8(cli_error.stdout)?.contains("private-canary"));
+    assert_eq!(status()?["services"], json!([]));
+    assert!(reachable());
+
+    // Never install new rules if the new source fails. This local resource
+    // responds with a 204, not a subscription.
+    let mut broken = changed.clone();
+    broken["subscription_url"] = json!(url);
+    broken["manual_links"] = json!([]);
+    fs::write(&settings, broken.to_string())?;
+    assert_eq!(reload(409)?["error"], "reload_failed");
+    assert!(reachable());
+
+    let mut added = initial.clone();
+    let (_other, other_link) = edge(&binary)?;
+    let other = other_link.replace("#local", "#other");
+    added["manual_links"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(other));
+    added["excluded_nodes"] = json!(["other"]);
+    added["connection_pacing"] = json!({"max_new":3,"window_ms":150});
+    added["interval_seconds"] = json!(1);
+    fs::write(&settings, added.to_string())?;
+    assert_eq!(reload(200)?["reloaded"], true);
+    let cache: Value = serde_json::from_slice(&fs::read(path.join("subscription.json"))?)?;
+    assert_eq!(cache["data"]["nodes"].as_array().unwrap().len(), 2);
+    assert!(reachable());
+
+    fs::write(&settings, changed.to_string())?;
+    assert_eq!(reload(200)?["reloaded"], true);
+    wait(|| status().is_ok_and(|s| s["services"][0]["available"] == true))?;
+    assert!(!reachable());
+    fs::write(&settings, initial.to_string())?;
+    assert!(cli(path, "reload").output()?.status.success());
+    wait(|| status().is_ok_and(|s| s["services"] == json!([])) && reachable())?;
+    fs::write(&settings, changed.to_string())?;
+    kill(Pid::from_raw(monitor.0.id() as i32), Signal::SIGHUP)?;
+    wait(|| status().is_ok_and(|s| s["services"][0]["available"] == true))?;
+    assert!(!reachable());
+
+    server.write_all(b"b")?;
+    let mut data = [0];
+    client.read_exact(&mut data)?;
+    assert_eq!(&data, b"b");
+    added["fixed_node"] = json!("other");
+    added["excluded_nodes"] = json!(["local"]);
+    fs::write(&settings, added.to_string())?;
+    assert_eq!(reload(200)?["reloaded"], true);
+    wait(|| status().is_ok_and(|s| s["active"] == "other") && reachable())?;
+    let mut api_move = added;
+    api_move["api"] = json!({"listen":null});
+    fs::write(&settings, api_move.to_string())?;
+    let rejected = cli(path, "reload").output()?;
+    assert_eq!(rejected.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&rejected.stderr)?;
+    assert_eq!(error["fields"], json!(["api"]));
+    assert!(reachable());
+    assert!(cli(path, "stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+    assert!(!fs::read_to_string(log)?.contains("private-canary"));
+    Ok(())
+}

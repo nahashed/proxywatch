@@ -100,7 +100,6 @@ impl Api {
             .context(message!(start_xray))
     }
 
-    #[cfg(test)]
     pub fn check(&self, config: &Value) -> Result<()> {
         let status = self
             .command(Some(config))?

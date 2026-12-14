@@ -26,6 +26,8 @@ pub struct CliText {
     pub keep_sessions: &'static str,
     pub close_sessions: &'static str,
     pub selection_cancelled: &'static str,
+    pub reload: &'static str,
+    pub reload_failed: &'static str,
     pub refresh: &'static str,
     pub events: &'static str,
     pub api_disabled: &'static str,

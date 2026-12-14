@@ -61,7 +61,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    fn start(single: &Single, node: &Node) -> Option<Self> {
+    pub(super) fn start(single: &Single, node: &Node) -> Option<Self> {
         Some(Self {
             node: node.clone(),
             client: single.client(node)?,
@@ -164,6 +164,18 @@ pub(super) struct Pool {
 }
 
 impl Pool {
+    pub fn allowed(&self, settings: &Settings, nodes: &[Node]) -> Vec<Node> {
+        let live = self.sessions.counts();
+        nodes
+            .iter()
+            .filter(|n| {
+                settings.allows_node(&n.name)
+                    || live.contains_key(&n.name) && !settings.excluded_nodes.contains(&n.name)
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn update(
         &mut self,
         paths: &Paths,
@@ -174,15 +186,7 @@ impl Pool {
         if !changed && self.single.as_mut().is_some_and(Single::alive) {
             return false;
         }
-        let live = self.sessions.counts();
-        let allowed: Vec<_> = nodes
-            .iter()
-            .filter(|n| {
-                settings.allows_node(&n.name)
-                    || live.contains_key(&n.name) && !settings.excluded_nodes.contains(&n.name)
-            })
-            .cloned()
-            .collect();
+        let allowed = self.allowed(settings, nodes);
         let nodes = allowed.as_slice();
         let mut reset = false;
         if let Some(process) = &mut self.single {
