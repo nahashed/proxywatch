@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [0.9.0](https://github.com/nahashed/proxywatch/releases/tag/v0.9.0)
+
+- Install Proxywatch on Linux ARMv7 hard-float with the same command used on ARM64 and x86_64. The installer verifies the matching Xray archive and preserves existing settings.
+- Run Proxywatch and Xray in one unprivileged container. The Compose example keeps data in a volume and publishes no ports.
+- Manage the service through procd on OpenWrt ARM64 and ARMv7 (experimental).
+- GitHub Actions now builds six archives, verifies licenses and checksums, tests port handoff with systemd and prepares a draft release for each version tag.
+
 ## [0.8.0](https://github.com/nahashed/proxywatch/releases/tag/v0.8.0)
 
 - See where a node check failed in the menu, status, history, notifications, webhooks and Prometheus metrics. A failed primary check now triggers a control request through the same node.

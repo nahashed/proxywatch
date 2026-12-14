@@ -165,7 +165,7 @@ printf '%s\n' '{"mixed_port":10810,"http_port":null,"socks_port":null}' | proxyw
 
 Поддерживаются RAW/TCP, WebSocket, HTTPUpgrade, gRPC и XHTTP в совместимых сочетаниях с TLS или REALITY. При использовании VLESS Encryption можно подключаться без TLS или REALITY. Для Hysteria2 доступны Salamander и смена портов.
 
-Настройки версий с 0.1.x по 0.7.x читаются автоматически. Перед откатом восстановите прежний файл настроек, поскольку старые версии отклоняют новые поля.
+Настройки версий с 0.1.x по 0.8.x читаются автоматически. Перед откатом восстановите прежний файл настроек, поскольку старые версии отклоняют новые поля.
 
 ### Обновление подписки и уведомления
 
@@ -398,17 +398,7 @@ deploy/build-android.sh
 ```bash
 target="$(uname -m)-unknown-linux-musl"
 rustup target add "$target"
-export "CC_${target//-/_}=musl-gcc"
-flags=(-C linker=cc)
-if [[ $target == aarch64-* ]]; then
-    lib="$(rustc --target "$target" --print target-libdir)/self-contained"
-    flags+=(-C link-self-contained=no -C relocation-model=pic
-        -C link-arg=-static-pie -C link-arg=-nostartfiles
-        -C link-arg="$lib/rcrt1.o" -C link-arg="$lib/crti.o"
-        -C link-arg="$lib/crtn.o" -C link-arg="$lib/libc.a" -Lnative="$lib")
-fi
-cargo rustc --locked --release --target "$target" -- "${flags[@]}"
-"./target/$target/release/proxywatch" --version
+deploy/build-linux.sh
 ```
 
 Для кросс-сборки под ARMv7 hard-float установите Zig 0.16.0 и проверьте, что команда `zig` доступна в `PATH`. Сборка использует компоновщик и стартовые файлы musl из комплекта Rust.

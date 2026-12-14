@@ -165,7 +165,7 @@ For an Xray object or array, Proxywatch selects one proxy per profile. In `singl
 
 Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. VLESS Encryption can also protect the connection without TLS or REALITY. Hysteria2 supports Salamander and port hopping.
 
-Existing settings from 0.1.x through 0.7.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
+Existing settings from 0.1.x through 0.8.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
 
 ### Subscription updates and alerts
 
@@ -398,17 +398,7 @@ Linux release archives contain static PIE binaries built with musl. To build for
 ```bash
 target="$(uname -m)-unknown-linux-musl"
 rustup target add "$target"
-export "CC_${target//-/_}=musl-gcc"
-flags=(-C linker=cc)
-if [[ $target == aarch64-* ]]; then
-    lib="$(rustc --target "$target" --print target-libdir)/self-contained"
-    flags+=(-C link-self-contained=no -C relocation-model=pic
-        -C link-arg=-static-pie -C link-arg=-nostartfiles
-        -C link-arg="$lib/rcrt1.o" -C link-arg="$lib/crti.o"
-        -C link-arg="$lib/crtn.o" -C link-arg="$lib/libc.a" -Lnative="$lib")
-fi
-cargo rustc --locked --release --target "$target" -- "${flags[@]}"
-"./target/$target/release/proxywatch" --version
+deploy/build-linux.sh
 ```
 
 To cross-compile for ARMv7 hard-float, install Zig 0.16.0 and make sure `zig` is on `PATH`. The build uses the linker and musl startup files from Rust.
