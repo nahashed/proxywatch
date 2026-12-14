@@ -203,6 +203,47 @@ fn check_udp(front: SocketAddr, origin: &UdpSocket) -> Result<()> {
 }
 
 #[test]
+fn bypass_probe_filters_private_ips_before_the_socks_handoff() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let listener = TcpListener::bind((LOCAL, 0))?;
+    let mut settings: Settings = serde_json::from_value(json!({
+        "xray_binary":binary,
+        "services":[{"name":"Example","own_route":true,"domains":["full:example.org"],
+            "allow_direct_bypass":true,"check_url":"https://example.org","interval_seconds":60}],
+        "direct_bypass":{"mode":"socks","socks":listener.local_addr()?}
+    }))?;
+    settings.socks_port = None;
+    settings.http_port = Some(1);
+    let engine = Single::start(&paths, &settings, &[node("A", 1)])?;
+    let client = engine.bypass_client().unwrap();
+    let fetch = move |url: &str| {
+        client
+            .get(url)
+            .timeout(TIMEOUT)
+            .send()
+            .and_then(|r| r.error_for_status())
+    };
+    for ip in ["127.0.0.1", "192.168.1.1", "[::1]", "localhost"] {
+        assert!(fetch(&format!("http://{ip}/")).is_err());
+    }
+    let task = thread::spawn(move || fetch("http://192.0.2.1/"));
+    let mut peer = accept(&listener)?;
+    assert_eq!(read::<3>(&mut peer)?, [5, 1, 0]);
+    peer.write_all(&[5, 0])?;
+    assert_eq!(read::<10>(&mut peer)?, [5, 1, 0, 1, 192, 0, 2, 1, 0, 80]);
+    peer.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])?;
+    headers(&mut peer)?;
+    peer.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+    drop(peer);
+    assert_eq!(task.join().unwrap()?.status(), 204);
+    Ok(())
+}
+
+#[test]
 fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()> {
     let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
         return Ok(());
