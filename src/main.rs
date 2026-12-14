@@ -25,6 +25,7 @@ mod subscription_identity;
 #[cfg(test)]
 #[path = "../tests/unit/fixtures.rs"]
 mod test_fixtures;
+mod tun;
 mod user_service;
 mod webhooks;
 mod xray_binary;

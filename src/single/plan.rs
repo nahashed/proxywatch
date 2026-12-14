@@ -186,6 +186,12 @@ impl Plan {
             mixed: endpoint("mixed", settings.mixed_port)?,
         };
         ensure!(!tags.is_empty(), message!(no_listeners));
+        if let Some(tun) = &settings.tun {
+            // Repeat preflight for each new Xray process. Route changes can
+            // invalidate the interface discovered when the monitor started.
+            self.inbounds.push(tun.inbound()?);
+            tags.push("tun".into());
+        }
         let balancers =
             crate::routing::configure(settings, &tags, &mut self.rules, &mut self.outbounds)?;
         self.outbounds

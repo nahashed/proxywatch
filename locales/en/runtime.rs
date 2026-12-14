@@ -13,6 +13,10 @@ macro_rules! text {
     (node_fragment_transport) => { "Node fragmentation requires TLS or REALITY over TCP on the first hop without a separate XHTTP download path" };
     (node_fragment_missing) => { "A name in node_bypass does not match any available profile. Check the exact node names." };
     (invalid_direct_bypass) => { "Check TLS fragment ranges, the local SOCKS endpoint or the nonzero packet mark without bit 0x40000000." };
+    (tun_config) => { "Choose a TUN interface name of 1 to 15 letters, digits, hyphens or underscores. Use one gateway CIDR per address family and explicit, non-overlapping network routes. Keep default, loopback and link-local routes outside TUN." };
+    (tun_access) => { "TUN requires Linux, CAP_NET_ADMIN and read/write access to /dev/net/tun" };
+    (tun_conflict) => { "The TUN interface name or network conflicts with an existing interface, route or gateway" };
+    (tun_uplink) => { "TUN requires a usable default route through one network interface shared by all selected address families" };
     (mark_requires_linux) => { "Packet marking requires Linux with CAP_NET_ADMIN for Proxywatch and its Xray child." };
     (invalid_route_rule) => { "Enter a domain rule, an IP address, a CIDR, geoip or port followed by a valid value" };
     (invalid_service) => { "Use at most 16 services. Give each a unique name, an HTTP(S) check URL and a check interval from 1 to 2592000 seconds." };

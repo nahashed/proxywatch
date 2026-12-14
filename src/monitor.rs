@@ -683,6 +683,10 @@ pub fn run(paths: &Paths) -> Result<()> {
     let lock = paths.lock()?;
     lock.set_len(0)?;
     let mut settings = paths.load_settings()?;
+    if let Some(tun) = &settings.tun {
+        // Reject unsafe routes before fetching subscriptions or opening listeners.
+        tun.inbound()?;
+    }
     if matches!(
         settings.direct_bypass,
         Some(crate::routing::DirectBypass::Mark { .. })

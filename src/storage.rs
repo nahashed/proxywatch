@@ -200,6 +200,7 @@ pub struct Settings {
     pub mixed_port: Option<u16>,
     pub udp: bool,
     pub engine_mode: EngineMode,
+    pub tun: Option<crate::tun::Tun>,
     pub direct_bypass: Option<crate::routing::DirectBypass>,
     pub routing: crate::routing::Routing,
     pub services: Vec<crate::routing::Service>,
@@ -257,6 +258,7 @@ impl Default for Settings {
             mixed_port: None,
             udp: false,
             engine_mode: EngineMode::default(),
+            tun: None,
             direct_bypass: None,
             routing: crate::routing::Routing::default(),
             services: Vec::new(),
@@ -424,6 +426,9 @@ impl Settings {
             );
         }
         validate_ports(self.ports())?;
+        if let Some(tun) = &self.tun {
+            tun.validate()?;
+        }
         crate::routing::validate(self)?;
         ensure!(
             !self.udp
