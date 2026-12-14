@@ -163,7 +163,7 @@ fn status_reads_only_a_public_summary_without_initializing_storage() -> Result<(
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(
         report,
-        json!({"schema_version":1,"configured":false,"paused":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"services":[{"index":1,"available":true,"direct":false,"checked_at":12}],"active_sessions":[{"index":1,"count":0}],"node_traffic":[{"index":1,"upload_bytes":11,"download_bytes":44}],"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[],
+        json!({"schema_version":1,"configured":false,"paused":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"services":[{"index":1,"available":true,"direct":false,"checked_at":12}],"active_sessions":[{"index":1,"count":0}],"failure_stage":[{"index":1,"stage":null}],"node_traffic":[{"index":1,"upload_bytes":11,"download_bytes":44}],"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[],
         "subscription":{"title":"Basic","total_bytes":300,"used_bytes":99,"expire_at":null,"refill_at":null}})
     );
     let database = path.join("state.sqlite3");
@@ -574,5 +574,28 @@ fn listener_settings_require_auth_outside_loopback_and_merge_atomically() -> Res
         serde_json::from_slice::<Value>(&saved)?["socks_port"],
         17808
     );
+    Ok(())
+}
+
+#[test]
+fn control_url_defaults_and_rejects_private_credentials() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let config = br#"{"subscription_url":"https://example.org/test"}"#;
+    assert!(
+        cli(path, &["configure", "--stdin"], config)?
+            .status
+            .success()
+    );
+    let saved = fs::read(path.join("settings.json"))?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved)?["control_url"],
+        "https://www.gstatic.com/generate_204"
+    );
+    let bad = br#"{"control_url":"https://secret-canary@example.org"}"#;
+    let out = cli(path, &["configure", "--stdin", "--merge"], bad)?;
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("secret-canary"));
+    assert_eq!(saved, fs::read(path.join("settings.json"))?);
     Ok(())
 }

@@ -69,6 +69,7 @@ pub fn summary(state: &crate::storage::State, configured: bool) -> Value {
             "index": index + 1, "available": service.available, "direct": service.direct, "checked_at": service.checked_at
         })).collect::<Vec<_>>(),
         "active_sessions": state.nodes.keys().chain(state.active_sessions.keys()).collect::<std::collections::BTreeSet<_>>().into_iter().enumerate().map(|(index,name)|json!({"index":index+1,"count":state.active_sessions.get(name).copied().unwrap_or_default()})).collect::<Vec<_>>(),
+        "failure_stage":state.nodes.values().enumerate().map(|(i,h)|json!({"index":i+1,"stage":h.failure_stage})).collect::<Vec<_>>(),
         "node_traffic": state.nodes.values().enumerate().filter_map(|(i,health)| {
             Some(json!({"index":i+1,"upload_bytes":health.upload_bytes?, "download_bytes":health.download_bytes?}))
         }).collect::<Vec<_>>(),

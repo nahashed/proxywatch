@@ -9,7 +9,10 @@ use crate::runtime_text::message;
 use crate::{
     notifications,
     relay::{Drain, Relay},
-    storage::{DiagnosticResource, Event, NodeHealth, NotificationMode, Paths, Settings, State},
+    storage::{
+        DiagnosticResource, Event, FailureStage, NodeHealth, NotificationMode, Paths, Settings,
+        State,
+    },
     subscription::{self, Node, Subscription},
 };
 use anyhow::{Context, Result};
@@ -77,8 +80,12 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-fn observe(health: &mut NodeHealth, latency: Option<u64>, threshold: u32, at: u64) {
+type Probe<T> = Result<T, FailureStage>;
+
+fn observe(health: &mut NodeHealth, result: Probe<u64>, threshold: u32, at: u64) {
     health.checked_at = at;
+    health.failure_stage = result.err();
+    let latency = result.ok();
     health.latency_ms = latency;
     let available = if latency.is_some() {
         health.failures = 0;
@@ -218,8 +225,8 @@ impl Round<'_> {
         &self,
         state: &mut State,
         active: &mut Option<Current<E>>,
-        mut probe_active: impl FnMut(&E) -> Option<u64>,
-        mut probe_batch: impl FnMut(&[&Node]) -> Vec<Option<Measurement<E>>>,
+        mut probe_active: impl FnMut(&E) -> Probe<u64>,
+        mut probe_batch: impl FnMut(&[&Node]) -> Vec<Probe<Measurement<E>>>,
         mut set_route: impl FnMut(Option<&E>, Option<Current<E>>) -> Result<()>,
         clock: impl Fn() -> Result<u64>,
     ) -> Result<bool> {
@@ -311,11 +318,11 @@ impl Round<'_> {
                 let threshold = if needs_route { 1 } else { self.threshold };
                 observe(
                     health,
-                    measurement.as_ref().map(|m| m.latency),
+                    measurement.as_ref().map(|m| m.latency).map_err(|e| *e),
                     threshold,
                     clock()?,
                 );
-                if let Some(measured) = measurement {
+                if let Ok(measured) = measurement {
                     if let Some(preferred) = &state.preferred {
                         // A known priority lets us restore traffic before the remaining probes finish.
                         if active.is_none() || preferred == &node.name {
@@ -894,8 +901,8 @@ pub fn run(paths: &Paths) -> Result<()> {
             .check(
                 &mut state,
                 &mut active,
-                |engine| engine.latency(&settings.check_url, timeout),
-                |batch| sessions::measure(batch, &settings, single),
+                |engine| engine.check(&settings),
+                |batch| sessions::measure(batch, &settings, single, true),
                 |engine, previous| {
                     if let Some(process) = single
                         && let Err(error) = process.select(engine.map(|e| &e.node))
@@ -1157,17 +1164,19 @@ mod tests {
             .check(
                 &mut self.state,
                 &mut self.active,
-                |name| measure(name),
+                |name| measure(name).ok_or(FailureStage::Target),
                 |batch| {
                     self.batches.push(batch.len());
                     batch
                         .iter()
                         .map(|node| {
                             self.probes.push(node.name.clone());
-                            measure(&node.name).map(|latency| Measurement {
-                                engine: node.name.clone(),
-                                latency,
-                            })
+                            measure(&node.name)
+                                .ok_or(FailureStage::Target)
+                                .map(|latency| Measurement {
+                                    engine: node.name.clone(),
+                                    latency,
+                                })
                         })
                         .collect()
                 },

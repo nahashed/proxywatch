@@ -1866,6 +1866,14 @@ impl Interface {
             if state.preferred.as_ref() == Some(name) {
                 self.line(tui!(self.language, preferred_route))?;
             }
+            if let Some(stage) = health.failure_stage {
+                use crate::storage::FailureStage;
+                self.line(match stage {
+                    FailureStage::Address => tui!(self.language, stage_address),
+                    FailureStage::Handshake => tui!(self.language, stage_handshake),
+                    FailureStage::Target => tui!(self.language, stage_target),
+                })?;
+            }
             if health.since != 0 {
                 self.line(&tui!(
                     self.language,

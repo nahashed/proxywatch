@@ -8,6 +8,9 @@ macro_rules! tui_en {
     (select_route) => { "Select a node" };
     (select_and_save) => { "Select and save the main route" };
     (auto_route) => { "Automatic selection" };
+    (stage_address) => { "Address · TCP connection to the node failed" };
+    (stage_handshake) => { "Handshake · control request through the node failed" };
+    (stage_target) => { "Target · only the selected resource failed" };
     (active_sessions) => { "Open connections · {}" };
     (sessions_question) => { "Open connections on other nodes · {}. What should happen to them?" };
     (keep_sessions) => { "Keep until the drain timeout" };

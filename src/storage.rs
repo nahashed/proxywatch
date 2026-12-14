@@ -184,6 +184,7 @@ pub struct Settings {
     pub services: Vec<crate::routing::Service>,
     pub geo_dir: Option<String>,
     pub check_url: String,
+    pub control_url: String,
     pub diagnostic_urls: Vec<DiagnosticResource>,
     pub interval_seconds: u64,
     pub reserve_interval_seconds: u64,
@@ -234,6 +235,7 @@ impl Default for Settings {
             services: Vec::new(),
             geo_dir: None,
             check_url: PRESETS[0].1.into(),
+            control_url: "https://www.gstatic.com/generate_204".into(),
             diagnostic_urls: Vec::new(),
             interval_seconds: 30,
             reserve_interval_seconds: 900,
@@ -338,9 +340,11 @@ impl Settings {
             message!(invalid_device_model)
         );
         crate::subscription::validate_sources(self)?;
-        for raw in std::iter::once(self.check_url.as_str())
+        for raw in [self.check_url.as_str(), self.control_url.as_str()]
+            .into_iter()
             .chain(self.diagnostic_urls.iter().map(DiagnosticResource::url))
         {
+            ensure!(!raw.chars().any(char::is_control), message!(invalid_urls));
             let url = reqwest::Url::parse(raw).ok();
             ensure!(
                 url.is_some_and(|u| matches!(u.scheme(), "https" | "http")
@@ -429,9 +433,18 @@ pub struct Event {
     pub service_was_direct: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FailureStage {
+    Address,
+    Handshake,
+    Target,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NodeHealth {
+    pub failure_stage: Option<FailureStage>,
     pub upload_bytes: Option<u64>,
     pub download_bytes: Option<u64>,
     pub available: Option<bool>,

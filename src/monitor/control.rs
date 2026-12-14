@@ -317,14 +317,15 @@ impl Control {
                 .send((409, json!({"error":"route_unavailable"})));
             return;
         }
-        for (node, result) in
-            batch
-                .iter()
-                .zip(sessions::measure(&batch, &config, pool.single.as_ref()))
-        {
+        for (node, result) in batch.iter().zip(sessions::measure(
+            &batch,
+            &config,
+            pool.single.as_ref(),
+            false,
+        )) {
             let name =
                 (!node.name.contains("://") && !node.name.contains('?')).then_some(&node.name);
-            check.results.push(json!({"node":name,"available":result.is_some(),"latency_ms":result.map(|m|m.latency)}));
+            check.results.push(json!({"node":name,"available":result.is_ok(),"latency_ms":result.ok().map(|m|m.latency)}));
         }
         if check.remaining.is_empty() {
             let _ = check
