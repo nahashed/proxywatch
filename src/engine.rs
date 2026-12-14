@@ -50,6 +50,42 @@ pub(crate) fn reserve_port() -> Result<(socket2::Socket, SocketAddr)> {
     Ok((socket, address))
 }
 
+pub(crate) fn xray_command(binary: &str) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .env_remove("XRAY_LOCATION_CONFDIR")
+        .env_remove("xray.location.confdir");
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use nix::libc;
+        use std::{io, os::unix::process::CommandExt};
+        // Both the monitor and the handover wizard spawn from their long-lived
+        // controlling thread. Linux ties this signal to the spawning thread.
+        let parent = std::process::id();
+        // SAFETY: only direct syscalls and allocation-free errors between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(
+                    libc::PR_SET_PDEATHSIG,
+                    libc::SIGKILL as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                ) < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                // A parent that exited between fork and prctl sent no signal.
+                if libc::getppid() as u32 != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
+    command
+}
+
 impl HandoverProbe {
     pub fn start(settings: &Settings, node: &Node) -> Result<Self> {
         let timeout = Duration::from_secs(settings.timeout_seconds);
@@ -105,10 +141,8 @@ impl HandoverProbe {
         drop(http_listener);
         drop(socks_listener);
         drop(mixed_listener);
-        let child = Command::new(&settings.xray_binary)
+        let child = xray_command(&settings.xray_binary)
             .args(["run", "-format", "json", "-config", "stdin:"])
-            .env_remove("XRAY_LOCATION_CONFDIR")
-            .env_remove("xray.location.confdir")
             .stdin(Stdio::from(input))
             .stdout(Stdio::null())
             .stderr(Stdio::null())

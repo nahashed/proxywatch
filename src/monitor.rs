@@ -682,6 +682,7 @@ fn reset_freezes(state: &mut State, previous: &[Node], nodes: &[Node]) {
 pub fn run(paths: &Paths) -> Result<()> {
     crate::relay::prepare_activation()?;
     let lock = paths.lock()?;
+    crate::single::recover(paths).context(message!(xray_control))?;
     lock.set_len(0)?;
     let mut settings = paths.load_settings()?;
     if let Some(tun) = &settings.tun {

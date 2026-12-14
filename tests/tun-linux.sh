@@ -86,6 +86,29 @@ if [ "$case_id" = dual ]; then
     test "$(wget -T3 -qO- 'http://[2001:db8:2::1]:8080/v6')" = tun-ok
     grep -q '/v6' /tmp/http.log
 fi
+if [ "$case_id" = healthy ]; then
+    old=$(find /tmp/config -mindepth 1 -maxdepth 1 -type d -name 'pw??????')
+    test -d "$old"
+    kill -KILL "$pid"
+    wait "$pid" || :
+    i=0
+    while [ -d /sys/class/net/pwtun0 ] && [ "$i" -lt 20 ]; do
+        sleep 0.05
+        i=$((i+1))
+    done
+    test ! -d /sys/class/net/pwtun0
+    ip route get 198.51.100.17 | grep -q 'dev wan0'
+    /pw --directory /tmp/config run >restart.log 2>&1 &
+    pid=$!
+    i=0
+    until [ ! -d "$old" ] && [ -d /sys/class/net/pwtun0 ] && pw status --json | grep -q '"status":"healthy"'; do
+        i=$((i+1))
+        test "$i" -lt 25
+        sleep 1
+    done
+    test "$(wget -T3 -qO- http://198.51.100.17:8080/restarted)" = tun-ok
+    echo "PASS: TUN released after KILL, old socket directory removed, forwarding resumed"
+fi
 kill "$server"
 sleep 4
 if wget -T2 -qO- http://198.51.100.17:8080/down >/dev/null 2>&1; then exit 1; fi

@@ -1,6 +1,8 @@
 mod api;
 pub(crate) mod fragment;
+mod lifetime;
 mod plan;
+pub(crate) use lifetime::recover;
 
 use crate::{
     engine::authenticated_proxy,
@@ -30,6 +32,7 @@ pub fn tag(node: &Node) -> Option<String> {
 
 pub struct Single {
     child: Child,
+    _owner: Option<tempfile::TempPath>,
     api: Api,
     registry: Registry,
     route: Route,
@@ -64,6 +67,7 @@ impl Single {
         let child = api.launch(&config)?;
         let mut engine = Self {
             child,
+            _owner: None,
             sessions,
             aliases: Mutex::default(),
             binary: settings.xray_binary.clone(),
@@ -82,6 +86,10 @@ impl Single {
                 })
                 .collect(),
         };
+        engine._owner = Some(
+            lifetime::record(paths, engine.api.directory.path(), engine.child.id())
+                .context(message!(xray_control))?,
+        );
         if let Some(pipe) = engine.child.stdout.take() {
             let tracker = engine.sessions.clone();
             thread::Builder::new()

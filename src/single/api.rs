@@ -14,7 +14,7 @@ use tempfile::{Builder, TempDir};
 // prevents a stale socket from being mistaken for this child's control plane.
 pub(super) struct Api {
     binary: String,
-    directory: TempDir,
+    pub(super) directory: TempDir,
     pub geo_dir: Option<String>,
     pub socket: String,
 }
@@ -70,10 +70,8 @@ impl Api {
     }
 
     fn command(&self, input: Option<&Value>) -> Result<Command> {
-        let mut cmd = Command::new(&self.binary);
-        cmd.env_remove("XRAY_LOCATION_CONFDIR")
-            .env_remove("xray.location.confdir")
-            .env_remove("XRAY_LOCATION_ASSET")
+        let mut cmd = crate::engine::xray_command(&self.binary);
+        cmd.env_remove("XRAY_LOCATION_ASSET")
             .env_remove("xray.location.asset")
             .stderr(Stdio::null())
             .stdin(Stdio::null());

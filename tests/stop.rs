@@ -186,3 +186,70 @@ fn stops_only_the_selected_run_and_persists_its_final_state() -> Result<()> {
     assert!(!missing.exists());
     Ok(())
 }
+
+#[test]
+fn crash_releases_the_engine_and_restart_reclaims_its_directory() -> Result<()> {
+    use std::os::unix::{fs::symlink, net::UnixStream};
+
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let _launch = LAUNCH.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let unrelated = path.join("pwabcd12");
+    fs::create_dir(&unrelated)?;
+    fs::write(unrelated.join("api.sock.lock"), b"unrelated")?;
+    symlink(&unrelated, path.join("pwefgh34"))?;
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port();
+    let settings = json!({
+        "manual_links": ["vless://00112233-4455-6677-8899-aabbccddeeff@127.0.0.1:1?encryption=none&type=tcp&security=none#local"],
+        "xray_binary": binary, "http_port": port, "socks_port": null,
+        "check_url": "http://127.0.0.1:1/probe", "timeout_seconds": 1
+    });
+    fs::write(path.join("settings.json"), serde_json::to_vec(&settings)?)?;
+    let record = path.join("xray.runtime");
+    let mut monitor = Monitor(command(path).arg("run").spawn()?);
+    let start = Instant::now();
+    let (old, mut stream) = loop {
+        ensure!(
+            monitor.0.try_wait()?.is_none(),
+            "monitor exited before Xray started"
+        );
+        if let Ok(bytes) = fs::read(&record) {
+            let owner: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let old = Path::new(owner["directory"].as_str().unwrap()).to_owned();
+            if let Ok(stream) = UnixStream::connect(old.join("api.sock")) {
+                break (old, stream);
+            }
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(10),
+            "Xray did not start"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    drop(_launch);
+    monitor.0.kill()?;
+    monitor.0.wait()?;
+    // On Darwin a new monitor reclaims its orphan at startup. On Linux the
+    // connection must close before a replacement monitor even exists.
+    #[cfg(target_os = "macos")]
+    let (mut replacement, _) = Monitor::start(path)?;
+    match stream.read_to_end(&mut Vec::new()) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e) => return Err(e.into()),
+    }
+    #[cfg(not(target_os = "macos"))]
+    let (mut replacement, _) = Monitor::start(path)?;
+    assert!(!old.exists());
+    assert!(!record.exists());
+    assert_eq!(fs::read(path.join("pwefgh34/api.sock.lock"))?, b"unrelated");
+    assert!(command(path).arg("stop").output()?.status.success());
+    assert!(replacement.0.wait()?.success());
+    Ok(())
+}
