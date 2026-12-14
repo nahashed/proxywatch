@@ -217,7 +217,7 @@ pub(crate) fn validate_pins(settings: &Settings) -> Result<()> {
 
 pub fn validate(settings: &Settings) -> Result<()> {
     if let Some(exit) = &settings.direct_bypass {
-        exit.validate()?;
+        exit.validate(settings)?;
     }
     ensure!(
         !requires_single(settings) || settings.engine_mode == EngineMode::Single,
@@ -328,7 +328,7 @@ pub(crate) fn configure(
             "::/128","::1/128","fc00::/7","fe80::/10","ff00::/8"
         ]}));
         if let Some(exit) = &settings.direct_bypass {
-            exit.configure(&limits, outbounds);
+            exit.configure(&limits, rules, outbounds);
         }
         if plain {
             outbounds.push(json!({"tag":"direct","protocol":"freedom","settings":{"domainStrategy":"ForceIP","finalRules":limits}}));

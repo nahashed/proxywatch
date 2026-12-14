@@ -264,3 +264,39 @@ fn fragment_exit_is_opt_in_and_obeys_direct_limits() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn local_socks_filters_resolved_addresses_before_forwarding() -> Result<()> {
+    let mut settings = Settings::default();
+    for endpoint in [
+        "127.0.0.1:0",
+        "127.0.0.1:10808",
+        "10.2.3.4:1080",
+        "[::]:1111",
+    ] {
+        settings.socks_port = Some(10808);
+        settings.direct_bypass = Some(serde_json::from_value(
+            json!({"mode":"socks","socks":endpoint}),
+        )?);
+        assert!(validate(&settings).is_err());
+    }
+    settings.direct_bypass = Some(serde_json::from_value(
+        json!({"mode":"socks","socks":"[::1]:988"}),
+    )?);
+    let mut rules = vec![];
+    let mut out = vec![];
+    configure(&settings, &["http".into()], &mut rules, &mut out)?;
+    let filter: Vec<_> = rules
+        .iter()
+        .filter(|r| r["inboundTag"] == json!(["dpi-resolved"]))
+        .collect();
+    assert_eq!(filter.len(), 3);
+    assert_eq!(filter[0]["outboundTag"], "block");
+    assert_eq!(filter[1]["outboundTag"], "dpi-local");
+    assert_eq!(filter[2]["outboundTag"], "block");
+    assert_eq!(
+        out.iter().find(|v| v["tag"] == "direct-dpi").unwrap()["settings"]["domainStrategy"],
+        "ForceIP"
+    );
+    Ok(())
+}
