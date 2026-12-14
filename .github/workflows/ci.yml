@@ -7,7 +7,23 @@ permissions:
 
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive: Xray-linux-64.zip
+            minimum: 8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40
+            current: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+          - os: ubuntu-24.04-arm
+            archive: Xray-linux-arm64-v8a.zip
+            minimum: f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501
+            current: 64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be
+          - os: macos-latest
+            archive: Xray-macos-arm64-v8a.zip
+            minimum: 9b99a351febe31b7e0c7f22deeb1577a1da0b98aaa51aec7fd17832e68cf63d6
+            current: 233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,28 +38,32 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/Cargo.lock') }}
-      - name: Verify Xray 26.7.28
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.7.28/Xray-linux-64.zip
-          echo '8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40  xray.zip' | sha256sum -c -
-          unzip -q xray.zip xray
-          chmod +x xray
-          echo "PROXYWATCH_TEST_XRAY=$RUNNER_TEMP/xray" >> "$GITHUB_ENV"
-      - name: Check minimum Xray compatibility
-        run: cargo test --locked
-      - name: Verify Xray 26.11.9
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
-          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip' | sha256sum -c -
-          unzip -oq xray.zip xray
-          chmod +x xray
-      - name: Check Proxywatch and development tools
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'tools/Cargo.lock') }}
+      - name: Check formatting and lints
         run: |
           for manifest in Cargo.toml tools/Cargo.toml; do
             cargo fmt --manifest-path "$manifest" --check
             cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
-            cargo test --manifest-path "$manifest" --locked
+          done
+      - name: Test both supported Xray versions
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          MINIMUM: ${{ matrix.minimum }}
+          CURRENT: ${{ matrix.current }}
+        run: |
+          for version in 26.7.28 26.11.9; do
+            expected=$CURRENT
+            if [[ $version == 26.7.28 ]]; then expected=$MINIMUM; fi
+            (
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 -o xray.zip "https://github.com/XTLS/Xray-core/releases/download/v$version/$ARCHIVE"
+              echo "$expected  xray.zip" | shasum -a 256 -c -
+              unzip -oq xray.zip xray
+              chmod +x xray
+              ./xray version | grep -F "Xray $version "
+            )
+            export PROXYWATCH_TEST_XRAY="$RUNNER_TEMP/xray"
+            for manifest in Cargo.toml tools/Cargo.toml; do
+              cargo test --manifest-path "$manifest" --locked
+            done
           done
