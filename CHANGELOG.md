@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.0.0](https://github.com/nahashed/proxywatch/releases/tag/v1.0.0)
+
+- Proxywatch 1.0 establishes the settings, machine-readable status and HTTP API v1 contracts for the 1.x series. See the [reference](https://github.com/nahashed/proxywatch/blob/v1.0.0/docs/reference.md) for defaults and compatibility rules.
+- A single Xray process now manages all nodes. The legacy per-node runtime and automatic fallback have been removed. Older settings with `"engine_mode":"per-node"` load as `"single"` and are normalized on save. Keep a backup before upgrading.
+- When the engine is unavailable, forwarding stops and status retains the node inventory without reporting stale successes.
+- TUN, direct bypass options and connection pacing remain experimental. TUN routes disappear when Xray exits. Use separate host firewall rules when a direct connection is unacceptable.
+
 ## [0.11.0](https://github.com/nahashed/proxywatch/releases/tag/v0.11.0)
 
 - Route selected IPv4 and IPv6 networks through an experimental Linux TUN interface. It is off by default and requires explicit CIDRs, a usable uplink, access to the TUN device and CAP_NET_ADMIN.
