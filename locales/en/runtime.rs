@@ -9,7 +9,8 @@ macro_rules! text {
     (webhook_secret) => { "Set a nonempty webhook secret of up to 512 bytes without control characters" };
     (webhook_events) => { "Choose known webhook event types without duplicates" };
     (routing_requires_single) => { "Routing rules and independent service routes require the single Xray engine" };
-    (invalid_direct_bypass) => { "Check TLS fragment ranges or specify a loopback SOCKS endpoint on a separate port." };
+    (invalid_direct_bypass) => { "Check TLS fragment ranges, the local SOCKS endpoint or the nonzero packet mark without bit 0x40000000." };
+    (mark_requires_linux) => { "Packet marking requires Linux with CAP_NET_ADMIN for Proxywatch and its Xray child." };
     (invalid_route_rule) => { "Enter a domain rule, an IP address, a CIDR, geoip or port followed by a valid value" };
     (invalid_service) => { "Use at most 16 services. Give each a unique name, an HTTP(S) check URL and a check interval from 1 to 2592000 seconds." };
     (invalid_service_domains) => { "An independent route requires domain rules. Direct access is available only for independent routes." };

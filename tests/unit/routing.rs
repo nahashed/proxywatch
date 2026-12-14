@@ -300,3 +300,26 @@ fn local_socks_filters_resolved_addresses_before_forwarding() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn packet_mark_is_confined_to_the_optional_exit() -> Result<()> {
+    let mut settings = Settings::default();
+    settings.routing.default = DefaultRoute::Direct;
+    for mark in [0, 0x4000_0100] {
+        settings.direct_bypass = Some(DirectBypass::Mark { mark });
+        assert!(validate(&settings).is_err());
+    }
+    settings.direct_bypass = Some(DirectBypass::Mark { mark: 256 });
+    let mut out = vec![];
+    configure(&settings, &["http".into()], &mut vec![], &mut out)?;
+    assert_eq!(out.len(), 2);
+    for exit in out {
+        let mark = &exit["streamSettings"]["sockopt"]["mark"];
+        if exit["tag"] == "direct-dpi" {
+            assert_eq!(mark, 256);
+        } else {
+            assert!(mark.is_null());
+        }
+    }
+    Ok(())
+}

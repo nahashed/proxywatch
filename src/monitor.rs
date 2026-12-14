@@ -683,6 +683,15 @@ pub fn run(paths: &Paths) -> Result<()> {
     let lock = paths.lock()?;
     lock.set_len(0)?;
     let mut settings = paths.load_settings()?;
+    if matches!(
+        settings.direct_bypass,
+        Some(crate::routing::DirectBypass::Mark { .. })
+    ) {
+        anyhow::ensure!(
+            crate::network::can_administer_network(),
+            message!(mark_requires_linux)
+        );
+    }
     crate::xray_binary::select_for_run(&mut settings.xray_binary);
     let timeout = Duration::from_secs(settings.timeout_seconds);
     let stop = Arc::new(AtomicBool::new(false));

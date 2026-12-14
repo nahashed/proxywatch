@@ -4,6 +4,9 @@ use std::net::SocketAddr;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 pub enum DirectBypass {
+    Mark {
+        mark: u32,
+    },
     Socks {
         socks: SocketAddr,
     },
@@ -44,6 +47,7 @@ fn range(value: &str, min: u16, max: u16) -> bool {
 impl DirectBypass {
     pub(super) fn validate(&self, settings: &Settings) -> Result<()> {
         let valid = match self {
+            Self::Mark { mark } => *mark != 0 && mark & 0x4000_0000 == 0,
             Self::Socks { socks } => {
                 socks.ip().is_loopback()
                     && socks.port() != 0
@@ -69,6 +73,7 @@ impl DirectBypass {
         let mut exit = json!({"tag":"direct-dpi","protocol":"freedom",
             "settings":{"domainStrategy":"ForceIP","finalRules":limits}});
         match self {
+            Self::Mark { mark } => exit["streamSettings"] = json!({"sockopt":{"mark":mark}}),
             Self::Socks { socks } => {
                 // Xray ignores freedom.finalRules with dialerProxy in 26.11.9.
                 // ForceIP first, then filter the actual numeric destination. An

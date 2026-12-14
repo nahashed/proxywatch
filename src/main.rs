@@ -8,6 +8,7 @@ mod handover;
 mod i18n;
 mod interface;
 mod monitor;
+mod network;
 mod notifications;
 mod profile;
 mod relay;
