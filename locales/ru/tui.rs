@@ -94,7 +94,6 @@ macro_rules! tui_ru {
     (subscription) => { "Подписка и ссылки на узлы" };
     (routing_menu) => { "Маршрутизация и сервисы" };
     (route_order) => { "Действует первое совпадение. Блокировка → сервис → прокси → напрямую → по умолчанию." };
-    (single_required) => { "Для правил и отдельных маршрутов нужен один Xray для всех узлов. Проверки на основном маршруте доступны в любом режиме." };
     (route_proxy) => { "Основной прокси" };
     (route_direct) => { "Напрямую" };
     (route_direct_bypass) => { "Напрямую с обходом DPI" };
@@ -184,12 +183,8 @@ macro_rules! tui_ru {
     (http_only) => { "Только HTTP" };
     (socks_port) => { "Порт SOCKS5" };
     (http_port) => { "Порт HTTP" };
-    (engine_options) => { "Режим Xray и UDP" };
-    (engine_summary) => { "{} · UDP {}" };
-    (engine_mode) => { "Как запускать Xray?" };
-    (single_engine) => { "Один Xray для всех узлов" };
-    (per_node_engine) => { "Отдельный Xray на каждый узел" };
-    (engine_help) => { "Если выбрать один Xray, в меню «Узлы» можно посмотреть расход трафика для каждого узла." };
+    (engine_options) => { "UDP и завершение соединений" };
+    (engine_summary) => { "UDP {}" };
     (udp_choice) => { "SOCKS5 UDP · {}" };
     (udp_prompt) => { "Разрешить UDP через SOCKS5?" };
     (udp_warning) => { "SOCKS5 не проверяет подлинность UDP-датаграмм даже при доступе по паролю. Включайте UDP только на доверенном устройстве." };

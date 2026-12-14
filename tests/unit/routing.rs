@@ -110,13 +110,6 @@ fn malformed_and_unsupported_rules_are_rejected() {
         settings.routing.direct.push(item.into());
         assert!(validate(&settings).is_err(), "{item}");
     }
-    let mut settings = Settings {
-        engine_mode: EngineMode::PerNode,
-        ..Default::default()
-    };
-    assert!(validate(&settings).is_ok());
-    settings.routing.default = DefaultRoute::Direct;
-    assert!(validate(&settings).is_err());
 }
 
 #[test]
@@ -230,10 +223,9 @@ fn services_require_unique_safe_names_and_domain_routes() {
         .collect();
     assert!(validate(&settings).is_err());
     settings.services.pop();
-    settings.engine_mode = EngineMode::PerNode;
     assert!(validate(&settings).is_ok());
     settings.services[0].own_route = true;
-    assert!(validate(&settings).is_err());
+    assert!(validate(&settings).is_ok());
 }
 
 #[test]

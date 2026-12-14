@@ -8,7 +8,6 @@ macro_rules! text {
     (webhook_url) => { "Use a unique HTTPS webhook URL without credentials or fragments. HTTP is allowed only on loopback." };
     (webhook_secret) => { "Set a nonempty webhook secret of up to 512 bytes without control characters" };
     (webhook_events) => { "Choose known webhook event types without duplicates" };
-    (routing_requires_single) => { "Routing rules, independent service routes and node_bypass require the single Xray engine" };
     (invalid_node_bypass) => { "Use up to 512 exact node names with the value fragment in node_bypass" };
     (node_fragment_transport) => { "Node fragmentation requires TLS or REALITY over TCP on the first hop without a separate XHTTP download path" };
     (node_fragment_missing) => { "A name in node_bypass does not match any available profile. Check the exact node names." };
@@ -25,12 +24,11 @@ macro_rules! text {
     (conflicting_pins) => { "A service is pinned to a different node. Select the same node for both routes or set one route to automatic." };
     (invalid_geo_dir) => { "Choose an absolute path to the folder containing the required geoip.dat or geosite.dat file" };
 
-    (routing_blocked) => { "The shared Xray engine could not start. Proxywatch has paused forwarding to enforce the routing rules." };
+    (routing_blocked) => { "Xray could not start. Proxywatch has paused forwarding and will retry at the next check." };
     (xray_control) => { "Could not control Xray over its private socket" };
     (xray_tag_collision) => { "Different nodes have the same Xray tag" };
     (xray_missing_node) => { "The selected node is missing from Xray" };
 
-    (single_fallback) => { "Could not start shared Xray. Using one process per node." };
     (single_restart) => { "Lost the Xray control connection. Restarting the engine." };
     (proxy_auth_required) => { "A non-loopback listener requires a proxy username and password" };
     (invalid_proxy_auth) => { "Use 1 to 255 bytes per credential. Avoid control characters and colons in the username." };

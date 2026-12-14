@@ -1,5 +1,5 @@
 use crate::{
-    engine::Engine,
+    engine::HandoverProbe,
     runtime_text::message,
     storage::{Paths, Settings},
     subscription,
@@ -204,7 +204,7 @@ pub fn verify_route(settings: &Settings) -> Result<()> {
         .filter(|node| settings.allows_node(&node.name))
     {
         ensure!(!interrupt.interrupted(), message!(handover_probe));
-        let Ok(engine) = Engine::start(settings, node) else {
+        let Ok(engine) = HandoverProbe::start(settings, node) else {
             continue;
         };
         let route = engine.route;

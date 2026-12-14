@@ -56,9 +56,6 @@ impl Interface {
             self.screen(tui!(lang, routing_menu))?;
             self.line(tui!(lang, route_order))?;
             self.line(tui!(lang, direct_warning))?;
-            if settings.engine_mode != EngineMode::Single {
-                self.line(tui!(lang, single_required))?;
-            }
             let defaults = [tui!(lang, route_proxy), tui!(lang, route_direct)];
             let rules = &mut settings.routing;
             let default = usize::from(matches!(rules.default, DefaultRoute::Direct));

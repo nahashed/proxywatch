@@ -12,8 +12,8 @@ use crate::{
     i18n::Language,
     notifications::{Alert, event_label, timestamp, traffic_size},
     storage::{
-        DiagnosticResource, EngineMode, MAX_DIAGNOSTIC_INTERVAL_SECONDS, MAX_DRAIN_SECONDS,
-        PRESETS, Paths, ProxyAuth, RefreshRoute, Settings, Smtp, State, Telegram,
+        DiagnosticResource, MAX_DIAGNOSTIC_INTERVAL_SECONDS, MAX_DRAIN_SECONDS, PRESETS, Paths,
+        ProxyAuth, RefreshRoute, Settings, Smtp, State, Telegram,
     },
     subscription::{Format, Metadata, SkippedNode},
     subscription_identity::HwidMode,
@@ -1243,7 +1243,6 @@ impl Interface {
         self.line(&tui!(
             self.language,
             engine_summary,
-            engine_label(self.language, settings.engine_mode),
             enabled(self.language, settings.udp)
         ))
     }
@@ -1253,24 +1252,12 @@ impl Interface {
         loop {
             self.screen(tui!(lang, engine_options))?;
             let choices = [
-                engine_label(lang, settings.engine_mode).to_owned(),
                 tui!(lang, udp_choice, enabled(lang, settings.udp)),
                 tui!(lang, drain).to_owned(),
                 tui!(lang, back).to_owned(),
             ];
             match self.select(tui!(lang, action), &choices, 0)? {
                 Some(0) => {
-                    self.line(tui!(lang, engine_help))?;
-                    let modes = [EngineMode::Single, EngineMode::PerNode];
-                    if let Some(index) = self.select(
-                        tui!(lang, engine_mode),
-                        &modes.map(|mode| engine_label(lang, mode)),
-                        usize::from(settings.engine_mode == EngineMode::PerNode),
-                    )? {
-                        settings.engine_mode = modes[index];
-                    }
-                }
-                Some(1) => {
                     if !udp_available(
                         settings.listen_address,
                         settings.socks_port,
@@ -1289,7 +1276,7 @@ impl Interface {
                         settings.udp = index == 0;
                     }
                 }
-                Some(2) => {
+                Some(1) => {
                     self.line(tui!(lang, drain_help))?;
                     settings.drain_seconds = self.number(
                         tui!(lang, drain_limit),
@@ -2040,13 +2027,6 @@ fn available_ports() -> std::io::Result<(u16, u16)> {
     let http = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let socks = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok((http.local_addr()?.port(), socks.local_addr()?.port()))
-}
-
-fn engine_label(lang: Language, mode: EngineMode) -> &'static str {
-    match mode {
-        EngineMode::Single => tui!(lang, single_engine),
-        EngineMode::PerNode => tui!(lang, per_node_engine),
-    }
 }
 
 fn node_traffic(lang: Language, upload: Option<u64>, download: Option<u64>) -> Option<String> {

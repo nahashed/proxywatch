@@ -74,9 +74,10 @@ pub fn cached_subscription(paths: &Paths, settings: &Settings) -> Result<Option<
                 && cache.options == source_options(settings)
         })
         .and_then(|mut cache| {
-            cache.data.nodes.retain(|node| {
-                !node.outbound.is_array() || node.validated_hops(settings.engine_mode).is_ok()
-            });
+            cache
+                .data
+                .nodes
+                .retain(|node| !node.outbound.is_array() || node.validated_hops().is_ok());
             (!cache.data.nodes.is_empty()).then_some(cache.data)
         }))
 }
@@ -813,8 +814,10 @@ pub fn run(paths: &Paths) -> Result<()> {
     let mut refresh = Instant::now();
     let mut active: Option<Current<Session>> = None;
     let mut volumes = sessions::VolumeSchedule::default();
-    let mut pool = Pool::default();
-    pool.sessions = relay.sessions.clone();
+    let mut pool = Pool {
+        sessions: relay.sessions.clone(),
+        ..Default::default()
+    };
     let mut inventory_changed = true;
     let mut draining: Vec<(Node, Drain)> = Vec::new();
     let drain_timeout = Duration::from_secs(settings.drain_seconds);
@@ -887,13 +890,8 @@ pub fn run(paths: &Paths) -> Result<()> {
                         mixed: None,
                     }),
                 )
-            } else if pool.single.is_some() {
-                (&settings, None)
             } else {
-                (
-                    &settings,
-                    active.as_ref().map(|current| current.engine.route),
-                )
+                (&settings, None)
             };
             let fresh = subscription::load_via(request, route).and_then(|fresh| {
                 if fresh.nodes.is_empty() {
@@ -988,12 +986,21 @@ pub fn run(paths: &Paths) -> Result<()> {
             }
             inventory_changed = false;
             let single = pool.single.as_ref();
+            if single.is_none() {
+                // Keep the inventory and retry deadlines without reporting
+                // stale successes or inventing per-node handshake failures.
+                for health in state.nodes.values_mut() {
+                    if health.available == Some(true) {
+                        health.available = None;
+                        health.latency_ms = None;
+                    }
+                }
+            }
             let mut api_failure = false;
-            let blocked = single.is_none() && crate::routing::requires_single(&settings);
             let paused = controls.paused_settings(&settings);
             let checked = Round {
                 unresolved: &dns.failed,
-                nodes: if blocked { &[] } else { nodes },
+                nodes,
                 settings: paused.as_ref().unwrap_or(&settings),
                 scan_reserves: tick >= probes.reserves,
                 threshold: settings.failure_threshold,
@@ -1003,7 +1010,11 @@ pub fn run(paths: &Paths) -> Result<()> {
                 &mut state,
                 &mut active,
                 |engine| engine.check(&settings, &volumes),
-                |batch| sessions::measure(batch, &settings, single, Some(&volumes)),
+                |batch| {
+                    single.map_or_else(Vec::new, |process| {
+                        sessions::measure(batch, &settings, process, Some(&volumes))
+                    })
+                },
                 |engine, previous| {
                     if let Some(process) = single
                         && let Err(error) = process.select(engine.map(|e| &e.node))
@@ -1012,7 +1023,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                         return Err(error);
                     }
                     let retired = relay.set_named(
-                        engine.map(|engine| engine.route),
+                        engine.and(single).map(|process| process.route()),
                         engine.map_or("", |e| &e.node.name),
                         engine.and_then(|e| {
                             settings
@@ -1063,7 +1074,8 @@ pub fn run(paths: &Paths) -> Result<()> {
                 &mut state,
                 Instant::now(),
             );
-            let next_retry = state.nodes.values().filter_map(|h| h.retry_at).min();
+            let next_retry =
+                single.and_then(|_| state.nodes.values().filter_map(|h| h.retry_at).min());
             let delay = next_retry.map_or(settings.interval_seconds, |t| {
                 settings
                     .interval_seconds

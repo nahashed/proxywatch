@@ -585,11 +585,7 @@ fn node_bypass_validates_settings_and_preserves_aliases() -> Result<()> {
         assert!(settings.validate_for_save().is_err());
     }
     settings.node_bypass = BTreeMap::from([("A".into(), "fragment".into())]);
-    settings.engine_mode = crate::storage::EngineMode::PerNode;
-    assert!(settings.validate_for_save().is_err());
-    settings.engine_mode = crate::storage::EngineMode::Single;
     settings.validate_for_save()?;
-    assert!(crate::routing::requires_single(&settings));
     let mut manual = settings.clone();
     manual.subscription_url.clear();
     manual.manual_links = vec!["trojan://fixture@edge.invalid:443#a".into()];
@@ -607,7 +603,7 @@ fn node_bypass_validates_settings_and_preserves_aliases() -> Result<()> {
     split.outbound["streamSettings"]["xhttpSettings"] =
         json!({"downloadSettings":{"network":"xhttp","security":"tls"}});
     for unsupported in [plain, udp, split] {
-        unsupported.validated_hops(settings.engine_mode)?;
+        unsupported.validated_hops()?;
         assert!(
             Plan::prepare(
                 &settings,
@@ -740,7 +736,7 @@ fn node_bypass_fragments_only_the_requested_alias_on_live_xray() -> Result<()> {
                 tunnel_to(front, "service.invalid:1", &echo)?;
             }
             _ => {
-                let preflight = crate::engine::Engine::start(&settings, &nodes[1])?;
+                let preflight = crate::engine::HandoverProbe::start(&settings, &nodes[1])?;
                 tunnel(preflight.route.http.unwrap(), &echo)?;
             }
         }

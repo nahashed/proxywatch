@@ -116,6 +116,10 @@ fn check_panel_notice(cached: bool) -> Result<()> {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
         if report["status"] == "outage" && report["subscription_notices"] != json!([]) {
             assert_eq!(report["nodes_total"], usize::from(cached));
+            assert_eq!(report["nodes_available"], 0);
+            if cached {
+                assert!(report["failure_stage"][0]["stage"].is_null());
+            }
             assert_eq!(report["subscription_notices"], json!(["Expired"]));
             break;
         }

@@ -230,7 +230,7 @@ impl Single {
                 let tag = format!("svc-{index}-{base}");
                 let mut aliases = self.aliases.lock().unwrap();
                 if !aliases.contains_key(&tag) {
-                    let hops = node.validated_hops(crate::storage::EngineMode::Single)?;
+                    let hops = node.validated_hops()?;
                     let outbound = plan::tagged_outbound(
                         &hops[0],
                         &tag,

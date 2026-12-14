@@ -3,7 +3,7 @@ pub use bypass::DirectBypass;
 
 use crate::{
     runtime_text::message,
-    storage::{EngineMode, MAX_DIAGNOSTIC_INTERVAL_SECONDS, Settings},
+    storage::{MAX_DIAGNOSTIC_INTERVAL_SECONDS, Settings},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -43,14 +43,6 @@ pub struct Service {
     pub allow_direct: bool,
     #[serde(default)]
     pub allow_direct_bypass: bool,
-}
-
-pub fn requires_single(settings: &Settings) -> bool {
-    settings.tun.is_some()
-        || !settings.node_bypass.is_empty()
-        || settings.direct_bypass.is_some()
-        || settings.routing != Routing::default()
-        || settings.services.iter().any(|s| s.own_route)
 }
 
 fn valid_domain(value: &str) -> bool {
@@ -223,10 +215,6 @@ pub fn validate(settings: &Settings) -> Result<()> {
     if let Some(exit) = &settings.direct_bypass {
         exit.validate(settings)?;
     }
-    ensure!(
-        !requires_single(settings) || settings.engine_mode == EngineMode::Single,
-        message!(routing_requires_single)
-    );
     if let Some(dir) = &settings.geo_dir {
         ensure!(
             Path::new(dir).is_absolute() && Path::new(dir).is_dir(),

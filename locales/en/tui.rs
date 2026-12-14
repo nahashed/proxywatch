@@ -94,7 +94,6 @@ macro_rules! tui_en {
     (subscription) => { "Subscription and node links" };
     (routing_menu) => { "Routing and services" };
     (route_order) => { "First match wins. Block → service → proxy → direct → default." };
-    (single_required) => { "Rules and independent service routes require one Xray for all nodes. You can still add checks on the main route." };
     (route_proxy) => { "Main proxy" };
     (route_direct) => { "Direct" };
     (route_direct_bypass) => { "Direct with DPI bypass" };
@@ -184,12 +183,8 @@ macro_rules! tui_en {
     (http_only) => { "HTTP only" };
     (socks_port) => { "SOCKS5 port" };
     (http_port) => { "HTTP port" };
-    (engine_options) => { "Xray mode and UDP" };
-    (engine_summary) => { "{} · UDP {}" };
-    (engine_mode) => { "How should Xray run?" };
-    (single_engine) => { "One Xray for all nodes" };
-    (per_node_engine) => { "Separate Xray per node" };
-    (engine_help) => { "With one Xray, you can view traffic for each node in the Nodes menu." };
+    (engine_options) => { "UDP and connection draining" };
+    (engine_summary) => { "UDP {}" };
     (udp_choice) => { "SOCKS5 UDP · {}" };
     (udp_prompt) => { "Enable UDP over SOCKS5?" };
     (udp_warning) => { "SOCKS5 does not authenticate UDP datagrams, even with a proxy password. Enable UDP only on a trusted device." };

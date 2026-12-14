@@ -90,9 +90,10 @@ pub enum NotificationMode {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EngineMode {
+    // Preserve old settings on input, but always write the canonical mode.
     #[default]
+    #[serde(alias = "per-node")]
     Single,
-    PerNode,
 }
 
 pub const MAX_DRAIN_SECONDS: u64 = 86_400;
@@ -961,8 +962,15 @@ mod tests {
         assert_eq!(settings.ports(), [Some(10809), Some(10808), None]);
         assert!(!settings.udp);
         settings.validate_for_save()?;
-        settings.engine_mode = EngineMode::PerNode;
-        assert_eq!(serde_json::to_value(&settings)?["engine_mode"], "per-node");
+        let legacy: Settings = serde_json::from_str(
+            r#"{"engine_mode":"per-node","subscription_url":"https://example.invalid/sub","fixed_node":"A","excluded_nodes":["B"]}"#,
+        )?;
+        legacy.validate_for_save()?;
+        assert_eq!(legacy.engine_mode, EngineMode::Single);
+        let canonical = serde_json::to_value(&legacy)?;
+        assert_eq!(canonical["engine_mode"], "single");
+        assert_eq!(canonical["fixed_node"], "A");
+        assert_eq!(canonical["excluded_nodes"][0], "B");
         assert!(serde_json::from_str::<Settings>(r#"{"engine_mode":"unknown"}"#).is_err());
         settings.http_port = None;
         settings.socks_port = None;

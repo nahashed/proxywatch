@@ -1,5 +1,5 @@
 use super::*;
-use crate::{share_link, storage::EngineMode};
+use crate::share_link;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -28,7 +28,7 @@ fn is_links(text: &str) -> bool {
     })
 }
 
-pub(super) fn parse_body(bytes: &[u8], format: Format, mode: EngineMode) -> Result<Subscription> {
+pub(super) fn parse_body(bytes: &[u8], format: Format) -> Result<Subscription> {
     ensure!(bytes.len() <= MAX_BYTES, message!(subscription_size));
     let text = std::str::from_utf8(bytes)
         .map_err(|_| anyhow::anyhow!(message!(subscription_format)))?
@@ -49,7 +49,7 @@ pub(super) fn parse_body(bytes: &[u8], format: Format, mode: EngineMode) -> Resu
     if format == Format::XrayJson || (format == Format::Auto && content.starts_with(['{', '['])) {
         match serde_json::from_str::<Value>(content) {
             Ok(value) if format == Format::XrayJson || value.get("proxies").is_none() => {
-                return xray(value, mode);
+                return xray(value);
             }
             _ if format == Format::XrayJson => anyhow::bail!(message!(subscription_format)),
             _ => (),
@@ -58,7 +58,7 @@ pub(super) fn parse_body(bytes: &[u8], format: Format, mode: EngineMode) -> Resu
     parse(content.as_bytes())
 }
 
-fn xray(mut document: Value, mode: EngineMode) -> Result<Subscription> {
+fn xray(mut document: Value) -> Result<Subscription> {
     let profiles = match document {
         Value::Array(profiles) => profiles,
         Value::Object(_) if document["outbounds"].is_array() => vec![document.take()],
@@ -68,11 +68,11 @@ fn xray(mut document: Value, mode: EngineMode) -> Result<Subscription> {
         profiles
             .into_iter()
             .enumerate()
-            .map(|(index, profile)| xray_node(profile, index + 1, mode)),
+            .map(|(index, profile)| xray_node(profile, index + 1)),
     )
 }
 
-fn xray_node(mut profile: Value, index: usize, mode: EngineMode) -> NodeResult<Node> {
+fn xray_node(mut profile: Value, index: usize) -> NodeResult<Node> {
     let name = match profile.get("remarks") {
         None | Some(Value::Null) => format!("Xray #{index}"),
         Some(Value::String(text)) if valid_node_name(text) && !text.contains("://") => text.clone(),
@@ -110,7 +110,6 @@ fn xray_node(mut profile: Value, index: usize, mode: EngineMode) -> NodeResult<N
         }
         let dialer = normalize(&mut hop)?;
         next = if let Some(tag) = dialer {
-            require!(mode == EngineMode::Single, chained_proxy);
             let mut targets = outbounds
                 .iter()
                 .enumerate()
@@ -136,13 +135,10 @@ const MAX_HOPS: usize = 8;
 impl Node {
     // A single object retains the original cache format. In a chain the exit
     // comes first and the last hop is the one we connect to on the wire.
-    pub(crate) fn validated_hops(&self, mode: EngineMode) -> NodeResult<&[Value]> {
+    pub(crate) fn validated_hops(&self) -> NodeResult<&[Value]> {
         let hops = match &self.outbound {
             Value::Array(hops) => {
-                require!(
-                    mode == EngineMode::Single && (2..=MAX_HOPS).contains(&hops.len()),
-                    chained_proxy
-                );
+                require!((2..=MAX_HOPS).contains(&hops.len()), chained_proxy);
                 hops.as_slice()
             }
             outbound => std::slice::from_ref(outbound),

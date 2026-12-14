@@ -320,21 +320,17 @@ impl Control {
                 .send((409, json!({"error":"node_backoff"})));
             return;
         }
-        if batch.len() != names.len()
-            || pool.single.is_none() && crate::routing::requires_single(settings)
-        {
+        let Some(single) = pool.single.as_ref().filter(|_| batch.len() == names.len()) else {
             let _ = check
                 .command
                 .reply
                 .send((409, json!({"error":"route_unavailable"})));
             return;
-        }
-        for (node, result) in batch.iter().zip(sessions::measure(
-            &batch,
-            &config,
-            pool.single.as_ref(),
-            None,
-        )) {
+        };
+        for (node, result) in batch
+            .iter()
+            .zip(sessions::measure(&batch, &config, single, None))
+        {
             let name =
                 (!node.name.contains("://") && !node.name.contains('?')).then_some(&node.name);
             check.results.push(json!({"node":name,"available":result.is_ok(),"latency_ms":result.ok().map(|m|m.latency)}));

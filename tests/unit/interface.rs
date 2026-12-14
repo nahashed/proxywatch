@@ -145,14 +145,6 @@ fn listener_menu_includes_all_combinations_and_keeps_setup_order() {
             assert!(!masks[..index].contains(mask));
         }
         assert_eq!(masks.len(), 7);
-        assert_eq!(
-            engine_label(lang, EngineMode::default()),
-            tui!(lang, single_engine)
-        );
-        assert_ne!(
-            engine_label(lang, EngineMode::PerNode),
-            tui!(lang, single_engine)
-        );
     }
 }
 

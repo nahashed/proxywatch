@@ -4,10 +4,6 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 
-fn parse_body(bytes: &[u8], format: Format) -> Result<Subscription> {
-    super::parse_body(bytes, format, EngineMode::Single)
-}
-
 #[test]
 fn links_and_wrapped_lists_support_unicode_and_skip_directives() -> Result<()> {
     let body = "#name: test\r\nhapp://routing/test\r\n://autorouting/test\r\nhy2://fixture@node.test:443#Node+1%20%F0%9F%8C%8D";
@@ -140,7 +136,7 @@ fn chains_are_scoped_to_the_selected_profile_and_revalidated_from_cache() -> Res
     let mut subscription = parse_body(&input, Format::Auto)?;
     assert_eq!(subscription.nodes.len(), 1);
     let node = &subscription.nodes[0];
-    let hops = node.validated_hops(EngineMode::Single)?;
+    let hops = node.validated_hops()?;
     assert_eq!(hops.len(), 3);
     for (index, value) in hops.iter().enumerate() {
         assert_eq!(value["settings"]["servers"][0]["port"], index + 1);
@@ -148,20 +144,14 @@ fn chains_are_scoped_to_the_selected_profile_and_revalidated_from_cache() -> Res
         assert!(value["streamSettings"].get("sockopt").is_none());
     }
     assert!(crate::config::private_config(node, Some(10809), None).is_err());
-    let disabled = super::parse_body(&input, Format::XrayJson, EngineMode::PerNode)?;
-    assert!(disabled.nodes.is_empty());
-    assert_eq!(disabled.skipped.len(), 1);
     let temp = tempfile::tempdir()?;
     let paths = Paths::resolve(Some(temp.path().to_owned()))?;
-    let mut settings = Settings::default();
+    let settings: Settings = serde_json::from_str(r#"{"engine_mode":"per-node"}"#)?;
     let save =
         |data: &Subscription| paths.write("subscription.json", &json!({"source":"","data":data}));
     save(&subscription)?;
     let cached = crate::monitor::cached_subscription(&paths, &settings)?.unwrap();
     assert!(cached.nodes == subscription.nodes);
-    settings.engine_mode = EngineMode::PerNode;
-    assert!(crate::monitor::cached_subscription(&paths, &settings)?.is_none());
-    settings.engine_mode = EngineMode::Single;
     subscription.nodes[0].outbound[1]["streamSettings"]["sockopt"] =
         json!({"dialerProxy":"direct"});
     save(&subscription)?;

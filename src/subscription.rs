@@ -359,7 +359,7 @@ fn parse_response(response: Download, settings: &Settings) -> Result<Subscriptio
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| anyhow::anyhow!(message!(read_subscription)))?;
-    formats::parse_body(&body, settings.subscription_format, settings.engine_mode)
+    formats::parse_body(&body, settings.subscription_format)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Subscription> {

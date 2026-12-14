@@ -68,7 +68,10 @@ fn xray_authenticates_each_enabled_inbound_on_loopback() -> Result<()> {
 
 #[test]
 fn protected_xray_rejects_unauthenticated_clients() -> Result<()> {
-    use crate::{engine::Engine, storage::Settings};
+    use crate::{
+        single::Single,
+        storage::{Paths, Settings},
+    };
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpStream,
@@ -87,9 +90,12 @@ fn protected_xray_rejects_unauthenticated_clients() -> Result<()> {
     let subscription = subscription::parse(
         b"proxies: [{name: fixture, type: hysteria2, server: 127.0.0.1, port: 1, password: example}]",
     )?;
-    let engine = Engine::start(&settings, &subscription.nodes[0])?;
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let engine = Single::start(&paths, &settings, &subscription.nodes)?;
+    let route = engine.route();
     let timeout = Some(Duration::from_secs(3));
-    for remote in [engine.route.http.unwrap(), engine.route.mixed.unwrap()] {
+    for remote in [route.http.unwrap(), route.mixed.unwrap()] {
         let mut http = TcpStream::connect(remote)?;
         http.set_read_timeout(timeout)?;
         http.write_all(
@@ -99,7 +105,7 @@ fn protected_xray_rejects_unauthenticated_clients() -> Result<()> {
         BufReader::new(http).read_line(&mut status)?;
         assert_eq!(status.split_whitespace().nth(1), Some("407"));
     }
-    for remote in [engine.route.socks.unwrap(), engine.route.mixed.unwrap()] {
+    for remote in [route.socks.unwrap(), route.mixed.unwrap()] {
         let mut socks = TcpStream::connect(remote)?;
         socks.set_read_timeout(timeout)?;
         socks.write_all(&[5, 1, 0])?;
@@ -149,7 +155,10 @@ fn mixed_only_and_combined_configs_route_udp_to_the_selected_node() -> Result<()
 
 #[test]
 fn authenticated_udp_associate_advertises_a_loopback_socket_on_both_listeners() -> Result<()> {
-    use crate::{engine::Engine, storage::Settings};
+    use crate::{
+        single::Single,
+        storage::{Paths, Settings},
+    };
     use std::{
         io::{Read, Write},
         net::TcpStream,
@@ -170,8 +179,11 @@ fn authenticated_udp_associate_advertises_a_loopback_socket_on_both_listeners() 
     let nodes = subscription::parse(
         b"proxies: [{name: fixture, type: hysteria2, server: 127.0.0.1, port: 1, password: example}]",
     )?;
-    let engine = Engine::start(&settings, &nodes.nodes[0])?;
-    for remote in [engine.route.socks.unwrap(), engine.route.mixed.unwrap()] {
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let engine = Single::start(&paths, &settings, &nodes.nodes)?;
+    let route = engine.route();
+    for remote in [route.socks.unwrap(), route.mixed.unwrap()] {
         let mut stream = TcpStream::connect(remote)?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         stream.write_all(&[5, 1, 2])?;

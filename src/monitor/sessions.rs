@@ -1,9 +1,5 @@
 use super::{FailureStage, Measurement, Node, Paths, Probe, Settings};
-use crate::{
-    engine::{self, Engine},
-    relay::Route,
-    single::Single,
-};
+use crate::{engine, single::Single};
 use reqwest::blocking::Client;
 use std::{
     collections::BTreeMap,
@@ -61,25 +57,14 @@ impl VolumeSchedule {
 
 pub(super) struct Session {
     pub node: Node,
-    pub route: Route,
     pub client: Client,
-    // In per-node mode the session owns the process, including during connection drain.
-    _process: Option<Engine>,
 }
 
 impl Session {
-    fn start(settings: &Settings, single: Option<&Single>, node: &Node) -> Option<Self> {
-        let (route, client, process) = if let Some(single) = single {
-            (single.route(), single.client(node)?, None)
-        } else {
-            let child = Engine::start(settings, node).ok()?;
-            (child.route, child.client.clone(), Some(child))
-        };
+    fn start(single: &Single, node: &Node) -> Option<Self> {
         Some(Self {
             node: node.clone(),
-            route,
-            client,
-            _process: process,
+            client: single.client(node)?,
         })
     }
 
@@ -138,7 +123,7 @@ fn tcp_reachable(node: &Node, timeout: Duration) -> Option<bool> {
 pub(super) fn measure(
     batch: &[&Node],
     settings: &Settings,
-    single: Option<&Single>,
+    single: &Single,
     diagnose: Option<&VolumeSchedule>,
 ) -> Vec<Probe<Measurement<Session>>> {
     std::thread::scope(|scope| {
@@ -146,8 +131,7 @@ pub(super) fn measure(
             .iter()
             .map(|node| {
                 std::thread::Builder::new().spawn_scoped(scope, move || {
-                    let engine =
-                        Session::start(settings, single, node).ok_or(FailureStage::Handshake)?;
+                    let engine = Session::start(single, node).ok_or(FailureStage::Handshake)?;
                     let latency = if let Some(volumes) = diagnose {
                         engine.check(settings, volumes)?
                     } else {
@@ -177,8 +161,6 @@ pub(super) fn measure(
 pub(super) struct Pool {
     pub sessions: crate::relay::Sessions,
     pub single: Option<Single>,
-    // Keep independent nodes usable if one unsupported profile prevents a combined start.
-    fallback: bool,
 }
 
 impl Pool {
@@ -189,13 +171,6 @@ impl Pool {
         nodes: &[Node],
         changed: bool,
     ) -> bool {
-        use crate::{runtime_text::message, storage::EngineMode};
-        if settings.engine_mode == EngineMode::PerNode {
-            return false;
-        }
-        if !changed && self.fallback {
-            return false;
-        }
         if !changed && self.single.as_mut().is_some_and(Single::alive) {
             return false;
         }
@@ -219,19 +194,8 @@ impl Pool {
         }
         if !nodes.is_empty() {
             match Single::tracked(paths, settings, nodes, self.sessions.clone()) {
-                Ok(engine) => {
-                    reset |= self.fallback;
-                    self.fallback = false;
-                    self.single = Some(engine);
-                }
-                Err(_) if crate::routing::requires_single(settings) => {
-                    eprintln!("{}", message!(routing_blocked));
-                }
-                Err(_) if !self.fallback => {
-                    self.fallback = true;
-                    eprintln!("{}", message!(single_fallback));
-                }
-                Err(_) => {}
+                Ok(engine) => self.single = Some(engine),
+                Err(_) => eprintln!("{}", crate::runtime_text::message!(routing_blocked)),
             }
         }
         reset
@@ -242,6 +206,34 @@ impl Pool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shared_engine_retries_without_inventory_changes_and_keeps_legacy_pin() -> anyhow::Result<()>
+    {
+        let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+            return Ok(());
+        };
+        let temp = tempfile::tempdir()?;
+        let paths = Paths::resolve(Some(temp.path().to_owned()))?;
+        let mut settings: Settings = serde_json::from_value(json!({
+            "engine_mode":"per-node",
+            "fixed_node":"A",
+            "xray_binary":temp.path().join("missing")
+        }))?;
+        let nodes = crate::subscription::parse(
+            b"proxies: [{name: A, type: hysteria2, server: 127.0.0.1, port: 1, password: fixture}, {name: B, type: hysteria2, server: 127.0.0.1, port: 2, password: fixture}]",
+        )?.nodes;
+        let mut pool = Pool::default();
+        pool.update(&paths, &settings, &nodes, true);
+        assert!(pool.single.is_none());
+        settings.xray_binary = binary;
+        pool.update(&paths, &settings, &nodes, false);
+        let engine = pool.single.as_ref().unwrap();
+        assert!(engine.client(&nodes[0]).is_some());
+        assert!(engine.client(&nodes[1]).is_none());
+        assert_eq!(settings.fixed_node.as_deref(), Some("A"));
+        Ok(())
+    }
 
     #[test]
     fn address_diagnostics_use_only_the_first_tcp_hop() {

@@ -1,6 +1,6 @@
 use crate::{
     runtime_text::{NodeResult, message, node_error, require},
-    storage::{EngineMode, Settings},
+    storage::Settings,
     subscription::{Node, SkippedNode, Subscription},
 };
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 // The last dependency is the only server reached over the physical link.
 // A second XHTTP download path can open its own connection without this dialer.
 fn target(node: &Node) -> NodeResult<String> {
-    let hops = node.validated_hops(EngineMode::Single)?;
+    let hops = node.validated_hops()?;
     let first = &hops[hops.len() - 1];
     let stream = &first["streamSettings"];
     require!(

@@ -112,7 +112,7 @@ impl Plan {
                 );
                 continue;
             }
-            let hops = node.validated_hops(settings.engine_mode)?;
+            let hops = node.validated_hops()?;
             let mut dialers = (1..hops.len())
                 .map(|index| format!("hop-{index}-{tag}"))
                 .collect::<Vec<_>>();

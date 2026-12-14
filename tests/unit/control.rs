@@ -121,3 +121,31 @@ fn pause_preserves_priority_and_check_rejects_urls_with_credentials() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn manual_checks_fail_closed_without_a_shared_engine() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(temp.path().to_owned()))?;
+    let nodes = inventory_nodes();
+    let mut settings = Settings::default();
+    let mut state = State::default();
+    let mut control = Control::default();
+    let (reply, mut response) = tokio::sync::oneshot::channel();
+    control.command(
+        Command {
+            path: "/v1/check".into(),
+            body: json!({"node":"A","url":"http://127.0.0.1:1"}),
+            reply,
+        },
+        &paths,
+        &mut settings,
+        &mut state,
+        &nodes,
+    );
+    control.probe(&settings, &Pool::default(), &nodes, &state);
+    assert_eq!(
+        response.try_recv()?,
+        (409, json!({"error":"route_unavailable"}))
+    );
+    Ok(())
+}

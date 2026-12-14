@@ -15,10 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct Engine {
+// Only the handover wizard needs a temporary listener before it can free
+// the existing ports. Runtime checks always use the shared Xray process.
+pub(crate) struct HandoverProbe {
     child: Child,
     pub route: Route,
-    pub client: Client,
+    client: Client,
 }
 
 pub(crate) fn authenticated_proxy(url: &str, auth: Option<&ProxyAuth>) -> Result<Proxy> {
@@ -48,7 +50,7 @@ pub(crate) fn reserve_port() -> Result<(socket2::Socket, SocketAddr)> {
     Ok((socket, address))
 }
 
-impl Engine {
+impl HandoverProbe {
     pub fn start(settings: &Settings, node: &Node) -> Result<Self> {
         let timeout = Duration::from_secs(settings.timeout_seconds);
         let reserve = |_| reserve_port();
@@ -77,7 +79,6 @@ impl Engine {
             settings.proxy_auth.as_ref(),
             settings.udp,
         )?;
-        // Port handover uses an isolated preflight process for a single profile.
         if settings.node_bypass.contains_key(&node.name) {
             let dialer = crate::single::fragment::dialer(node, "fragment")?;
             config["outbounds"][0]["streamSettings"]["sockopt"] =
@@ -164,7 +165,7 @@ pub fn probe(client: &Client, address: &str, timeout: Duration) -> Result<()> {
     }
 }
 
-impl Drop for Engine {
+impl Drop for HandoverProbe {
     fn drop(&mut self) {
         if self.child.kill().is_err() && !matches!(self.child.try_wait(), Ok(Some(_))) {
             eprintln!("{}", message!(stop_xray));
