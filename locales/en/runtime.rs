@@ -9,6 +9,7 @@ macro_rules! text {
     (webhook_secret) => { "Set a nonempty webhook secret of up to 512 bytes without control characters" };
     (webhook_events) => { "Choose known webhook event types without duplicates" };
     (routing_requires_single) => { "Routing rules and independent service routes require the single Xray engine" };
+    (invalid_direct_bypass) => { "Check the direct bypass settings and TLS fragment ranges." };
     (invalid_route_rule) => { "Enter a domain rule, an IP address, a CIDR, geoip or port followed by a valid value" };
     (invalid_service) => { "Use at most 16 services. Give each a unique name, an HTTP(S) check URL and a check interval from 1 to 2592000 seconds." };
     (invalid_service_domains) => { "An independent route requires domain rules. Direct access is available only for independent routes." };

@@ -1,3 +1,6 @@
+mod bypass;
+pub use bypass::DirectBypass;
+
 use crate::{
     runtime_text::message,
     storage::{EngineMode, MAX_DIAGNOSTIC_INTERVAL_SECONDS, Settings},
@@ -41,7 +44,9 @@ pub struct Service {
 }
 
 pub fn requires_single(settings: &Settings) -> bool {
-    settings.routing != Routing::default() || settings.services.iter().any(|s| s.own_route)
+    settings.direct_bypass.is_some()
+        || settings.routing != Routing::default()
+        || settings.services.iter().any(|s| s.own_route)
 }
 
 fn valid_domain(value: &str) -> bool {
@@ -211,6 +216,9 @@ pub(crate) fn validate_pins(settings: &Settings) -> Result<()> {
 }
 
 pub fn validate(settings: &Settings) -> Result<()> {
+    if let Some(exit) = &settings.direct_bypass {
+        exit.validate()?;
+    }
     ensure!(
         !requires_single(settings) || settings.engine_mode == EngineMode::Single,
         message!(routing_requires_single)
@@ -299,10 +307,10 @@ pub(crate) fn configure(
     };
     default["ruleTag"] = json!("main");
     rules.push(default);
-    if routing.default == DefaultRoute::Direct
+    let plain = routing.default == DefaultRoute::Direct
         || !routing.direct.is_empty()
-        || settings.services.iter().any(|s| s.allow_direct)
-    {
+        || settings.services.iter().any(|s| s.allow_direct);
+    if plain || settings.direct_bypass.is_some() {
         // A default direct route or a domain that resolves locally must not
         // grant access to private networks without an explicit IP rule.
         let explicit: Vec<_> = routing
@@ -319,7 +327,12 @@ pub(crate) fn configure(
             "172.16.0.0/12","192.168.0.0/16","224.0.0.0/4","240.0.0.0/4",
             "::/128","::1/128","fc00::/7","fe80::/10","ff00::/8"
         ]}));
-        outbounds.push(json!({"tag":"direct","protocol":"freedom","settings":{"domainStrategy":"ForceIP","finalRules":limits}}));
+        if let Some(exit) = &settings.direct_bypass {
+            exit.configure(&limits, outbounds);
+        }
+        if plain {
+            outbounds.push(json!({"tag":"direct","protocol":"freedom","settings":{"domainStrategy":"ForceIP","finalRules":limits}}));
+        }
     }
     Ok(balancers)
 }

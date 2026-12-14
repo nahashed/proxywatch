@@ -234,3 +234,33 @@ fn services_require_unique_safe_names_and_domain_routes() {
     settings.services[0].own_route = true;
     assert!(validate(&settings).is_err());
 }
+
+#[test]
+fn fragment_exit_is_opt_in_and_obeys_direct_limits() -> Result<()> {
+    let mut settings = Settings::default();
+    settings.routing.direct.push("192.168.1.5/32".into());
+    settings.direct_bypass = Some(serde_json::from_value(json!({"mode":"fragment"}))?);
+    let mut rules = vec![];
+    let mut out = vec![];
+    configure(&settings, &["http".into()], &mut rules, &mut out)?;
+    let exit = out.iter().find(|v| v["tag"] == "direct-dpi").unwrap();
+    let direct = out.iter().find(|v| v["tag"] == "direct").unwrap();
+    assert_eq!(
+        exit["settings"]["finalRules"],
+        direct["settings"]["finalRules"]
+    );
+    assert_eq!(exit["settings"]["fragment"]["packets"], "tlshello");
+    assert!(rules.iter().all(|rule| rule["outboundTag"] != "direct-dpi"));
+    for bad in [
+        json!({"length":"0"}),
+        json!({"interval":"20-10"}),
+        json!({"packets":"all"}),
+        json!({"interval":"65536"}),
+    ] {
+        settings.direct_bypass = Some(serde_json::from_value(
+            json!({"mode":"fragment","fragment":bad}),
+        )?);
+        assert!(validate(&settings).is_err());
+    }
+    Ok(())
+}
