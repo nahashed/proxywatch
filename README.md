@@ -74,7 +74,7 @@ The installer adds the `pwch` shortcut when the name is free. Run `bash install.
 
 ### Docker Compose
 
-The [Compose example](deploy/compose.yaml) runs `ghcr.io/nahashed/proxywatch:latest` with Xray on Linux amd64, arm64 and arm/v7. To pin a version, replace `:latest` with `:0.10.0`. Save your [JSON settings](#cli-for-scripts-and-agents) outside the repository, then run these commands from the repository root.
+The [Compose example](deploy/compose.yaml) runs `ghcr.io/nahashed/proxywatch:latest` with Xray on Linux amd64, arm64 and arm/v7. To pin a version, replace `:latest` with `:0.11.0`. Save your [JSON settings](#cli-for-scripts-and-agents) outside the repository, then run these commands from the repository root.
 
 ```sh
 docker compose -f deploy/compose.yaml run --rm -T proxywatch configure --stdin < "$HOME/proxywatch.json"
@@ -165,7 +165,7 @@ For an Xray object or array, Proxywatch selects one proxy per profile. In `singl
 
 Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. VLESS Encryption can also protect the connection without TLS or REALITY. Hysteria2 supports Salamander and port hopping.
 
-Existing settings from 0.1.x through 0.9.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
+Existing settings from 0.1.x through 0.10.x work automatically. Restore your earlier settings file before downgrading because older versions reject new fields.
 
 ### Subscription updates and alerts
 

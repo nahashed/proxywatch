@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [0.11.0](https://github.com/nahashed/proxywatch/releases/tag/v0.11.0)
+
+- Route selected IPv4 and IPv6 networks through an experimental Linux TUN interface. It is off by default and requires explicit CIDRs, a usable uplink, access to the TUN device and CAP_NET_ADMIN.
+- Detect overlapping networks, occupied interface names and ambiguous default routes before startup. When Xray exits, TUN routes disappear and the previous system routes apply.
+- Save a copy of your settings before upgrading. Restore that copy if you downgrade to a version that predates the new fields.
+
 ## [0.10.0](https://github.com/nahashed/proxywatch/releases/tag/v0.10.0)
 
 - Allow an independent service to use an experimental direct route after its tunnels fail. Choose Xray TLS fragmentation, a local SOCKS server or Linux packet marking. These routes reveal the server’s IP and require explicit opt-in.
