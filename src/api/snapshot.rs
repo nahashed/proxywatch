@@ -58,7 +58,7 @@ impl Snapshot {
                 .collect();
             Bytes::from(json!({"schema_version":1,"endpoints":endpoints}).to_string())
         });
-        let mut status = crate::automation::summary(state, configured);
+        let mut status = crate::automation::summary(state, configured, true);
         status["active"] = json!(state.active.as_deref().and_then(safe_label));
         status["preferred"] = json!(state.preferred.as_deref().and_then(safe_label));
         status["paused"] = json!(state.paused);

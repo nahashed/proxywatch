@@ -89,6 +89,15 @@ fn idle(lock: &File) -> io::Result<bool> {
     }
 }
 
+/// A snapshot can outlive the monitor that wrote it, including during socket activation.
+pub fn snapshot_status(status: &str, running: bool) -> &str {
+    match status {
+        "starting" | "healthy" | "degraded" | "outage" if running => status,
+        "starting" | "healthy" | "degraded" | "outage" | "stopped" => "stopped",
+        _ => "unknown",
+    }
+}
+
 pub fn running(paths: &Paths) -> io::Result<bool> {
     match File::open(paths.directory().join("daemon.lock")) {
         Ok(lock) => Ok(!idle(&lock)?),

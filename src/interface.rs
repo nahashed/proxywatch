@@ -89,11 +89,12 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
         let state = paths.load_state()?;
         let service =
             crate::user_service::UserService::installed(paths.directory(), explicit_directory);
-        let running = crate::stop::running(paths)?
+        let monitor_running = crate::stop::running(paths)?;
+        let running = monitor_running
             || service
                 .as_ref()
                 .is_some_and(|s| !s.stopped() || s.waiting_for_activation());
-        ui.status(&settings, &state, running)?;
+        ui.status(&settings, &state, monitor_running)?;
         let mut actions = vec![
             tui!(ui.language, refresh),
             tui!(ui.language, nodes),
@@ -1651,8 +1652,8 @@ impl Interface {
             self.line(tui!(self.language, no_state))?;
             return Ok(());
         }
-        let status = match state.status.as_str() {
-            _ if !running => tui!(self.language, stopped),
+        let status = match crate::stop::snapshot_status(&state.status, running) {
+            "stopped" if !running => tui!(self.language, stopped),
             "starting" => tui!(self.language, starting),
             "healthy" => tui!(self.language, healthy),
             "degraded" => tui!(self.language, degraded),

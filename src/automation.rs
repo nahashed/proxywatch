@@ -46,17 +46,15 @@ pub fn status(paths: &Paths, mut output: impl Write) -> Result<()> {
     let state = paths
         .read_snapshot()
         .map_err(|_| anyhow!(text().read_state))?;
-    let summary = summary(&state, paths.has_settings());
+    let running = crate::stop::running(paths).map_err(|_| anyhow!(text().read_state))?;
+    let summary = summary(&state, paths.has_settings(), running);
     serde_json::to_writer(&mut output, &summary).map_err(|_| anyhow!(text().write_status))?;
     writeln!(output).map_err(|_| anyhow!(text().write_status))?;
     Ok(())
 }
 
-pub fn summary(state: &crate::storage::State, configured: bool) -> Value {
-    let status = match state.status.as_str() {
-        value @ ("starting" | "healthy" | "degraded" | "outage" | "stopped") => value,
-        _ => "unknown",
-    };
+pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -> Value {
+    let status = crate::stop::snapshot_status(&state.status, running);
     // Subscription labels, diagnostic URLs and queued messages may contain credentials.
     json!({
         "schema_version": 1,

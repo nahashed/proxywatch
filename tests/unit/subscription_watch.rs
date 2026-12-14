@@ -195,7 +195,7 @@ fn device_rejection_keeps_status_notices_without_duplicate_alerts() {
         state.update_panel(&settings, Some(profile), vec!["Plan expired".into()], at);
     }
     assert_eq!(
-        crate::automation::summary(&state, true)["subscription_notices"],
+        crate::automation::summary(&state, true, true)["subscription_notices"],
         serde_json::json!(["Plan expired"])
     );
     assert_eq!(state.history.len(), 1);

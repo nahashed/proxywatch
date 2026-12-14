@@ -163,7 +163,7 @@ fn status_reads_only_a_public_summary_without_initializing_storage() -> Result<(
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(
         report,
-        json!({"schema_version":1,"configured":false,"paused":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"services":[{"index":1,"available":true,"direct":false,"direct_bypass":false,"checked_at":12}],"active_sessions":[{"index":1,"count":0}],"failure_stage":[{"index":1,"stage":null}],"node_traffic":[{"index":1,"upload_bytes":11,"download_bytes":44}],"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[],
+        json!({"schema_version":1,"configured":false,"paused":false,"status":"stopped","updated_at":15,"active_is_preferred":true,"services":[{"index":1,"available":true,"direct":false,"direct_bypass":false,"checked_at":12}],"active_sessions":[{"index":1,"count":0}],"failure_stage":[{"index":1,"stage":null}],"node_traffic":[{"index":1,"upload_bytes":11,"download_bytes":44}],"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[],
         "subscription":{"title":"Basic","total_bytes":300,"used_bytes":99,"expire_at":null,"refill_at":null}})
     );
     let database = path.join("state.sqlite3");
@@ -183,6 +183,40 @@ fn status_reads_only_a_public_summary_without_initializing_storage() -> Result<(
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(report["status"], "unknown");
     assert_eq!(report["updated_at"], 27);
+    Ok(())
+}
+
+#[test]
+fn status_requires_a_live_monitor_lock_to_report_activity() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path();
+    let snapshot = path.join("state.json");
+    let lock = fs::File::create(path.join("daemon.lock"))?;
+    let report = || -> Result<Value> {
+        let output = cli(path, &["status", "--json"], &[])?;
+        assert!(output.status.success() && output.stderr.is_empty());
+        let value: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(value["schema_version"], 1);
+        Ok(value["status"].clone())
+    };
+    for status in [
+        "starting", "healthy", "degraded", "outage", "stopped", "unknown",
+    ] {
+        let data = serde_json::to_vec(&json!({"status": status, "updated_at": 31}))?;
+        fs::write(&snapshot, &data)?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+        assert_eq!(report()?, status);
+        fs2::FileExt::unlock(&lock)?;
+        assert_eq!(
+            report()?,
+            if status == "unknown" {
+                "unknown"
+            } else {
+                "stopped"
+            }
+        );
+        assert_eq!(fs::read(&snapshot)?, data);
+    }
     Ok(())
 }
 
