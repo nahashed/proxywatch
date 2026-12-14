@@ -9,7 +9,7 @@ Proxywatch turns subscriptions and individual node links into a local HTTP or SO
 
 ## Install or update
 
-Run this in a Linux or macOS terminal, or in Termux on Android ARM64.
+Run this in a terminal on Linux (x86_64, ARM64 or ARMv7 hard-float), on macOS, or in Termux on Android ARM64.
 
 ```sh
 curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh && bash install.sh
@@ -356,7 +356,7 @@ deploy/build-android.sh
 <details>
 <summary>Static Linux release build</summary>
 
-The x86_64 and ARM64 release archives contain statically linked musl binaries. Run Bash on the target architecture with `musl-tools` and `binutils` installed. On ARM64 the command explicitly selects the static PIE startup files.
+Linux release archives contain static PIE binaries built with musl. To build for x86_64 or ARM64, run Bash on the target architecture with `musl-tools` and `binutils` installed. On ARM64 the command explicitly selects the static PIE startup files.
 
 ```bash
 target="$(uname -m)-unknown-linux-musl"
@@ -374,7 +374,14 @@ cargo rustc --locked --release --target "$target" -- "${flags[@]}"
 "./target/$target/release/proxywatch" --version
 ```
 
-Before packaging, run `cargo fetch --locked` and `cargo fetch --locked --manifest-path tools/Cargo.toml`. The `deploy/package.sh` script collects license notices for all five targets offline.
+To cross-compile for ARMv7 hard-float, install Zig 0.16.0 and make sure `zig` is on `PATH`. The build uses the linker and musl startup files from Rust.
+
+```sh
+rustup target add armv7-unknown-linux-musleabihf
+deploy/build-armv7.sh
+```
+
+Use `target/armv7-unknown-linux-musleabihf/release/proxywatch` as `proxywatch-armv7` in the packaging input directory. Run `cargo fetch --locked` and `cargo fetch --locked --manifest-path tools/Cargo.toml` before packaging. The `deploy/package.sh` script collects license notices for all release targets offline.
 
 </details>
 

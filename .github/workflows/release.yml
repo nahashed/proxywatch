@@ -8,9 +8,6 @@ on:
 permissions:
   contents: read
 
-env:
-  ENABLE_ARMV7: 'false'
-
 jobs:
   build:
     strategy:
@@ -29,7 +26,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Build release
-        if: matrix.suffix != 'armv7' || env.ENABLE_ARMV7 == 'true'
         env:
           TARGET: ${{ matrix.target }}
           SUFFIX: ${{ matrix.suffix }}
@@ -54,7 +50,6 @@ jobs:
           esac
           cp "target/$TARGET/release/proxywatch" "proxywatch-$SUFFIX"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.suffix != 'armv7' || env.ENABLE_ARMV7 == 'true'
         with:
           name: binary-${{ matrix.name }}
           path: proxywatch-${{ matrix.suffix }}

@@ -6,6 +6,7 @@ test -f "$archive_path"
 case ${archive_path##*/} in
     Xray-linux-64.zip) platform=linux/amd64 ;;
     Xray-linux-arm64-v8a.zip) platform=linux/arm64 ;;
+    Xray-linux-arm32-v7a.zip) platform=linux/arm/v7 ;;
     *) echo 'Expected the official Linux Xray ZIP filename' >&2; exit 2 ;;
 esac
 engine=$(mktemp)
@@ -17,6 +18,7 @@ if command -v unzip || command -v bsdtar; then exit 1; fi
 case "$(uname -m)" in
     x86_64) archive=Xray-linux-64.zip ;;
     aarch64) archive=Xray-linux-arm64-v8a.zip ;;
+    armv7|armv7l|armv8l) archive=Xray-linux-arm32-v7a.zip ;;
     *) exit 2 ;;
 esac
 mkdir /tmp/assets

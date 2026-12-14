@@ -151,7 +151,11 @@ verify_binary() {
     fi
     header=$(od -An -tx1 -N6 "$1" | tr -d '[:space:]')
     elf_machine=$(od -An -tx1 -j18 -N2 "$1" | tr -d '[:space:]')
-    [[ $header == 7f454c460201 && $elf_machine == "$machine" ]] || fail "Expected an ELF64 binary for $architecture"
+    if [[ $architecture == armv7 ]]; then
+        [[ $header == 7f454c460101 && $elf_machine == "$machine" ]] || fail "Expected an ELF32 binary for $architecture"
+    else
+        [[ $header == 7f454c460201 && $elf_machine == "$machine" ]] || fail "Expected an ELF64 binary for $architecture"
+    fi
 }
 
 trusted_path() {
@@ -273,6 +277,7 @@ prepare_xray() {
     case "$platform-$architecture" in
         linux-x86_64) archive=Xray-linux-64.zip; expected=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 ;;
         linux-aarch64) archive=Xray-linux-arm64-v8a.zip; expected=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be ;;
+        linux-armv7) archive=Xray-linux-arm32-v7a.zip; expected=19c51e08a6562705fb1cb032a84fd87df21d7e27b194f035be7e754dbe3a97b3 ;;
         macos-x86_64) archive=Xray-macos-64.zip; expected=488963e676e06f5e48547f9dd38116aaca8de4234959b4272ae8f284e658dfd0 ;;
         macos-aarch64) archive=Xray-macos-arm64-v8a.zip; expected=233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26 ;;
         android-aarch64) archive=Xray-android-arm64-v8a.zip; expected=edcefc25b9b3195b11e18624c8269a969d6aabc39c6298a9a5ab29de15d46f3b ;;
@@ -571,6 +576,9 @@ fi
 case "$host_arch" in
     x86_64|amd64) architecture=x86_64; machine=3e00 ;;
     aarch64|arm64) architecture=aarch64; machine=b700 ;;
+    armv7|armv7l|armv8l)
+        [[ $platform == linux ]] || fail "Unsupported architecture: $host_arch"
+        architecture=armv7; machine=2800 ;;
     *) fail "Unsupported architecture: $host_arch" ;;
 esac
 if [[ $platform == android ]]; then

@@ -9,7 +9,7 @@ Proxywatch работает с подписками и отдельными сс
 
 ## Установка и обновление
 
-Выполните в терминале Linux или macOS либо в Termux на Android ARM64.
+Выполните в терминале Linux (x86_64, ARM64 или ARMv7 hard-float), macOS либо в Termux на Android ARM64.
 
 ```sh
 curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh && bash install.sh
@@ -356,7 +356,7 @@ deploy/build-android.sh
 <details>
 <summary>Статическая сборка Linux для релиза</summary>
 
-Релизные архивы для x86_64 и ARM64 содержат статические исполняемые файлы с musl. Для сборки запустите Bash на машине нужной архитектуры с установленными `musl-tools` и `binutils`. На ARM64 команда явно выбирает стартовые файлы для static PIE.
+В архивы для Linux входят статически скомпонованные файлы PIE с musl. Для сборки под x86_64 или ARM64 запустите Bash на машине нужной архитектуры с установленными `musl-tools` и `binutils`. На ARM64 команда явно выбирает стартовые файлы для static PIE.
 
 ```bash
 target="$(uname -m)-unknown-linux-musl"
@@ -374,7 +374,14 @@ cargo rustc --locked --release --target "$target" -- "${flags[@]}"
 "./target/$target/release/proxywatch" --version
 ```
 
-Перед упаковкой выполните `cargo fetch --locked` и `cargo fetch --locked --manifest-path tools/Cargo.toml`. Скрипт `deploy/package.sh` собирает лицензии для всех пяти платформ без доступа к сети.
+Для кросс-сборки под ARMv7 hard-float установите Zig 0.16.0 и проверьте, что команда `zig` доступна в `PATH`. Сборка использует компоновщик и стартовые файлы musl из комплекта Rust.
+
+```sh
+rustup target add armv7-unknown-linux-musleabihf
+deploy/build-armv7.sh
+```
+
+Поместите `target/armv7-unknown-linux-musleabihf/release/proxywatch` во входной каталог упаковщика под именем `proxywatch-armv7`. Перед упаковкой выполните `cargo fetch --locked` и `cargo fetch --locked --manifest-path tools/Cargo.toml`. Скрипт `deploy/package.sh` собирает лицензии для всех платформ релиза без доступа к сети.
 
 </details>
 

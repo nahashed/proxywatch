@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 #[path = "collect_licenses/notices.rs"]
 mod notices;
 
-const TARGETS: [&str; 5] = [
+const TARGETS: [&str; 6] = [
     "aarch64-unknown-linux-musl",
+    "armv7-unknown-linux-musleabihf",
     "x86_64-unknown-linux-musl",
     "aarch64-linux-android",
     "aarch64-apple-darwin",

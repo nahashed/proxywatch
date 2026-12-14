@@ -2,11 +2,17 @@
 set -euo pipefail
 assets=$(cd -- "${1:?usage: tests/install-linux.sh RELEASE_DIR vX.Y.Z}" && pwd -P)
 version=${2:?missing release tag}
-for platform in linux/amd64 linux/arm64; do
+platforms=(linux/amd64 linux/arm64)
+if [[ -f $assets/proxywatch-${version#v}-linux-armv7.tar.gz ]]; then
+    platforms+=(linux/arm/v7)
+fi
+for platform in "${platforms[@]}"; do
     docker run --rm -i --network none --platform "$platform" \
         -v "$assets:/release:ro" debian:bookworm-slim bash -se -- "$version" <<'LINUX'
 set -euo pipefail
 tag=$1
+architecture=$(uname -m)
+case $architecture in armv7|armv7l|armv8l) architecture=armv7 ;; esac
 setup() { bash /release/install.sh --from /release --version "$tag" "$@"; }
 cd /release
 sha256sum -c SHA256SUMS
@@ -20,7 +26,7 @@ cat > /tmp/user-bin/xray <<'XRAY'
 touch /tmp/untrusted-xray-executed
 XRAY
 chmod 755 /tmp/user-bin/xray
-archive=proxywatch-${tag#v}-linux-$(uname -m).tar.gz
+archive=proxywatch-${tag#v}-linux-$architecture.tar.gz
 if [[ $(printf '%s\n' 0.1.5 "${tag#v}" | sort -V | head -1) == 0.1.5 ]]; then
     notice_dir=${archive%.tar.gz}/THIRD-PARTY-LICENSES
     tar -xzf "/release/$archive" -C /tmp "$notice_dir"
@@ -98,8 +104,19 @@ before=$(stat -c '%i %y' "$binary" "$unit" /usr/local/bin/pwch)
 [[ $(stat -c '%i %y' "$binary" "$unit" /usr/local/bin/pwch) == "$before" ]]
 
 # An earlier release fixture can also serve as a long-running foreground process.
-older=proxywatch-0.0.0-linux-$(uname -m)
+older=proxywatch-0.0.0-linux-$architecture
 mkdir -p "/tmp/previous/$older/deploy"
+if [[ $architecture == armv7 ]]; then
+    grep -Fq '"armv7-unknown-linux-musleabihf"' "/tmp/$notice_dir/index.json"
+    # Even an archive with a matching checksum must contain a 32-bit ARM ELF.
+    cp /bin/true "/tmp/previous/$older/proxywatch"
+    printf '\002' | dd of="/tmp/previous/$older/proxywatch" bs=1 seek=4 conv=notrunc status=none
+    cp "$unit" "/tmp/previous/$older/deploy/proxywatch.service"
+    (cd /tmp/previous && tar -czf "$older.tar.gz" "$older" && sha256sum "$older.tar.gz" > SHA256SUMS)
+    if output=$(bash /release/install.sh --from /tmp/previous --version v0.0.0 2>&1); then exit 1; fi
+    [[ $output == *'Expected an ELF32 binary for armv7'* ]]
+    [[ $(proxywatch --version) == "proxywatch ${tag#v}" ]]
+fi
 cp /bin/sleep "/tmp/previous/$older/proxywatch"
 cp "$unit" "/tmp/previous/$older/deploy/proxywatch.service"
 (cd /tmp/previous && tar -czf "$older.tar.gz" "$older" && sha256sum "$older.tar.gz" > SHA256SUMS)
@@ -114,7 +131,7 @@ trap 'kill "$previous_pid" 2>/dev/null || true' EXIT
 
 original=$(sha256sum "$binary" "$unit")
 mkdir /tmp/invalid
-archive=proxywatch-${tag#v}-linux-$(uname -m).tar.gz
+archive=proxywatch-${tag#v}-linux-$architecture.tar.gz
 cp "/release/SHA256SUMS" "/release/$archive" /tmp/invalid/
 printf invalid >> "/tmp/invalid/$archive"
 if bash /release/install.sh --from /tmp/invalid --version "$tag"; then exit 1; fi
@@ -145,6 +162,7 @@ mkdir /tmp/invalid-xray
 cp /release/SHA256SUMS "/release/$archive" /tmp/invalid-xray/
 printf invalid > /tmp/invalid-xray/Xray-linux-64.zip
 printf invalid > /tmp/invalid-xray/Xray-linux-arm64-v8a.zip
+printf invalid > /tmp/invalid-xray/Xray-linux-arm32-v7a.zip
 if output=$(bash /release/install.sh --from /tmp/invalid-xray --version "$tag" 2>&1); then exit 1; fi
 [[ $output == *'Xray archive SHA-256 mismatch'* ]]
 [[ $(sha256sum /usr/local/bin/xray) == "$old_engine" && ! -e /usr/local/lib/proxywatch/xray ]]
@@ -209,7 +227,7 @@ output=$(SUDO_UID=65534 script -qec 'bash /release/install.sh --from /tmp/previo
 rm /run/user/0/bus
 mkdir -p /run/systemd/system /tmp/system-release
 cd /tmp/system-release
-next=proxywatch-9.8.7-linux-$(uname -m)
+next=proxywatch-9.8.7-linux-$architecture
 mkdir -p "$next/deploy/system"
 cp /bin/bash "$next/proxywatch"
 cp "$unit" "$next/deploy/proxywatch.service"

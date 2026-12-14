@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
     echo 'Usage (GNU/Linux): deploy/package.sh INPUT_DIR NEW_OUTPUT_DIR [PREPARED_LICENSE_DIR]' >&2
-    echo 'Expected static PIE Linux binaries (x86_64 and aarch64), Android ARM64, and both macOS binaries' >&2
+    echo 'Expected static PIE Linux binaries (x86_64, aarch64 and armv7), Android ARM64, and both macOS binaries' >&2
     echo 'Generate notices offline with Cargo, or pass a prepared collect-licenses output directory.' >&2
     exit 2
 fi
@@ -33,24 +33,32 @@ if [[ -e $source_root/.git ]]; then
         fi
     done <<<"$tags"
 fi
-targets=(x86_64 aarch64 aarch64-linux-android aarch64-apple-darwin x86_64-apple-darwin)
+targets=(x86_64 aarch64 armv7 aarch64-linux-android aarch64-apple-darwin x86_64-apple-darwin)
 for arch in "${targets[@]}"; do
     [[ -s $input/proxywatch-$arch ]] || { echo "Missing input: proxywatch-$arch" >&2; exit 1; }
 done
 
-# Check both architectures without executing the release binaries on the build host.
+# Check Linux architectures without executing the release binaries on the build host.
 command -v readelf >/dev/null || { echo 'Install binutils to verify Linux binaries' >&2; exit 1; }
-for arch in x86_64 aarch64; do
+for arch in x86_64 aarch64 armv7; do
     case "$arch" in
         x86_64) machine='Advanced Micro Devices X86-64' ;;
         aarch64) machine='AArch64' ;;
+        armv7) machine='ARM' ;;
     esac
-    if ! LC_ALL=C readelf -Whld "$input/proxywatch-$arch" | awk -v machine="$machine" '
+    if ! LC_ALL=C readelf -WhldA "$input/proxywatch-$arch" | awk -v machine="$machine" '
+        $1 == "Class:" { bits = $2 == (machine == "ARM" ? "ELF32" : "ELF64") }
+        $1 == "Data:" && /little endian/ { little = 1 }
+        $1 == "Flags:" && /hard-float ABI/ { hard_float = 1 }
+        $1 == "Tag_CPU_arch:" && $2 == "v7" { armv7 = 1 }
         $1 == "Machine:" { cpu = substr($0, index($0, $2)) == machine }
         $1 == "Type:" && $2 == "DYN" { dynamic = 1 }
         $2 == "(FLAGS_1)" && /PIE/ { pie = 1 }
         $1 == "INTERP" || $2 == "(NEEDED)" { shared = 1 }
-        END { exit !(cpu && dynamic && pie && !shared) }
+        END {
+            arch = cpu && bits && little && (machine != "ARM" || (armv7 && hard_float))
+            exit !(arch && dynamic && pie && !shared)
+        }
     '; then
         echo "Expected a static PIE Linux binary for $arch built with musl" >&2
         exit 1
@@ -75,6 +83,8 @@ fi
     { echo 'Regenerate dependency notices for the current Cargo inputs' >&2; exit 1; }
 (cd -- "$notices" && sha256sum --strict --status -c SHA256SUMS) ||
     { echo 'Dependency license checksum mismatch' >&2; exit 1; }
+grep -Fq '"armv7-unknown-linux-musleabihf"' "$notices/index.json" ||
+    { echo 'Regenerate dependency notices with ARMv7 support' >&2; exit 1; }
 # Copy only the collector's listed notices, even if someone placed an unrelated
 # file alongside a prepared bundle.
 mkdir -- "$stage/THIRD-PARTY-LICENSES"
