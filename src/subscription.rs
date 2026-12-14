@@ -1,3 +1,4 @@
+pub(crate) mod doh;
 mod formats;
 mod metadata;
 pub use formats::Format;
@@ -172,6 +173,9 @@ const DEFAULT_AGENT: &str = "Clash.Meta/1.19 Proxywatch/0.1";
 
 pub fn validate_sources(settings: &Settings) -> Result<()> {
     settings.subscription_hwid.validate()?;
+    if let Some(raw) = &settings.resolve_doh {
+        doh::endpoint(raw)?;
+    }
     ensure!(
         settings.fallback_subscription_urls.len() <= 8,
         message!(too_many_sources)

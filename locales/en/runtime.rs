@@ -28,6 +28,7 @@ macro_rules! text {
     (invalid_drain) => { "Choose a connection timeout between 0 and {} seconds" };
     (no_usable_profiles) => { "The subscription contains no usable nodes" };
     (invalid_agent) => { "User-Agent must contain 1 to 512 printable ASCII characters" };
+    (invalid_doh) => { "Use an HTTPS URL without credentials or a fragment for the DNS resolver." };
     (duplicate_source) => { "Duplicate subscription URL" };
     (too_many_sources) => { "Use at most eight fallback URLs" };
     (subscription_format) => { "Expected Mihomo YAML, Xray JSON or a list of proxy links" };

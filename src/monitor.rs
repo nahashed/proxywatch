@@ -227,6 +227,7 @@ fn can_drain(node: &Node, inventory: &[Node], settings: &Settings, state: &State
 
 struct Round<'a> {
     nodes: &'a [Node],
+    unresolved: &'a std::collections::BTreeSet<String>,
     settings: &'a Settings,
     scan_reserves: bool,
     threshold: u32,
@@ -254,9 +255,22 @@ impl Round<'_> {
             .iter()
             .filter(|node| self.settings.allows_node(&node.name))
             .collect();
-        state
-            .nodes
-            .retain(|name, _| ordered.iter().any(|node| node.name == *name));
+        state.nodes.retain(|name, _| {
+            ordered.iter().any(|node| node.name == *name)
+                || self.unresolved.contains(name) && self.settings.allows_node(name)
+        });
+        for name in self
+            .unresolved
+            .iter()
+            .filter(|name| self.settings.allows_node(name))
+        {
+            let health = state.nodes.entry(name.clone()).or_default();
+            if health.available != Some(false)
+                || health.failure_stage != Some(FailureStage::Address)
+            {
+                observe(health, Err(FailureStage::Address), 1, clock()?, &[]);
+            }
+        }
         for node in &ordered {
             state.nodes.entry(node.name.clone()).or_default();
         }
@@ -634,6 +648,17 @@ impl NotificationSchedule {
     }
 }
 
+fn reset_freezes(state: &mut State, previous: &[Node], nodes: &[Node]) {
+    for node in nodes {
+        if !previous.contains(node)
+            && let Some(health) = state.nodes.get_mut(&node.name)
+        {
+            health.retry_at = None;
+            health.freezes = 0;
+        }
+    }
+}
+
 pub fn run(paths: &Paths) -> Result<()> {
     crate::relay::prepare_activation()?;
     let lock = paths.lock()?;
@@ -701,6 +726,10 @@ pub fn run(paths: &Paths) -> Result<()> {
         data = Some(Subscription::from_manual(subscription::manual_nodes(
             &settings,
         )?));
+    }
+    let mut dns = subscription::doh::Resolver::new(&settings)?;
+    if let Some(subscription) = &mut data {
+        dns.replace(&mut subscription.nodes);
     }
     let mut bootstrap = data.is_some()
         && !settings.subscription_url.is_empty()
@@ -840,21 +869,6 @@ pub fn run(paths: &Paths) -> Result<()> {
             });
             let notices = match fresh {
                 Ok(mut fresh) => {
-                    if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes) {
-                        volumes.reset();
-                        if let Some(previous) = &data {
-                            for node in &fresh.nodes {
-                                if !previous.nodes.contains(node)
-                                    && let Some(h) = state.nodes.get_mut(&node.name)
-                                {
-                                    h.retry_at = None;
-                                    h.freezes = 0;
-                                }
-                            }
-                        }
-                        inventory_changed = true;
-                        probes.reserves = Instant::now();
-                    }
                     if let Some(meta) = &fresh.metadata {
                         delay = meta.refresh_seconds(&settings);
                     }
@@ -866,7 +880,18 @@ pub fn run(paths: &Paths) -> Result<()> {
                         data: fresh,
                     };
                     paths.write("subscription.json", &cache)?;
-                    data = Some(cache.data);
+                    let mut fresh = cache.data;
+                    let failed = dns.failed.clone();
+                    dns.replace(&mut fresh.nodes);
+                    if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes)
+                        || failed != dns.failed
+                    {
+                        volumes.reset();
+                        reset_freezes(&mut state, inventory(&data), &fresh.nodes);
+                        inventory_changed = true;
+                        probes.reserves = Instant::now();
+                    }
+                    data = Some(fresh);
                     previously_failed_refresh = false;
                     Some(notices)
                 }
@@ -898,6 +923,14 @@ pub fn run(paths: &Paths) -> Result<()> {
             refresh = Instant::now() + Duration::from_secs(delay);
         }
         bootstrap = false;
+        if let Some(subscription) = &mut data
+            && let Some(previous) = dns.refresh(&mut subscription.nodes)
+        {
+            volumes.reset();
+            reset_freezes(&mut state, &previous, &subscription.nodes);
+            inventory_changed = true;
+            probes.reserves = Instant::now();
+        }
         let tick = Instant::now();
         if tick >= probes.next_round() {
             let nodes = inventory(&data);
@@ -921,6 +954,7 @@ pub fn run(paths: &Paths) -> Result<()> {
             let blocked = single.is_none() && crate::routing::requires_single(&settings);
             let paused = controls.paused_settings(&settings);
             let checked = Round {
+                unresolved: &dns.failed,
                 nodes: if blocked { &[] } else { nodes },
                 settings: paused.as_ref().unwrap_or(&settings),
                 scan_reserves: tick >= probes.reserves,
@@ -1072,6 +1106,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         }
         if !stop.load(Ordering::Relaxed) {
             let mut next = probes.next_round().min(refresh);
+            if let Some(deadline) = dns.next() {
+                next = next.min(deadline);
+            }
             if snapshot_pending {
                 next = next.min(next_snapshot);
             }
@@ -1196,6 +1233,38 @@ mod tests {
         assert_ne!(third, source_options(&settings));
     }
 
+    #[test]
+    fn unresolved_node_is_reported_once_and_stays_out_of_probes() -> Result<()> {
+        let mut state = State::default();
+        let mut active: Option<Current<()>> = None;
+        for tick in 1..=2 {
+            Round {
+                nodes: &[],
+                unresolved: &["edge".to_owned()].into(),
+                settings: &Settings::default(),
+                scan_reserves: true,
+                threshold: 3,
+                stop: &AtomicBool::new(false),
+            }
+            .check(
+                &mut state,
+                &mut active,
+                |_| unreachable!(),
+                |_| unreachable!(),
+                |_, _| unreachable!(),
+                || Ok(tick),
+            )?;
+        }
+        let health = &state.nodes["edge"];
+        assert_eq!(health.available, Some(false));
+        assert_eq!(
+            health.failure_stage,
+            Some(crate::storage::FailureStage::Address)
+        );
+        assert_eq!(state.history.len(), 1);
+        Ok(())
+    }
+
     #[derive(Default)]
     struct Scenario {
         settings: Settings,
@@ -1222,6 +1291,7 @@ mod tests {
             self.probes.clear();
             self.batches.clear();
             Round {
+                unresolved: &Default::default(),
                 nodes: &inventory,
                 settings: &self.settings,
                 scan_reserves: full,
