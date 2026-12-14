@@ -74,7 +74,7 @@ proxywatch status --json
 
 ### Docker Compose
 
-[Пример Compose](deploy/compose.yaml) запускает `ghcr.io/nahashed/proxywatch:latest` со встроенным Xray на Linux amd64, arm64 и arm/v7. Чтобы закрепить версию, замените `:latest` на `:1.0.0`. Сохраните [настройки в JSON](#cli-для-скриптов-и-агентов) вне репозитория и выполните команды из его корня.
+[Пример Compose](deploy/compose.yaml) запускает `ghcr.io/nahashed/proxywatch:latest` со встроенным Xray на Linux amd64, arm64 и arm/v7. Тот же образ есть на [Docker Hub](https://hub.docker.com/r/nahashed/proxywatch) под именем `docker.io/nahashed/proxywatch:latest`. Чтобы закрепить версию, замените `:latest` на `:1.0.0`. Сохраните [настройки в JSON](#cli-для-скриптов-и-агентов) вне репозитория и выполните команды из его корня.
 
 ```sh
 docker compose -f deploy/compose.yaml run --rm -T proxywatch configure --stdin < "$HOME/proxywatch.json"

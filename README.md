@@ -74,7 +74,7 @@ The installer adds the `pwch` shortcut when the name is free. Run `bash install.
 
 ### Docker Compose
 
-The [Compose example](deploy/compose.yaml) runs `ghcr.io/nahashed/proxywatch:latest` with Xray on Linux amd64, arm64 and arm/v7. To pin a version, replace `:latest` with `:1.0.0`. Save your [JSON settings](#cli-for-scripts-and-agents) outside the repository, then run these commands from the repository root.
+The [Compose example](deploy/compose.yaml) runs `ghcr.io/nahashed/proxywatch:latest` with Xray on Linux amd64, arm64 and arm/v7. The same image is available from [Docker Hub](https://hub.docker.com/r/nahashed/proxywatch) as `docker.io/nahashed/proxywatch:latest`. To pin a version, replace `:latest` with `:1.0.0`. Save your [JSON settings](#cli-for-scripts-and-agents) outside the repository, then run these commands from the repository root.
 
 ```sh
 docker compose -f deploy/compose.yaml run --rm -T proxywatch configure --stdin < "$HOME/proxywatch.json"

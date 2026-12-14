@@ -2,6 +2,11 @@ name: Build the container
 
 on:
   workflow_call:
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: false
+      DOCKERHUB_USERNAME:
+        required: false
     inputs:
       publish:
         type: boolean
@@ -13,7 +18,18 @@ jobs:
     timeout-minutes: 20
     env:
       IMAGE: ghcr.io/nahashed/proxywatch
+      HUB_IMAGE: docker.io/nahashed/proxywatch
     steps:
+      - name: Check Docker Hub credentials
+        if: inputs.publish
+        env:
+          HUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [[ -z "$HUB_USERNAME" || -z "$HUB_TOKEN" ]]; then
+            echo "::error::Set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN before publishing."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -70,14 +86,20 @@ jobs:
         run: |
           docker buildx build --network=none -f deploy/container/Dockerfile \
             --platform linux/amd64,linux/arm64,linux/arm/v7 --output type=oci,dest=image.tar .
+      - name: Sign in to Docker Hub
+        if: inputs.publish
+        env:
+          HUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: printf '%s' "$HUB_TOKEN" | docker login docker.io -u "$HUB_USERNAME" --password-stdin
       - name: Publish the stable image
         if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tags=(-t "$IMAGE:$VERSION")
+          tags=(-t "$IMAGE:$VERSION" -t "$HUB_IMAGE:$VERSION")
           if [[ $(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name) == "v$VERSION" ]]; then
-            tags+=(-t "$IMAGE:latest")
+            tags+=(-t "$IMAGE:latest" -t "$HUB_IMAGE:latest")
           fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx build --network=none -f deploy/container/Dockerfile \
