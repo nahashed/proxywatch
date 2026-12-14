@@ -34,18 +34,37 @@ pub struct Single {
     route: Route,
     selected: Mutex<BTreeMap<String, String>>,
     services: BTreeMap<usize, bool>,
+    aliases: Mutex<BTreeMap<String, String>>,
+    sessions: crate::relay::Sessions,
+    binary: String,
 }
 
 impl Single {
+    #[cfg(test)]
     pub fn start(paths: &Paths, settings: &Settings, nodes: &[Node]) -> Result<Self> {
+        Self::tracked(paths, settings, nodes, crate::relay::Sessions::default())
+    }
+
+    pub fn tracked(
+        paths: &Paths,
+        settings: &Settings,
+        nodes: &[Node],
+        sessions: crate::relay::Sessions,
+    ) -> Result<Self> {
         let mut api = Api::new(paths, &settings.xray_binary)?;
         api.geo_dir = settings.geo_dir.clone();
         let mut plan = Plan::prepare(settings, nodes, &Registry::new())?;
-        let (route, config) = plan.configure(settings, &api.socket)?;
+        let (route, mut config) = plan.configure(settings, &api.socket)?;
+        if settings.services.iter().any(|s| s.own_route) || settings.routing != Default::default() {
+            config["log"] = json!({"loglevel":"warning","access":""});
+        }
         plan.release();
         let child = api.launch(&config)?;
         let mut engine = Self {
             child,
+            sessions,
+            aliases: Mutex::default(),
+            binary: settings.xray_binary.clone(),
             api,
             registry: plan.registry,
             route,
@@ -58,6 +77,12 @@ impl Single {
                 .map(|(index, service)| (index, service.allow_direct))
                 .collect(),
         };
+        if let Some(pipe) = engine.child.stdout.take() {
+            let tracker = engine.sessions.clone();
+            thread::Builder::new()
+                .name("proxywatch-dispatch".into())
+                .spawn(move || tracker.observe(pipe))?;
+        }
         let start = Instant::now();
         loop {
             ensure!(engine.alive(), message!(xray_exited));
@@ -90,6 +115,14 @@ impl Single {
             .filter(|tag| !plan.registry.contains_key(*tag))
             .map(String::as_str)
             .collect();
+        let aliases = self.aliases.lock().unwrap();
+        let mut obsolete = obsolete;
+        obsolete.extend(
+            aliases
+                .iter()
+                .filter(|(_, tag)| !plan.registry.contains_key(*tag))
+                .map(|(alias, _)| alias.as_str()),
+        );
         let retired: Vec<_> = self
             .selected
             .get_mut()
@@ -114,12 +147,24 @@ impl Single {
                 .call("adi", &[], Some(&json!({"inbounds":plan.inbounds})))?;
         }
         if !obsolete.is_empty() {
-            let probes: Vec<_> = obsolete.iter().map(|tag| format!("probe-{tag}")).collect();
+            let probes: Vec<_> = obsolete
+                .iter()
+                .filter(|tag| tag.starts_with("node-"))
+                .map(|tag| format!("probe-{tag}"))
+                .collect();
             let tags: Vec<_> = probes.iter().map(String::as_str).collect();
             self.api.call("rmi", &tags, None)?;
             self.api.call("rmrules", &tags, None)?;
             self.api.call("rmo", &obsolete, None)?;
         }
+        for tag in obsolete {
+            self.sessions.forget(tag);
+        }
+        drop(aliases);
+        self.aliases
+            .get_mut()
+            .unwrap()
+            .retain(|_, tag| plan.registry.contains_key(tag));
         self.registry = plan.registry;
         Ok(())
     }
@@ -141,7 +186,11 @@ impl Single {
 
     pub fn select(&self, node: Option<&Node>) -> Result<()> {
         let tag = match node {
-            Some(node) => self.registered(node)?,
+            Some(node) => {
+                let tag = self.registered(node)?;
+                self.sessions.target(&tag, None, &node.name);
+                tag
+            }
             None => "block".to_owned(),
         };
         self.override_route("main", tag)
@@ -153,7 +202,22 @@ impl Single {
             .get(&index)
             .context(message!(invalid_service_domains))?;
         let tag = match (node, direct) {
-            (Some(node), false) => self.registered(node)?,
+            (Some(node), false) => {
+                // Distinct dispatcher tags identify a service even when its node
+                // and the main route are identical. Install only on first use.
+                let base = self.registered(node)?;
+                let tag = format!("svc-{index}-{base}");
+                let mut aliases = self.aliases.lock().unwrap();
+                if !aliases.contains_key(&tag) {
+                    let mut config = json!({"outbounds":[node.outbound]});
+                    crate::profile::adapt_udp_hop(&mut config, &self.binary);
+                    config["outbounds"][0]["tag"] = json!(tag);
+                    self.api.call("ado", &[], Some(&config))?;
+                    aliases.insert(tag.clone(), base);
+                }
+                self.sessions.target(&tag, Some(index), &node.name);
+                tag
+            }
             (None, true) if allow_direct => "direct".to_owned(),
             (None, false) => "block".to_owned(),
             _ => anyhow::bail!(message!(invalid_service_domains)),
@@ -187,6 +251,7 @@ impl Single {
             .call("statsquery", &["-pattern", "outbound>>>"], None)?;
         let counters: Counters = serde_json::from_slice(&output).context(message!(xray_control))?;
         let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        let aliases = self.aliases.lock().unwrap();
         for counter in counters.stat {
             let Some((tag, direction)) = counter
                 .name
@@ -195,14 +260,17 @@ impl Single {
             else {
                 continue;
             };
-            let Some(probe) = self.registry.get(tag) else {
+            let Some(probe) = self
+                .registry
+                .get(aliases.get(tag).map_or(tag, String::as_str))
+            else {
                 continue;
             };
             for name in &probe.names {
                 let usage = totals.entry(name.clone()).or_default();
                 match direction {
-                    "uplink" => usage.0 = counter.value,
-                    "downlink" => usage.1 = counter.value,
+                    "uplink" => usage.0 = usage.0.saturating_add(counter.value),
+                    "downlink" => usage.1 = usage.1.saturating_add(counter.value),
                     _ => {}
                 }
             }

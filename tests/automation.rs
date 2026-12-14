@@ -163,7 +163,7 @@ fn status_reads_only_a_public_summary_without_initializing_storage() -> Result<(
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(
         report,
-        json!({"schema_version":1,"configured":false,"paused":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"services":[{"index":1,"available":true,"direct":false,"checked_at":12}],"node_traffic":[{"index":1,"upload_bytes":11,"download_bytes":44}],"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[],
+        json!({"schema_version":1,"configured":false,"paused":false,"status":"healthy","updated_at":15,"active_is_preferred":true,"services":[{"index":1,"available":true,"direct":false,"checked_at":12}],"active_sessions":[{"index":1,"count":0}],"node_traffic":[{"index":1,"upload_bytes":11,"download_bytes":44}],"nodes_total":1,"nodes_available":1,"pending_notifications":1,"subscription_notices":[],
         "subscription":{"title":"Basic","total_bytes":300,"used_bytes":99,"expire_at":null,"refill_at":null}})
     );
     let database = path.join("state.sqlite3");

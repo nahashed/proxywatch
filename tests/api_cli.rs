@@ -44,6 +44,21 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
             "POST /v1/route",
             json!({"node":"auto","persist":false}),
         ),
+        (
+            &["select", "A B", "--keep-sessions"][..],
+            "POST /v1/route",
+            json!({"node":"A B","persist":false,"sessions":"keep"}),
+        ),
+        (
+            &["select", "A B", "--close-sessions", "--persist"][..],
+            "POST /v1/route",
+            json!({"node":"A B","persist":true,"sessions":"close"}),
+        ),
+        (
+            &["select", "busy", "--persist"][..],
+            "POST /v1/route",
+            json!({"node":"busy","persist":true}),
+        ),
         (&["refresh"][..], "POST /v1/refresh", json!({})),
         (&["events"][..], "GET /v1/events", Value::Null),
     ] {
@@ -86,10 +101,17 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
         reader.read_exact(&mut body)?;
         if expected.starts_with("POST") {
             assert_eq!(serde_json::from_slice::<Value>(&body)?, payload);
-            let reply = r#"{"schema_version":1,"ok":true}"#;
+            let (status, reply) = if payload["node"] == "busy" {
+                (
+                    "409 Conflict",
+                    r#"{"schema_version":1,"error":"sessions_choice_required","active_sessions":7,"choices":["keep","close"],"detail":"canary"}"#,
+                )
+            } else {
+                ("200 OK", r#"{"schema_version":1,"ok":true}"#)
+            };
             write!(
                 socket,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
                 reply.len()
             )?;
         } else {
@@ -108,6 +130,15 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
         }
         drop(socket);
         let output = process.wait_with_output()?;
+        if payload["node"] == "busy" {
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stderr)?,
+                json!({"error":"sessions_choice_required","active_sessions":7,"choices":["keep","close"]})
+            );
+            continue;
+        }
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
         if expected.starts_with("POST") {
@@ -136,8 +167,16 @@ fn help_and_failures_are_localized_without_echoing_input() -> Result<()> {
             assert!(stdout.contains(topic));
             if topic == "select" {
                 assert!(stdout.contains(word) && stdout.contains("--persist"));
+                assert!(stdout.contains("--keep-sessions") && stdout.contains("--close-sessions"));
             }
         }
+        let invalid = cli(
+            dir.path(),
+            &["select", "canary", "--keep-sessions", "--close-sessions"],
+        )
+        .output()?;
+        assert_eq!(invalid.status.code(), Some(2));
+        assert!(!String::from_utf8(invalid.stderr)?.contains("canary"));
         let error = cli(dir.path(), &["select", "canary"]).output()?;
         assert_eq!(error.status.code(), Some(1));
         assert!(error.stdout.is_empty());

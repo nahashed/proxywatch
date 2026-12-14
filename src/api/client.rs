@@ -7,9 +7,25 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     time::Duration,
 };
+
+pub(crate) use crate::relay::Choice as Sessions;
+
+#[derive(Debug)]
+pub struct SessionConflict(u64);
+
+impl std::fmt::Display for SessionConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        json!({
+            "error": "sessions_choice_required",
+            "active_sessions": self.0,
+            "choices": ["keep", "close"]
+        })
+        .fmt(f)
+    }
+}
 
 fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
     let settings = paths.load_settings()?;
@@ -43,6 +59,19 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
         response.status() != StatusCode::UNAUTHORIZED,
         text().api_auth
     );
+    if response.status() == StatusCode::CONFLICT && path == "/v1/route" {
+        let value: Value =
+            serde_json::from_reader(response.take(65537)).context(text().api_response)?;
+        ensure!(
+            value["error"] == "sessions_choice_required",
+            text().api_rejected
+        );
+        let count = value["active_sessions"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .context(text().api_response)?;
+        bail!(SessionConflict(count));
+    }
     ensure!(response.status().is_success(), text().api_rejected);
     Ok(response)
 }
@@ -53,24 +82,59 @@ fn write_json(output: &mut impl Write, value: &Value) -> Result<()> {
     output.flush().context(text().write_status)
 }
 
-fn post(paths: &Paths, path: &str, body: Value) -> Result<()> {
+fn post(paths: &Paths, path: &str, body: Value) -> Result<Value> {
     let response = request(paths, path, Some(body))?;
     let value: Value =
         serde_json::from_reader(response.take(65537)).context(text().api_response)?;
     ensure!(value["schema_version"] == 1, text().api_response);
-    write_json(&mut io::stdout().lock(), &value)
+    Ok(value)
 }
 
-pub fn select(paths: &Paths, node: &str, persist: bool) -> Result<()> {
+pub fn route(
+    paths: &Paths,
+    node: &str,
+    persist: bool,
+    sessions: Option<Sessions>,
+) -> Result<Option<Value>> {
     ensure!(
         crate::subscription::valid_node_name(node) && !node.contains("://"),
         text().arguments
     );
-    post(paths, "/v1/route", json!({"node":node,"persist":persist}))
+    let submit = |sessions: Option<Sessions>| {
+        let mut body = json!({"node":node,"persist":persist});
+        if let Some(choice) = sessions {
+            body["sessions"] = json!(choice);
+        }
+        post(paths, "/v1/route", body)
+    };
+    match submit(sessions) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            let Some(conflict) = error.downcast_ref::<SessionConflict>() else {
+                return Err(error);
+            };
+            if sessions.is_some()
+                || node == "auto"
+                || !io::stdin().is_terminal()
+                || !io::stderr().is_terminal()
+            {
+                return Err(error);
+            }
+            crate::interface::choose_sessions(conflict.0)?
+                .map(|choice| submit(Some(choice)))
+                .transpose()
+        }
+    }
+}
+
+pub fn select(paths: &Paths, node: &str, persist: bool, sessions: Option<Sessions>) -> Result<()> {
+    let value = route(paths, node, persist, sessions)?.context(text().selection_cancelled)?;
+    write_json(&mut io::stdout().lock(), &value)
 }
 
 pub fn refresh(paths: &Paths) -> Result<()> {
-    post(paths, "/v1/refresh", json!({}))
+    let value = post(paths, "/v1/refresh", json!({}))?;
+    write_json(&mut io::stdout().lock(), &value)
 }
 
 pub fn events(paths: &Paths) -> Result<()> {

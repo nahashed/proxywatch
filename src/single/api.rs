@@ -93,7 +93,11 @@ impl Api {
     pub fn launch(&self, config: &Value) -> Result<Child> {
         self.command(Some(config))?
             .args(["run", "-format", "json", "-config", "stdin:"])
-            .stdout(Stdio::null())
+            .stdout(if config["log"]["access"] == "" {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .spawn()
             .context(message!(start_xray))
     }

@@ -67,6 +67,7 @@ pub(super) fn measure(
 
 #[derive(Default)]
 pub(super) struct Pool {
+    pub sessions: crate::relay::Sessions,
     pub single: Option<Single>,
     // Keep independent nodes usable if one unsupported profile prevents a combined start.
     fallback: bool,
@@ -90,9 +91,13 @@ impl Pool {
         if !changed && self.single.as_mut().is_some_and(Single::alive) {
             return false;
         }
+        let live = self.sessions.counts();
         let allowed: Vec<_> = nodes
             .iter()
-            .filter(|n| settings.allows_node(&n.name))
+            .filter(|n| {
+                settings.allows_node(&n.name)
+                    || live.contains_key(&n.name) && !settings.excluded_nodes.contains(&n.name)
+            })
             .cloned()
             .collect();
         let nodes = allowed.as_slice();
@@ -105,7 +110,7 @@ impl Pool {
             reset = true;
         }
         if !nodes.is_empty() {
-            match Single::start(paths, settings, nodes) {
+            match Single::tracked(paths, settings, nodes, self.sessions.clone()) {
                 Ok(engine) => {
                     reset |= self.fallback;
                     self.fallback = false;

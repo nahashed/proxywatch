@@ -1,5 +1,7 @@
+mod sessions;
 use crate::runtime_text::message;
 use anyhow::{Context, Result, ensure};
+pub(crate) use sessions::{Choice, SelectionError, Sessions};
 use std::{
     io,
     net::{IpAddr, SocketAddr, TcpListener},
@@ -38,6 +40,7 @@ enum Protocol {
 }
 
 struct Slot {
+    name: String,
     route: Route,
     clients: watch::Sender<()>,
 }
@@ -78,6 +81,7 @@ impl Retired {
 }
 
 pub struct Relay {
+    pub sessions: Sessions,
     route: watch::Sender<Option<Slot>>,
     runtime: Handle,
     stop: Option<oneshot::Sender<()>>,
@@ -88,6 +92,7 @@ async fn serve(
     listener: TcpListener,
     protocol: Protocol,
     mut route: watch::Receiver<Option<Slot>>,
+    sessions: Sessions,
     activated: bool,
 ) -> io::Result<()> {
     // Keep the connection that triggered activation queued until the first
@@ -108,15 +113,17 @@ async fn serve(
                         Protocol::Socks => slot.route.socks,
                         Protocol::Mixed => slot.route.mixed,
                     }?;
-                    Some((endpoint, slot.clients.subscribe()))
+                    Some((endpoint, slot.clients.subscribe(),sessions.register(&slot.name)))
                 });
-                if let Some((endpoint, mut lease)) = selected {
+                if let Some((endpoint, mut lease,(ticket, expiry))) = selected {
                     clients.spawn(async move {
                         tokio::select! {
                             biased;
+                            _ = sessions::cancelled(expiry) => Ok(()),
                             _ = lease.changed() => Ok(()),
                             result = async {
                                 let mut upstream = TcpStream::connect(endpoint).await?;
+                                ticket.connect(match protocol {Protocol::Http=>"http",Protocol::Mixed=>"mixed",Protocol::Socks=>"socks"},upstream.local_addr()?.port());
                                 copy_bidirectional(&mut client, &mut upstream).await?;
                                 io::Result::Ok(())
                             } => result,
@@ -183,10 +190,12 @@ impl Relay {
         let handle = runtime.handle().clone();
         let (route, changes) = watch::channel(None);
         let (stop, stopped) = oneshot::channel();
+        let sessions = Sessions::default();
+        let registry = sessions.clone();
         let worker = thread::Builder::new().name("proxywatch-relay".into()).spawn(move || runtime.block_on(async move {
             let mut servers = JoinSet::new();
             for (listener, protocol, activated) in listeners {
-                servers.spawn(serve(listener,protocol,changes.clone(),activated));
+                servers.spawn(serve(listener,protocol,changes.clone(),registry.clone(),activated));
             }
             tokio::select! {
                 _ = stopped => Ok(()),
@@ -195,6 +204,7 @@ impl Relay {
         }))?;
         Ok(Self {
             route,
+            sessions,
             runtime: handle,
             stop: Some(stop),
             worker: Some(worker),
@@ -202,11 +212,16 @@ impl Relay {
     }
 
     pub fn set(&self, route: Option<Route>) -> Result<Option<Retired>> {
+        self.set_named(route, "")
+    }
+
+    pub fn set_named(&self, route: Option<Route>, name: &str) -> Result<Option<Retired>> {
         ensure!(
             !self.worker.as_ref().is_some_and(|w| w.is_finished()),
             message!(listeners_stopped)
         );
         let slot = route.map(|route| Slot {
+            name: name.into(),
             route,
             clients: watch::channel(()).0,
         });

@@ -51,7 +51,10 @@ fn template(command: &str) -> String {
         "" | "help" => help.push_str(&format!(" [{}]", labels.command_value)),
         "configure" => help.push_str(" --stdin [--merge]"),
         "status" => help.push_str(" --json"),
-        "select" => help.push_str(&format!(" <{}|auto> [--persist]", labels.node_value)),
+        "select" => help.push_str(&format!(
+            " <{}|auto> [--persist] [--keep-sessions | --close-sessions]",
+            labels.node_value
+        )),
         _ => {}
     }
     help.push_str("\n\n");
@@ -106,6 +109,10 @@ enum Command {
         node: String,
         #[arg(long, help = text().persist)]
         persist: bool,
+        #[arg(long, conflicts_with = "close_sessions", help = text().keep_sessions)]
+        keep_sessions: bool,
+        #[arg(long, help = text().close_sessions)]
+        close_sessions: bool,
     },
     #[command(about = text().refresh, help_template = template("refresh"))]
     Refresh,
@@ -157,7 +164,11 @@ fn main() -> ExitCode {
     match execute(arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{}: {error}", text().error);
+            if error.is::<api::client::SessionConflict>() {
+                eprintln!("{error}");
+            } else {
+                eprintln!("{}: {error}", text().error);
+            }
             ExitCode::FAILURE
         }
     }
@@ -183,11 +194,27 @@ fn execute(arguments: Arguments) -> Result<()> {
         Command::Configure { merge, .. } => {
             automation::configure(&writable_paths()?, std::io::stdin().lock(), merge)
         }
-        Command::Select { node, persist } => api::client::select(
-            &storage::Paths::resolve(arguments.directory)?,
-            &node,
+        Command::Select {
+            node,
             persist,
-        ),
+            keep_sessions,
+            close_sessions,
+        } => {
+            use api::client::Sessions;
+            let sessions = if keep_sessions {
+                Some(Sessions::Keep)
+            } else if close_sessions {
+                Some(Sessions::Close)
+            } else {
+                None
+            };
+            api::client::select(
+                &storage::Paths::resolve(arguments.directory)?,
+                &node,
+                persist,
+                sessions,
+            )
+        }
         Command::Refresh => api::client::refresh(&storage::Paths::resolve(arguments.directory)?),
         Command::Events => api::client::events(&storage::Paths::resolve(arguments.directory)?),
         Command::Stop => {

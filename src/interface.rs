@@ -39,6 +39,25 @@ macro_rules! tui {
 
 mod routing_menu;
 
+pub fn choose_sessions(count: u64) -> Result<Option<crate::api::client::Sessions>> {
+    use crate::api::client::Sessions;
+    let language = crate::i18n::language();
+    let choice = Select::with_theme(&ColorfulTheme::default())
+        .with_prompt(tui!(language, sessions_question, count))
+        .items([
+            tui!(language, keep_sessions),
+            tui!(language, close_sessions),
+            tui!(language, cancel_route),
+        ])
+        .default(0)
+        .interact_on_opt(&Term::stderr())?;
+    Ok(match choice {
+        Some(0) => Some(Sessions::Keep),
+        Some(1) => Some(Sessions::Close),
+        _ => None,
+    })
+}
+
 pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
     let terminal = Term::stderr();
     let mut ui = Interface {
@@ -89,6 +108,10 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
             }
             actions.push(tui!(ui.language, resolve_ports));
         }
+        let route_index = actions.len();
+        if running && settings.api.listen.is_some() {
+            actions.push(tui!(ui.language, select_route));
+        }
         let control_index = actions.len();
         if running {
             actions.push(tui!(ui.language, stop_monitor));
@@ -122,6 +145,9 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
                     }
                     PortAction::Back | PortAction::Applied => (),
                 }
+            }
+            Some(index) if index == route_index && index != control_index => {
+                ui.select_route(paths, &settings, &state)?;
             }
             Some(index) if index == control_index && index != close_index => {
                 if running {
@@ -429,6 +455,25 @@ impl Interface {
             self.line(&tui!(self.language, invalid_settings, error))?;
             self.pause()?;
             return Ok(false);
+        }
+        if let Some(expected) = previous
+            && settings.fixed_node != expected.fixed_node
+            && crate::stop::running(paths)?
+        {
+            let mut route_only = expected.clone();
+            route_only.fixed_node.clone_from(&settings.fixed_node);
+            if route_only == *settings {
+                return self.apply_route(
+                    paths,
+                    expected,
+                    settings.fixed_node.as_deref().unwrap_or("auto"),
+                );
+            }
+            if settings.fixed_node.is_some() {
+                self.line(tui!(self.language, save_separately))?;
+                self.pause()?;
+                return Ok(false);
+            }
         }
         let service = UserService::installed(paths.directory(), self.explicit_directory);
         if service
@@ -1708,13 +1753,74 @@ impl Interface {
         Ok(())
     }
 
+    fn apply_route(&self, paths: &Paths, expected: &Settings, node: &str) -> Result<bool> {
+        if paths.load_settings()? != *expected {
+            self.line(tui!(self.language, draft_changed))?;
+            self.pause()?;
+            return Ok(false);
+        }
+        match crate::api::client::route(paths, node, true, None) {
+            Ok(Some(_)) => {
+                self.line(tui!(self.language, route_saved))?;
+                self.pause()?;
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(error) => {
+                self.line(&error.to_string())?;
+                self.pause()?;
+                Ok(false)
+            }
+        }
+    }
+
+    fn sessions_label(&self, state: &State, name: &str) -> String {
+        let count = state.active_sessions.get(name).copied().unwrap_or_default();
+        tui!(self.language, active_sessions, count)
+    }
+
+    fn select_route(&self, paths: &Paths, settings: &Settings, state: &State) -> Result<()> {
+        // A pinned route may leave the other nodes out of the health snapshot.
+        let mut names: Vec<String> = match crate::monitor::cached_subscription(paths, settings)? {
+            Some(data) => data.nodes.into_iter().map(|node| node.name).collect(),
+            None => state.nodes.keys().cloned().collect(),
+        };
+        names.retain(|name| name != "auto" && !settings.excluded_nodes.contains(name));
+        let mut choices = vec![tui!(self.language, auto_route).to_owned()];
+        choices.extend(names.iter().map(|name| {
+            format!(
+                "{} · {}",
+                display_text(name),
+                self.sessions_label(state, name)
+            )
+        }));
+        choices.push(tui!(self.language, back).to_owned());
+        let default = names
+            .iter()
+            .position(|name| settings.fixed_node.as_ref() == Some(name))
+            .map_or(0, |i| i + 1);
+        let node = match self.select(tui!(self.language, select_and_save), &choices, default)? {
+            Some(0) => "auto",
+            Some(i) if i <= names.len() => &names[i - 1],
+            _ => return Ok(()),
+        };
+        self.apply_route(paths, settings, node)?;
+        Ok(())
+    }
+
     fn nodes(&self, state: &State) -> Result<()> {
-        if state.nodes.is_empty() {
+        let mut entries: Vec<_> = state.nodes.iter().collect();
+        let unknown = crate::storage::NodeHealth::default();
+        for (name, count) in &state.active_sessions {
+            if *count > 0 && !state.nodes.contains_key(name) {
+                entries.push((name, &unknown));
+            }
+        }
+        if entries.is_empty() {
             self.screen(tui!(self.language, nodes))?;
             self.line(tui!(self.language, no_probes))?;
             return self.pause();
         }
-        let entries: Vec<_> = state.nodes.iter().collect();
         let mut choices: Vec<_> = entries
             .iter()
             .enumerate()
@@ -1724,7 +1830,12 @@ impl Interface {
                     Some(false) => "−",
                     None => "?",
                 };
-                format!("{}  {indicator} {}", index + 1, display_text(name))
+                format!(
+                    "{}  {indicator} {} · {}",
+                    index + 1,
+                    display_text(name),
+                    self.sessions_label(state, name)
+                )
             })
             .collect();
         choices.push(tui!(self.language, back).into());
@@ -1748,6 +1859,7 @@ impl Interface {
                 None => tui!(self.language, unchecked),
             };
             self.line(&tui!(self.language, node_status, status))?;
+            self.line(&self.sessions_label(state, name))?;
             if state.active.as_ref() == Some(name) {
                 self.line(tui!(self.language, active_route))?;
             }

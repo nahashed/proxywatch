@@ -452,6 +452,7 @@ pub struct ServiceState {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    pub active_sessions: BTreeMap<String, usize>,
     pub paused: bool,
     pub webhooks: crate::webhooks::Queue,
     pub endpoints: Vec<serde_json::Value>,

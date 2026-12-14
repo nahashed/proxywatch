@@ -198,12 +198,11 @@ struct Current<E> {
 }
 
 fn can_drain(node: &Node, inventory: &[Node], settings: &Settings, state: &State) -> bool {
-    settings.allows_node(&node.name)
+    !settings.excluded_nodes.contains(&node.name)
         && inventory.contains(node)
-        && state
-            .nodes
-            .get(&node.name)
-            .is_some_and(|health| health.available == Some(true))
+        // A previous pin may have removed this node from the health scan.
+        // Only an observed failure revokes a drain for an unchanged profile.
+        && state.nodes.get(&node.name).is_none_or(|health|health.available!=Some(false))
 }
 
 struct Round<'a> {
@@ -627,7 +626,7 @@ pub fn run(paths: &Paths) -> Result<()> {
         let _ = stop_wake.try_send(());
     })?;
     let server = crate::api::Server::start(paths, &settings, wake.clone())?;
-    let mut controls = control::Control::default();
+    let notifier = wake.clone();
     let interrupted = Arc::clone(&stop);
     ctrlc::set_handler(move || {
         interrupted.store(true, Ordering::Relaxed);
@@ -640,8 +639,11 @@ pub fn run(paths: &Paths) -> Result<()> {
         settings.socks_port,
         settings.mixed_port,
     )?;
+    relay.sessions.notify(notifier);
+    let mut controls = control::Control::new(relay.sessions.clone());
     serde_json::to_writer(&lock, &(settings.listen_address, settings.ports()))?;
     let mut state = paths.load_state()?;
+    state.active_sessions.clear();
     // The first refresh can take time. Do not advertise a previous route outside the new policy.
     state.nodes.retain(|name, _| settings.allows_node(name));
     state.preferred = state.preferred.filter(|name| settings.allows_node(name));
@@ -722,10 +724,13 @@ pub fn run(paths: &Paths) -> Result<()> {
     let mut refresh = Instant::now();
     let mut active: Option<Current<Session>> = None;
     let mut pool = Pool::default();
+    pool.sessions = relay.sessions.clone();
     let mut inventory_changed = true;
     let mut draining: Vec<(Node, Drain)> = Vec::new();
     let drain_timeout = Duration::from_secs(settings.drain_seconds);
     let mut previously_failed_refresh = false;
+    let mut next_snapshot = Instant::now();
+    let mut snapshot_pending = false;
     // Both a main and a service override failure invalidate the shared engine.
     macro_rules! restart {
         () => {{
@@ -753,6 +758,16 @@ pub fn run(paths: &Paths) -> Result<()> {
             match controls.command(command, paths, &mut settings, &mut state, inventory(&data)) {
                 Action::Refresh => refresh = Instant::now(),
                 Action::Rescan => {
+                    // Detach before the pin filters the previous node from the round.
+                    // Each client already has the deadline chosen by the caller.
+                    if let Some(pin) = settings.fixed_node.as_ref()
+                        && active.as_ref().is_some_and(|a| a.node.name != *pin)
+                        && let Some(current) = active.take()
+                        && let Some(retired) = relay.set(None)?
+                        && let Some(task) = retired.drain(current.engine, drain_timeout)
+                    {
+                        draining.push((current.node, task));
+                    }
                     probes.active = Instant::now();
                     probes.reserves = probes.active;
                     inventory_changed = true;
@@ -888,7 +903,10 @@ pub fn run(paths: &Paths) -> Result<()> {
                         api_failure = true;
                         return Err(error);
                     }
-                    let retired = relay.set(engine.map(|engine| engine.route))?;
+                    let retired = relay.set_named(
+                        engine.map(|engine| engine.route),
+                        engine.map_or("", |e| &e.node.name),
+                    )?;
                     if let (Some(current), Some(retired)) = (previous, retired)
                         && let Some(task) = retired.drain(current.engine, drain_timeout)
                     {
@@ -981,6 +999,18 @@ pub fn run(paths: &Paths) -> Result<()> {
                 paths.save_state(&mut state)?;
             }
             controls.probe(&settings, &pool, inventory(&data));
+            // Coalesce client churn so a busy proxy cannot turn every accept into a SQLite write.
+            if Instant::now() >= next_snapshot {
+                let live = relay.sessions.counts();
+                if live != state.active_sessions {
+                    state.active_sessions = live;
+                    paths.save_state(&mut state)?;
+                }
+                next_snapshot = Instant::now() + Duration::from_millis(200);
+                snapshot_pending = false;
+            } else {
+                snapshot_pending = true;
+            }
             server.update(&state, inventory(&data));
         }
         // Return to the primary deadlines between diagnostic requests, even if several are overdue.
@@ -994,6 +1024,9 @@ pub fn run(paths: &Paths) -> Result<()> {
         }
         if !stop.load(Ordering::Relaxed) {
             let mut next = probes.next_round().min(refresh);
+            if snapshot_pending {
+                next = next.min(next_snapshot);
+            }
             if let Some(service) = services.next() {
                 next = next.min(service);
             }
@@ -1018,6 +1051,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     }
     relay.set(None)?;
     drop(draining);
+    state.active_sessions.clear();
     state.status = "stopped".into();
     state.paused = false;
     state.updated_at = now()?;

@@ -5,6 +5,16 @@ macro_rules! tui_en {
     (nodes) => { "Nodes" };
     (history) => { "Event history" };
     (settings) => { "Settings" };
+    (select_route) => { "Select a node" };
+    (select_and_save) => { "Select and save the main route" };
+    (auto_route) => { "Automatic selection" };
+    (active_sessions) => { "Open connections · {}" };
+    (sessions_question) => { "Open connections on other nodes · {}. What should happen to them?" };
+    (keep_sessions) => { "Keep until the drain timeout" };
+    (close_sessions) => { "Close immediately" };
+    (cancel_route) => { "Cancel selection" };
+    (save_separately) => { "Save other settings first, then select a node from the main menu." };
+    (route_saved) => { "Route selection saved." };
     (stop_monitor) => { "Stop Proxywatch" };
     (confirm_stop) => { "Stop Proxywatch and close its local proxy ports?" };
     (start_service) => { "Start the Proxywatch service" };

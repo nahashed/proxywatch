@@ -41,6 +41,7 @@ struct RouteRequest {
     node: String,
     #[serde(default)]
     persist: bool,
+    sessions: Option<crate::relay::Choice>,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +60,7 @@ struct Check {
 
 #[derive(Default)]
 pub(super) struct Control {
+    sessions: crate::relay::Sessions,
     pause: Option<(String, Option<String>)>,
     check: Option<Check>,
 }
@@ -88,6 +90,12 @@ fn allowed(settings: &Settings, nodes: &[Node], name: &str) -> bool {
 }
 
 impl Control {
+    pub fn new(sessions: crate::relay::Sessions) -> Self {
+        Self {
+            sessions,
+            ..Self::default()
+        }
+    }
     pub fn paused_settings(&self, settings: &Settings) -> Option<Settings> {
         let (name, _) = self.pause.as_ref()?;
         let mut frozen = settings.clone();
@@ -128,8 +136,8 @@ impl Control {
                 let _ = cmd.reply.send((202, json!({"accepted":true})));
                 action
             }
-            Err((code, reason)) => {
-                let _ = cmd.reply.send((code, json!({"error":reason})));
+            Err(error) => {
+                let _ = cmd.reply.send(error);
                 Action::None
             }
         }
@@ -143,7 +151,7 @@ impl Control {
         settings: &mut Settings,
         state: &mut State,
         nodes: &[Node],
-    ) -> Result<Action, (u16, &'static str)> {
+    ) -> Result<Action, (u16, Value)> {
         let empty = body == json!({});
         match path {
             "/v1/refresh" if empty => Ok(Action::Refresh),
@@ -153,7 +161,7 @@ impl Control {
                         .active
                         .clone()
                         .filter(|_| state.status == "healthy" || state.status == "degraded")
-                        .ok_or((409, "no_route"))?;
+                        .ok_or((409, json!({"error":"no_route"})))?;
                     self.pause = Some((active, state.preferred.clone()));
                     state.paused = true;
                 }
@@ -171,28 +179,51 @@ impl Control {
                     .strip_prefix("/v1/services/")
                     .and_then(|p| p.strip_suffix("/route"));
                 if path != "/v1/route" && service.is_none() {
-                    return Err((400, "invalid_request"));
+                    return Err((400, json!({"error":"invalid_request"})));
                 }
-                let req: RouteRequest =
-                    serde_json::from_value(body).map_err(|_| (400, "invalid_request"))?;
+                let req: RouteRequest = serde_json::from_value(body)
+                    .map_err(|_| (400, json!({"error":"invalid_request"})))?;
                 let node = (req.node != "auto").then_some(req.node);
                 if node.as_deref().is_some_and(|n| {
                     !allowed(settings, nodes, n) || service.is_some() && !settings.allows_node(n)
                 }) {
-                    return Err((404, "unknown_node"));
+                    return Err((404, json!({"error":"unknown_node"})));
                 }
                 let mut updated = settings.clone();
-                assign(&mut updated, service, node.clone()).ok_or((404, "unknown_service"))?;
-                if req.persist {
-                    paths
-                        .update_settings(|| {
+                assign(&mut updated, service, node.clone())
+                    .ok_or((404, json!({"error":"unknown_service"})))?;
+                let persist = || -> Result<()> {
+                    if req.persist {
+                        paths.update_settings(|| {
                             let mut current = paths.load_settings()?;
-                            assign(&mut current, service, node).ok_or_else(|| {
+                            assign(&mut current, service, node.clone()).ok_or_else(|| {
                                 anyhow::anyhow!(crate::runtime_text::message!(invalid_service))
                             })?;
                             Ok(current)
-                        })
-                        .map_err(|_| (409, "save_failed"))?;
+                        })?;
+                    }
+                    Ok(())
+                };
+                if let Some(name) = &node {
+                    let scope =
+                        service.and_then(|s| settings.services.iter().position(|r| r.name == s));
+                    use crate::relay::SelectionError;
+                    let timeout = std::time::Duration::from_secs(settings.drain_seconds);
+                    self.sessions
+                        .select(name, scope, req.sessions, timeout, persist)
+                        .map_err(|error| match error {
+                            SelectionError::Save => (409, json!({"error":"save_failed"})),
+                            SelectionError::ChoiceRequired(count) => (
+                                409,
+                                json!({
+                                    "error":"sessions_choice_required",
+                                    "active_sessions":count,
+                                    "choices":["keep","close"]
+                                }),
+                            ),
+                        })?;
+                } else {
+                    persist().map_err(|_| (409, json!({"error":"save_failed"})))?;
                 }
                 *settings = updated;
                 if let Some(name) = service {
