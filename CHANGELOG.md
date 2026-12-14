@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.0.1](https://github.com/nahashed/proxywatch/releases/tag/v1.0.1)
+
+- On Linux and Android the managed Xray process now exits when its monitor dies. On macOS the next start verifies the previous child before stopping it. Proxywatch reclaims its recorded socket directory on restart.
+- The menu and JSON status now report a stopped monitor even when the last snapshot was healthy.
+- When a local address is unavailable, the error identifies the address and IP version. Tests now cover Linux ARM64 and macOS alongside Linux x86_64. The service handoff job verifies the Xray checksum.
+- The multi-platform image is now available on [Docker Hub](https://hub.docker.com/r/nahashed/proxywatch) and GHCR with matching digests.
+
 ## [1.0.0](https://github.com/nahashed/proxywatch/releases/tag/v1.0.0)
 
 - Proxywatch 1.0 establishes the settings, machine-readable status and HTTP API v1 contracts for the 1.x series. See the [reference](https://github.com/nahashed/proxywatch/blob/v1.0.0/docs/reference.md) for defaults and compatibility rules.
