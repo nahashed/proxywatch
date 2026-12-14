@@ -128,6 +128,18 @@ impl Snapshot {
 
 fn render(state: &State, switches: u64) -> Bytes {
     let mut out = String::new();
+    writeln!(
+        out,
+        "proxywatch_pacing_admitted_total {}",
+        state.pacing.admitted
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "proxywatch_pacing_delayed_total {}",
+        state.pacing.delayed
+    )
+    .unwrap();
     let mut indexes = BTreeMap::new();
     for (i, (name, health)) in state.nodes.iter().enumerate() {
         let index = i + 1;

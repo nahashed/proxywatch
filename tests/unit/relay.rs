@@ -193,3 +193,100 @@ fn activation_queues_the_first_client_until_selection_then_closes_on_outage() ->
     assert_eq!(second.read(&mut buf)?, 0);
     Ok(())
 }
+
+#[test]
+fn pacing_validates_settings_and_uses_the_first_transport() -> Result<()> {
+    use serde_json::json;
+    let mut settings = crate::storage::Settings {
+        subscription_url: "https://example.invalid/fixture".into(),
+        ..Default::default()
+    };
+    assert!(settings.connection_pacing.is_none());
+    let limits = ConnectionPacing {
+        max_new: 2,
+        window_ms: 100,
+    };
+    for invalid in [
+        ConnectionPacing {
+            max_new: 0,
+            ..limits
+        },
+        ConnectionPacing {
+            window_ms: 0,
+            ..limits
+        },
+    ] {
+        settings.connection_pacing = Some(invalid);
+        assert!(settings.validate().is_err());
+    }
+    settings.connection_pacing = Some(limits);
+    settings.validate()?;
+    let raw = json!({"streamSettings":{"network":"tcp"}});
+    let ws = json!({"streamSettings":{"network":"ws"}});
+    for out in [
+        json!({}),
+        raw.clone(),
+        json!({"streamSettings":{"network":"raw"}}),
+        json!([ws, raw]),
+    ] {
+        assert!(limits.applies_to(&out));
+    }
+    for out in [
+        ws.clone(),
+        json!([raw, ws]),
+        json!({"mux":{"enabled":true}}),
+        json!({"streamSettings":{"network":"hysteria"}}),
+    ] {
+        assert!(!limits.applies_to(&out));
+    }
+    Ok(())
+}
+
+#[test]
+fn listeners_share_a_rolling_window_and_waiters_follow_the_new_route() -> Result<()> {
+    let http = listener()?;
+    let socks = listener()?;
+    let http_address = http.local_addr()?;
+    let socks_address = socks.local_addr()?;
+    let relay = Relay::start(vec![
+        (http, Protocol::Http, false),
+        (socks, Protocol::Socks, false),
+    ])?;
+    let first = listener()?;
+    let next = listener()?;
+    let limit = ConnectionPacing {
+        max_new: 1,
+        window_ms: 280,
+    };
+    relay.set_named(Some(route(&first)?), "first", Some(limit))?;
+    let start = Instant::now();
+    let mut active = connect(http_address, &first)?;
+    let mut waiting = TcpStream::connect_timeout(&socks_address, WAIT)?;
+    waiting.write_all(&[7])?;
+    transfer(&mut active, 5)?;
+    let mut upstream = accept(&first)?;
+    upstream.set_read_timeout(Some(WAIT))?;
+    let mut buf = [0];
+    upstream.read_exact(&mut buf)?;
+    assert_eq!(buf, [7]);
+    assert!(start.elapsed() >= Duration::from_millis(275));
+    let stats = relay.sessions.pacing_stats();
+    assert_eq!((stats.admitted, stats.delayed), (2, 1));
+
+    let slow = ConnectionPacing {
+        window_ms: 60_000,
+        ..limit
+    };
+    relay.set_named(Some(route(&first)?), "slow", Some(slow))?;
+    let _client = connect(http_address, &first)?;
+    let mut pending = TcpStream::connect_timeout(&socks_address, WAIT)?;
+    pending.write_all(&[9])?;
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(relay.sessions.counts().get("slow"), Some(&1));
+    relay.set_named(Some(route(&next)?), "next", Some(slow))?;
+    let mut switched = accept(&next)?;
+    switched.set_read_timeout(Some(WAIT))?;
+    switched.read_exact(&mut buf)?;
+    assert_eq!(buf, [9]);
+    Ok(())
+}

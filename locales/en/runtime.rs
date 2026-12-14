@@ -24,6 +24,7 @@ macro_rules! text {
     (single_restart) => { "Lost the Xray control connection. Restarting the engine." };
     (proxy_auth_required) => { "A non-loopback listener requires a proxy username and password" };
     (invalid_proxy_auth) => { "Use 1 to 255 bytes per credential. Avoid control characters and colons in the username." };
+    (invalid_pacing) => { "Set max_new and window_ms to positive integers" };
     (invalid_drain) => { "Choose a connection timeout between 0 and {} seconds" };
     (no_usable_profiles) => { "The subscription contains no usable nodes" };
     (invalid_agent) => { "User-Agent must contain 1 to 512 printable ASCII characters" };

@@ -91,6 +91,8 @@ In JSON, `listen_address` sets the address and `proxy_auth` contains the shared 
 
 When the preferred node recovers, new connections use it immediately. Existing connections on the healthy backup get up to `drain_seconds` to finish (default 600, range 0–86400). Change **Settings → Xray mode and UDP → Connection drain timeout** or use zero to close them immediately. Failed, excluded or removed nodes and service shutdown bypass this grace period.
 
+Experimental connection pacing is off by default (`connection_pacing: null`). Set `{"connection_pacing":{"max_new":3,"window_ms":1000}}` to admit up to three new TCP connections per rolling second across the HTTP, SOCKS5 and mixed listeners when the main route uses raw TCP without multiplexing. Other connections wait. Each node has its own window. Both values must be positive integers. Pacing happens before Xray chooses a service or a direct route. Prometheus counts admitted connections in `proxywatch_pacing_admitted_total` and the subset that waited in `proxywatch_pacing_delayed_total`.
+
 ### Shared port and SOCKS5 UDP
 
 Under **Settings → Local ports**, choose **HTTP and SOCKS5 on one port**. For example, if you choose port 10810, clients can use either `http://127.0.0.1:10810` or `socks5h://127.0.0.1:10810`. Both use the same route and credentials. You can also keep one or both separate ports. Each enabled listener needs a distinct port number.

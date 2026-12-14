@@ -25,6 +25,7 @@ pub(crate) struct Sessions(Arc<Mutex<Registry>>);
 
 #[derive(Default)]
 struct Registry {
+    pacing: PacingStats,
     next: u64,
     clients: HashMap<u64, Client>,
     wake: Option<SyncSender<()>>,
@@ -81,7 +82,25 @@ pub(super) async fn cancelled(mut expiry: watch::Receiver<Option<Instant>>) {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct PacingStats {
+    pub admitted: u64,
+    pub delayed: u64,
+}
+
 impl Sessions {
+    pub(super) fn record_pacing(&self, delayed: bool) {
+        let mut registry = self.0.lock().unwrap();
+        registry.pacing.admitted = registry.pacing.admitted.saturating_add(1);
+        if delayed {
+            registry.pacing.delayed = registry.pacing.delayed.saturating_add(1);
+        }
+    }
+
+    pub fn pacing_stats(&self) -> PacingStats {
+        self.0.lock().unwrap().pacing
+    }
+
     pub fn notify(&self, wake: SyncSender<()>) {
         self.0.lock().unwrap().wake = Some(wake);
     }

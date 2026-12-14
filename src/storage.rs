@@ -192,6 +192,7 @@ pub struct Settings {
     pub listen_address: IpAddr,
     pub proxy_auth: Option<ProxyAuth>,
     pub drain_seconds: u64,
+    pub connection_pacing: Option<crate::relay::ConnectionPacing>,
     pub http_port: Option<u16>,
     pub socks_port: Option<u16>,
     pub mixed_port: Option<u16>,
@@ -245,6 +246,7 @@ impl Default for Settings {
             listen_address: Ipv4Addr::LOCALHOST.into(),
             proxy_auth: None,
             drain_seconds: 600,
+            connection_pacing: None,
             http_port: Some(10809),
             socks_port: Some(10808),
             mixed_port: None,
@@ -343,6 +345,11 @@ impl Settings {
         ensure!(
             self.proxy_auth.as_ref().is_none_or(ProxyAuth::valid),
             message!(invalid_proxy_auth)
+        );
+        ensure!(
+            self.connection_pacing
+                .is_none_or(|limit| limit.window_ms > 0 && limit.max_new > 0),
+            message!(invalid_pacing)
         );
         ensure!(
             self.drain_seconds <= MAX_DRAIN_SECONDS,
@@ -507,6 +514,8 @@ pub struct ServiceState {
 #[serde(default)]
 pub struct State {
     pub active_sessions: BTreeMap<String, usize>,
+    #[serde(skip)]
+    pub pacing: crate::relay::PacingStats,
     pub paused: bool,
     pub webhooks: crate::webhooks::Queue,
     pub endpoints: Vec<serde_json::Value>,

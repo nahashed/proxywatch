@@ -1,7 +1,9 @@
+mod pacing;
 mod sessions;
 use crate::runtime_text::message;
 use anyhow::{Context, Result, ensure};
-pub(crate) use sessions::{Choice, SelectionError, Sessions};
+pub(crate) use pacing::ConnectionPacing;
+pub(crate) use sessions::{Choice, PacingStats, SelectionError, Sessions};
 use std::{
     io,
     net::{IpAddr, SocketAddr, TcpListener},
@@ -41,6 +43,7 @@ enum Protocol {
 
 struct Slot {
     name: String,
+    pacing: Option<ConnectionPacing>,
     route: Route,
     clients: watch::Sender<()>,
 }
@@ -94,6 +97,7 @@ async fn serve(
     mut route: watch::Receiver<Option<Slot>>,
     sessions: Sessions,
     activated: bool,
+    pacer: pacing::Pacer,
 ) -> io::Result<()> {
     // Keep the connection that triggered activation queued until the first
     // routing decision. During an outage accept and close clients as usual.
@@ -106,15 +110,35 @@ async fn serve(
         tokio::select! {
             accepted = listener.accept() => {
                 let (mut client, _) = accepted?;
-                // Subscribe under the route lock so a swap cannot miss this connection.
-                let selected = route.borrow().as_ref().and_then(|slot| {
-                    let endpoint = match protocol {
-                        Protocol::Http => slot.route.http,
-                        Protocol::Socks => slot.route.socks,
-                        Protocol::Mixed => slot.route.mixed,
-                    }?;
-                    Some((endpoint, slot.clients.subscribe(),sessions.register(&slot.name)))
-                });
+                let mut delayed = false;
+                let selected = loop {
+                    let pacing = route.borrow_and_update().as_ref()
+                        .and_then(|slot| slot.pacing.map(|limit| (slot.name.clone(),limit)));
+                    if let Some((name,limit)) = pacing {
+                        tokio::select! {
+                            biased;
+                            changed = route.changed() => {
+                                if changed.is_err() { return Ok(()); }
+                                continue;
+                            }
+                            _ = pacer.wait(&name,limit,&mut delayed) => {}
+                        }
+                    }
+                    // Subscribe under the route lock so a swap cannot miss this connection.
+                    let current = route.borrow();
+                    if current.has_changed() { continue; }
+                    break current.as_ref().and_then(|slot| {
+                        let endpoint = match protocol {
+                            Protocol::Http => slot.route.http,
+                            Protocol::Socks => slot.route.socks,
+                            Protocol::Mixed => slot.route.mixed,
+                        }?;
+                        if slot.pacing.is_some() {
+                            sessions.record_pacing(delayed);
+                        }
+                        Some((endpoint, slot.clients.subscribe(),sessions.register(&slot.name)))
+                    });
+                };
                 if let Some((endpoint, mut lease,(ticket, expiry))) = selected {
                     clients.spawn(async move {
                         tokio::select! {
@@ -194,8 +218,9 @@ impl Relay {
         let registry = sessions.clone();
         let worker = thread::Builder::new().name("proxywatch-relay".into()).spawn(move || runtime.block_on(async move {
             let mut servers = JoinSet::new();
+            let pacer = pacing::Pacer::default();
             for (listener, protocol, activated) in listeners {
-                servers.spawn(serve(listener,protocol,changes.clone(),registry.clone(),activated));
+                servers.spawn(serve(listener,protocol,changes.clone(),registry.clone(),activated,pacer.clone()));
             }
             tokio::select! {
                 _ = stopped => Ok(()),
@@ -212,16 +237,22 @@ impl Relay {
     }
 
     pub fn set(&self, route: Option<Route>) -> Result<Option<Retired>> {
-        self.set_named(route, "")
+        self.set_named(route, "", None)
     }
 
-    pub fn set_named(&self, route: Option<Route>, name: &str) -> Result<Option<Retired>> {
+    pub fn set_named(
+        &self,
+        route: Option<Route>,
+        name: &str,
+        pacing: Option<ConnectionPacing>,
+    ) -> Result<Option<Retired>> {
         ensure!(
             !self.worker.as_ref().is_some_and(|w| w.is_finished()),
             message!(listeners_stopped)
         );
         let slot = route.map(|route| Slot {
             name: name.into(),
+            pacing,
             route,
             clients: watch::channel(()).0,
         });

@@ -944,6 +944,11 @@ pub fn run(paths: &Paths) -> Result<()> {
                     let retired = relay.set_named(
                         engine.map(|engine| engine.route),
                         engine.map_or("", |e| &e.node.name),
+                        engine.and_then(|e| {
+                            settings
+                                .connection_pacing
+                                .filter(|p| p.applies_to(&e.node.outbound))
+                        }),
                     )?;
                     if let (Some(current), Some(retired)) = (previous, retired)
                         && let Some(task) = retired.drain(current.engine, drain_timeout)
@@ -1055,6 +1060,7 @@ pub fn run(paths: &Paths) -> Result<()> {
             } else {
                 snapshot_pending = true;
             }
+            state.pacing = relay.sessions.pacing_stats();
             server.update(&state, inventory(&data));
         }
         // Return to the primary deadlines between diagnostic requests, even if several are overdue.
