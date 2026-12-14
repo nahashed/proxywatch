@@ -338,6 +338,14 @@ impl Services {
             };
             skipped = 0;
             let client = match target {
+                Target::Node(i)
+                    if state
+                        .nodes
+                        .get(&nodes[i].name)
+                        .is_some_and(|h| h.retry_at.is_some()) =>
+                {
+                    None
+                }
                 Target::Node(i) => match active {
                     Some(session) if session.node == nodes[i] => Some(session.client.clone()),
                     _ => single.and_then(|s| s.client(&nodes[i])),

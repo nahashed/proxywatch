@@ -82,7 +82,7 @@ fn now() -> Result<u64> {
 
 type Probe<T> = Result<T, FailureStage>;
 
-fn observe(health: &mut NodeHealth, result: Probe<u64>, threshold: u32, at: u64) {
+fn observe(health: &mut NodeHealth, result: Probe<u64>, threshold: u32, at: u64, backoff: &[u64]) {
     health.checked_at = at;
     health.failure_stage = result.err();
     let latency = result.ok();
@@ -97,6 +97,19 @@ fn observe(health: &mut NodeHealth, result: Probe<u64>, threshold: u32, at: u64)
         }
         false
     };
+    // Wait for the normal failure threshold before delaying recovery checks.
+    if matches!(
+        health.failure_stage,
+        Some(FailureStage::Handshake | FailureStage::Volume)
+    ) && !backoff.is_empty()
+    {
+        let delay = backoff[health.freezes.min(backoff.len() - 1)];
+        health.retry_at = Some(at.saturating_add(delay));
+        health.freezes = health.freezes.saturating_add(1);
+    } else {
+        health.retry_at = None;
+        health.freezes = 0;
+    }
     if health.available != Some(available) {
         health.available = Some(available);
         health.since = at;
@@ -264,6 +277,7 @@ impl Round<'_> {
                     probe_active(&current.engine),
                     self.threshold,
                     clock()?,
+                    &self.settings.freeze_backoff_seconds,
                 );
                 health.available == Some(true)
             } else {
@@ -288,10 +302,14 @@ impl Round<'_> {
                     .unwrap_or(u64::MAX),
             )
         });
+        let at = clock()?;
         ordered.retain(|node| {
             let health = &state.nodes[&node.name];
             checked.as_ref() != Some(&node.name)
-                && (full || health.available == Some(true) && health.failures > 0)
+                && match health.retry_at {
+                    Some(deadline) => at >= deadline,
+                    None => full || health.available == Some(true) && health.failures > 0,
+                }
         });
         let mut remaining = ordered.as_slice();
         while !remaining.is_empty() {
@@ -321,6 +339,7 @@ impl Round<'_> {
                     measurement.as_ref().map(|m| m.latency).map_err(|e| *e),
                     threshold,
                     clock()?,
+                    &self.settings.freeze_backoff_seconds,
                 );
                 if let Ok(measured) = measurement {
                     if let Some(preferred) = &state.preferred {
@@ -825,6 +844,16 @@ pub fn run(paths: &Paths) -> Result<()> {
                 Ok(mut fresh) => {
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes) {
                         volumes.reset();
+                        if let Some(previous) = &data {
+                            for node in &fresh.nodes {
+                                if !previous.nodes.contains(node)
+                                    && let Some(h) = state.nodes.get_mut(&node.name)
+                                {
+                                    h.retry_at = None;
+                                    h.freezes = 0;
+                                }
+                            }
+                        }
                         inventory_changed = true;
                         probes.reserves = Instant::now();
                     }
@@ -959,7 +988,13 @@ pub fn run(paths: &Paths) -> Result<()> {
                 &mut state,
                 Instant::now(),
             );
-            probes.active = Instant::now() + Duration::from_secs(settings.interval_seconds);
+            let next_retry = state.nodes.values().filter_map(|h| h.retry_at).min();
+            let delay = next_retry.map_or(settings.interval_seconds, |t| {
+                settings
+                    .interval_seconds
+                    .min(t.saturating_sub(state.updated_at))
+            });
+            probes.active = Instant::now() + Duration::from_secs(delay);
             checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
         }
         if !stop.load(Ordering::Relaxed) {
@@ -1007,7 +1042,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 state.webhooks.deliver_one(&settings, proxy, timestamp);
                 paths.save_state(&mut state)?;
             }
-            controls.probe(&settings, &pool, inventory(&data));
+            controls.probe(&settings, &pool, inventory(&data), &state);
             // Coalesce client churn so a busy proxy cannot turn every accept into a SQLite write.
             if Instant::now() >= next_snapshot {
                 let live = relay.sessions.counts();
@@ -1092,6 +1127,32 @@ pub fn run(paths: &Paths) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeze_delays_recovery_only_after_a_confirmed_failure() {
+        let mut health = NodeHealth::default();
+        let mut probe = |result, t| {
+            observe(&mut health, result, 2, t, &[120, 600]);
+            (health.available, health.retry_at)
+        };
+        assert_eq!(probe(Ok(7), 1), (Some(true), None));
+        assert_eq!(probe(Err(FailureStage::Handshake), 2), (Some(true), None));
+        assert_eq!(
+            probe(Err(FailureStage::Handshake), 3),
+            (Some(false), Some(123))
+        );
+        assert_eq!(
+            probe(Err(FailureStage::Volume), 123),
+            (Some(false), Some(723))
+        );
+        assert_eq!(probe(Err(FailureStage::Target), 723), (Some(false), None));
+        assert_eq!(
+            probe(Err(FailureStage::Volume), 724),
+            (Some(false), Some(844))
+        );
+        assert_eq!(probe(Ok(10), 844), (Some(true), None));
+        assert_eq!(health.freezes, 0);
+    }
 
     #[test]
     fn cached_subscription_requires_the_same_url_and_hwid_mode() -> Result<()> {

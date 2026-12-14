@@ -287,7 +287,7 @@ impl Control {
     }
 
     // Run at most one batch per monitor round. Re-check permissions after inventory changes.
-    pub fn probe(&mut self, settings: &Settings, pool: &Pool, nodes: &[Node]) {
+    pub fn probe(&mut self, settings: &Settings, pool: &Pool, nodes: &[Node], state: &State) {
         let Some(mut check) = self.check.take() else {
             return;
         };
@@ -308,6 +308,18 @@ impl Control {
                     .find(|n| n.name == *name && settings.allows_node(name))
             })
             .collect();
+        if batch.iter().any(|n| {
+            state
+                .nodes
+                .get(&n.name)
+                .is_some_and(|h| h.retry_at.is_some())
+        }) {
+            let _ = check
+                .command
+                .reply
+                .send((409, json!({"error":"node_backoff"})));
+            return;
+        }
         if batch.len() != names.len()
             || pool.single.is_none() && crate::routing::requires_single(settings)
         {

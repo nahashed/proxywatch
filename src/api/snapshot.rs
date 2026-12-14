@@ -92,6 +92,7 @@ impl Snapshot {
                     "name": safe_label(name),
                     "tag": tag,
                     "active_sessions":state.active_sessions.get(name).copied().unwrap_or_default(),
+                    "retry_at":health.and_then(|h|h.retry_at),
                     "failure_stage":health.and_then(|h|h.failure_stage),
                     "available": health.and_then(|h| h.available),
                     "latency_ms": health.and_then(|h| h.latency_ms),

@@ -202,6 +202,7 @@ pub struct Settings {
     pub geo_dir: Option<String>,
     pub check_url: String,
     pub control_url: String,
+    pub freeze_backoff_seconds: Vec<u64>,
     pub volume_check: Option<VolumeCheck>,
     pub diagnostic_urls: Vec<DiagnosticResource>,
     pub interval_seconds: u64,
@@ -253,6 +254,7 @@ impl Default for Settings {
             services: Vec::new(),
             geo_dir: None,
             check_url: PRESETS[0].1.into(),
+            freeze_backoff_seconds: vec![120, 600],
             volume_check: None,
             control_url: "https://www.gstatic.com/generate_204".into(),
             diagnostic_urls: Vec::new(),
@@ -359,6 +361,13 @@ impl Settings {
             message!(invalid_device_model)
         );
         crate::subscription::validate_sources(self)?;
+        ensure!(
+            self.freeze_backoff_seconds
+                .iter()
+                .all(|v| (1..=MAX_DIAGNOSTIC_INTERVAL_SECONDS).contains(v))
+                && self.freeze_backoff_seconds.is_sorted(),
+            message!(invalid_backoff)
+        );
         if let Some(check) = &self.volume_check {
             ensure!(
                 check.bytes > 0
@@ -473,6 +482,8 @@ pub enum FailureStage {
 #[serde(default)]
 pub struct NodeHealth {
     pub failure_stage: Option<FailureStage>,
+    pub retry_at: Option<u64>,
+    pub freezes: usize,
     pub upload_bytes: Option<u64>,
     pub download_bytes: Option<u64>,
     pub available: Option<bool>,
