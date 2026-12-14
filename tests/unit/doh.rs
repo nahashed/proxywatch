@@ -190,6 +190,19 @@ fn doh_refresh_switches_live_xray_and_blocks_after_expiry() -> Result<()> {
     let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
         return Ok(());
     };
+    // The second TLS backend listens on ::1. Keep other bind failures visible.
+    if let Err(error) = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) {
+        if error.kind() == std::io::ErrorKind::AddrNotAvailable
+            || matches!(
+                error.raw_os_error(),
+                Some(nix::libc::EAFNOSUPPORT | nix::libc::EPROTONOSUPPORT)
+            )
+        {
+            eprintln!("Skipping live DoH refresh test because IPv6 loopback is unavailable");
+            return Ok(());
+        }
+        return Err(error.into());
+    }
     let dir = tempfile::tempdir()?;
     let paths = Paths::resolve(Some(dir.path().to_owned()))?;
     let settings = Settings {
