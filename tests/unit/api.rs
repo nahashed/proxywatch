@@ -221,7 +221,16 @@ fn tcp_auth_and_metrics_are_isolated() -> Result<()> {
     assert!(tcp(&api, "/v1/status", header)?.starts_with("HTTP/1.1 200"));
     assert!(tcp(&api, "/metrics", header)?.starts_with("HTTP/1.1 404"));
     assert!(tcp(&metrics, "/v1/status", "")?.starts_with("HTTP/1.1 404"));
+    let mut outage = state();
+    let node = outage.nodes.get_mut("Belgium").unwrap();
+    node.failure_stage = Some(crate::storage::FailureStage::Handshake);
+    server.update(&outage, &[]);
     let result = tcp(&metrics, "/metrics", "")?;
+    assert!(result.contains(r#"proxywatch_node_failure_stage{node="1",stage="handshake"} 1"#));
+    assert!(result.contains(r#"proxywatch_node_failure_stage{node="1",stage="volume"} 0"#));
+    server.update(&state(), &[]);
+    let result = tcp(&metrics, "/metrics", "")?;
+    assert!(result.contains(r#"proxywatch_node_failure_stage{node="1",stage="handshake"} 0"#));
     assert!(result.contains("proxywatch_node_latency_ms{node=\"1\"} 23"));
     assert!(result.contains("proxywatch_service_up{service=\"1\",node=\"1\"} 1"));
     for secret in ["canary", "Belgium", "SecretService", "https://"] {

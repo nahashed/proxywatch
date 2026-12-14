@@ -470,6 +470,8 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u64>,
     pub changes: Vec<(String, bool)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub failure_stages: BTreeMap<String, FailureStage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]

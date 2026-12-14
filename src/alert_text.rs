@@ -9,6 +9,10 @@ pub struct AlertText {
     pub unspecified: &'static str,
     pub up: &'static str,
     pub down: &'static str,
+    pub stage_address: &'static str,
+    pub stage_handshake: &'static str,
+    pub stage_volume: &'static str,
+    pub stage_target: &'static str,
     pub node_states: &'static str,
     pub changed_nodes: &'static str,
     pub unnamed: &'static str,
@@ -55,6 +59,18 @@ pub struct AlertText {
     pub compose: &'static str,
     pub tls: &'static str,
     pub delivery: &'static str,
+}
+
+impl AlertText {
+    pub fn failure(&self, stage: crate::storage::FailureStage) -> &'static str {
+        use crate::storage::FailureStage;
+        match stage {
+            FailureStage::Address => self.stage_address,
+            FailureStage::Handshake => self.stage_handshake,
+            FailureStage::Volume => self.stage_volume,
+            FailureStage::Target => self.stage_target,
+        }
+    }
 }
 
 pub fn alerts(language: Language) -> &'static AlertText {

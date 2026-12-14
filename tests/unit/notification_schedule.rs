@@ -28,6 +28,7 @@ fn periodic_summaries_are_rate_limited_across_restarts_and_do_not_catch_up() -> 
         "Z".into(),
         NodeHealth {
             available: Some(false),
+            failure_stage: Some(FailureStage::Address),
             ..Default::default()
         },
     );
@@ -42,6 +43,10 @@ fn periodic_summaries_are_rate_limited_across_restarts_and_do_not_catch_up() -> 
         let durable = paths.load_state()?;
         assert_eq!(durable.notification_attempted_at, Some(100));
         assert_eq!(durable.pending.len(), 1);
+        assert_eq!(
+            durable.pending[0].failure_stages["Z"],
+            FailureStage::Address
+        );
         Ok(())
     })?;
     assert!(paths.load_state()?.pending.is_empty());

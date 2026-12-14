@@ -166,10 +166,14 @@ pub fn from_history(settings: &Settings, entry: &Event) -> Vec<Value> {
     }
     for (name, up) in &entry.changes {
         if let Some(name) = label(Some(name)) {
-            emit(
-                if *up { "node.up" } else { "node.down" },
-                json!({"node":name}),
-            );
+            if *up {
+                emit("node.up", json!({"node":name}));
+            } else {
+                emit(
+                    "node.down",
+                    json!({"node":name,"failure_stage":entry.failure_stages.get(name)}),
+                );
+            }
         }
     }
     events

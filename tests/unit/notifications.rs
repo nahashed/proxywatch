@@ -636,3 +636,76 @@ fn service_changes_render_the_route_and_escape_untrusted_labels() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn saved_failures_render_in_both_channels_and_languages() -> Result<()> {
+    use crate::storage::FailureStage::{Address, Handshake, Target, Volume};
+    let old: Event = serde_json::from_str(r#"{"kind":"nodes","changes":[["A",false]]}"#)?;
+    assert!(old.failure_stages.is_empty());
+    let event = Event {
+        kind: "nodes".into(),
+        total: 4,
+        changes: ["A", "B", "C", "D"].map(|name| (name.into(), false)).into(),
+        failure_stages: [
+            ("A".into(), Address),
+            ("B".into(), Handshake),
+            ("C".into(), Volume),
+            ("D".into(), Target),
+        ]
+        .into(),
+        ..Event::default()
+    };
+    let restored: Event = serde_json::from_slice(&serde_json::to_vec(&event)?)?;
+    let client = Client::builder().no_proxy().build()?;
+    for language in [Language::En, Language::Ru] {
+        let settings = Settings {
+            language,
+            telegram: Some(Telegram {
+                token: "fixture".into(),
+                chat_id: "room".into(),
+            }),
+            smtp: Some(Smtp {
+                host: "example.invalid".into(),
+                port: 465,
+                username: String::new(),
+                password: String::new(),
+                from: "from@example.invalid".into(),
+                to: "to@example.invalid".into(),
+            }),
+            ..Default::default()
+        };
+        let html = RefCell::new(String::new());
+        let plain = RefCell::new(String::new());
+        deliver_with(
+            &settings,
+            &restored,
+            Some(&client),
+            |_, _, alert, _| {
+                html.replace(alert.html());
+                anyhow::bail!("simulate Telegram failure")
+            },
+            |_, alert, _| {
+                plain.replace(alert.text());
+                Ok(())
+            },
+        )?;
+        let text = plain.into_inner();
+        assert_eq!(visible_html(&html.into_inner()), text);
+        assert_eq!(Alert::from_event(&settings, &restored, false)?.text(), text);
+        let words = alerts(language);
+        for (name, reason) in [
+            ("A", words.stage_address),
+            ("B", words.stage_handshake),
+            ("C", words.stage_volume),
+            ("D", words.stage_target),
+        ] {
+            assert!(text.contains(&format!("{name}: {} ({reason})", words.down)));
+        }
+        assert!(
+            !Alert::from_event(&settings, &old, false)?
+                .text()
+                .contains(words.stage_address)
+        );
+    }
+    Ok(())
+}

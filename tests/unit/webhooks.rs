@@ -77,6 +77,7 @@ fn events_publish_route_node_and_service_changes_without_private_panel_data() {
         at: 123,
         kind: "switch".into(),
         from: Some("A".into()),
+        failure_stages: [("A".into(), crate::storage::FailureStage::Volume)].into(),
         to: Some("B".into()),
         changes: vec![
             ("A".into(), false),
@@ -99,6 +100,8 @@ fn events_publish_route_node_and_service_changes_without_private_panel_data() {
     }
     assert_ne!(events[0]["id"], events[1]["id"]);
     assert_eq!(events[1]["data"]["node"], "A");
+    assert_eq!(events[1]["data"]["failure_stage"], "volume");
+    assert!(events[2]["data"].get("failure_stage").is_none());
     entry.changes.clear();
     entry.kind = "service_route".into();
     entry.service = Some("Example".into());

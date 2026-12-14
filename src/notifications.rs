@@ -137,6 +137,15 @@ impl Alert {
     }
 }
 
+pub(crate) fn node_line(words: &AlertText, event: &Event, name: &str, available: bool) -> String {
+    let label = safe_label(name, words.unnamed);
+    if !available && let Some(stage) = event.failure_stages.get(name) {
+        return format!("{label}: {} ({})", words.down, words.failure(*stage));
+    }
+    let status = if available { words.up } else { words.down };
+    format!("{label}: {status}")
+}
+
 fn node_details(words: &AlertText, event: &Event, sections: &mut Vec<Vec<Line>>) {
     let route = if event.kind == "outage" {
         words.stopped.into()
@@ -165,8 +174,18 @@ fn node_details(words: &AlertText, event: &Event, sections: &mut Vec<Vec<Line>>)
         ));
     }
     nodes.push(Line::Field(words.route, route));
-    if event.active.is_some() && event.active_probe == Some(false) {
-        nodes.push(Line::Text(words.route_probe_failed.into()));
+    if let Some(active) = &event.active
+        && event.active_probe == Some(false)
+    {
+        let message = match event.failure_stages.get(active) {
+            Some(stage) => format!(
+                "{} ({}).",
+                words.route_probe_failed.trim_end_matches('.'),
+                words.failure(*stage)
+            ),
+            None => words.route_probe_failed.to_owned(),
+        };
+        nodes.push(Line::Text(message));
     }
     sections.push(nodes);
 
@@ -182,11 +201,7 @@ fn node_details(words: &AlertText, event: &Event, sections: &mut Vec<Vec<Line>>)
         };
         let mut details = vec![Line::Heading(heading)];
         for (name, available) in event.changes.iter().take(5) {
-            let state = if *available { words.up } else { words.down };
-            details.push(Line::Text(format!(
-                "{}: {state}",
-                safe_label(name, words.unnamed)
-            )));
+            details.push(Line::Text(node_line(words, event, name, *available)));
         }
         if event.changes.len() > 5 {
             details.push(Line::Field(

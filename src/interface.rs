@@ -1938,14 +1938,11 @@ impl Interface {
                 let alert = Alert::from_event(settings, event, false)?;
                 self.line(&alert.text())?;
                 for (name, available) in event.changes.iter().skip(5) {
-                    self.line(&format!(
-                        "{}: {}",
-                        display_text(name),
-                        if *available {
-                            tui!(self.language, available)
-                        } else {
-                            tui!(self.language, unavailable)
-                        }
+                    self.line(&crate::notifications::node_line(
+                        crate::alert_text::alerts(self.language),
+                        event,
+                        name,
+                        *available,
                     ))?;
                 }
                 self.pause()?;

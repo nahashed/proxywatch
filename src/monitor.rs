@@ -116,6 +116,17 @@ fn observe(health: &mut NodeHealth, result: Probe<u64>, threshold: u32, at: u64,
     }
 }
 
+fn failure_stages(
+    nodes: &BTreeMap<String, NodeHealth>,
+    changes: &[(String, bool)],
+) -> BTreeMap<String, FailureStage> {
+    // History and delayed notifications must describe the original check.
+    changes
+        .iter()
+        .filter_map(|(name, _)| Some((name.clone(), nodes.get(name)?.failure_stage?)))
+        .collect()
+}
+
 fn record(
     state: &mut State,
     previous_health: &BTreeMap<String, Option<bool>>,
@@ -175,6 +186,7 @@ fn record(
         let notice = if state.pending.is_empty() {
             Event {
                 kind: route_event.unwrap_or("nodes").into(),
+                failure_stages: failure_stages(&state.nodes, &changes),
                 changes: changes.clone(),
                 ..base.clone()
             }
@@ -185,9 +197,10 @@ fn record(
         state.pending.clear();
         state.pending.push(notice);
     }
-    let mut push = |kind: &str, changes| {
+    let mut push = |kind: &str, changes: Vec<(String, bool)>| {
         state.history.push(Event {
             kind: kind.into(),
+            failure_stages: failure_stages(&state.nodes, &changes),
             changes,
             ..base.clone()
         });
@@ -532,6 +545,7 @@ fn node_summary(state: &State, at: u64) -> Event {
         started_at: state.started_at,
         total: state.nodes.len(),
         available: changes.iter().filter(|(_, available)| *available).count(),
+        failure_stages: failure_stages(&state.nodes, &changes),
         changes,
         ..Event::default()
     }

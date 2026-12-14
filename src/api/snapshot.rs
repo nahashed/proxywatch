@@ -1,5 +1,5 @@
 use crate::{
-    storage::State,
+    storage::{FailureStage, State},
     subscription::{Node, SkippedNode},
 };
 use bytes::Bytes;
@@ -149,6 +149,20 @@ fn render(state: &State, switches: u64) -> Bytes {
                 out,
                 "proxywatch_node_up{{node=\"{index}\"}} {}",
                 u8::from(up)
+            )
+            .unwrap();
+        }
+        for stage in [
+            FailureStage::Address,
+            FailureStage::Handshake,
+            FailureStage::Volume,
+            FailureStage::Target,
+        ] {
+            writeln!(
+                out,
+                "proxywatch_node_failure_stage{{node=\"{index}\",stage={}}} {}",
+                json!(stage),
+                u8::from(health.failure_stage == Some(stage))
             )
             .unwrap();
         }
