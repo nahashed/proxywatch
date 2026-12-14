@@ -4,6 +4,10 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 
+fn parse_body(bytes: &[u8], format: Format) -> Result<Subscription> {
+    super::parse_body(bytes, format, EngineMode::Single)
+}
+
 #[test]
 fn links_and_wrapped_lists_support_unicode_and_skip_directives() -> Result<()> {
     let body = "#name: test\r\nhapp://routing/test\r\n://autorouting/test\r\nhy2://fixture@node.test:443#Node+1%20%F0%9F%8C%8D";
@@ -29,7 +33,7 @@ fn links_and_wrapped_lists_support_unicode_and_skip_directives() -> Result<()> {
 }
 
 #[test]
-fn xray_profiles_select_only_the_proxy_and_skip_chains() -> Result<()> {
+fn xray_profiles_select_only_the_proxy_and_skip_missing_dialers() -> Result<()> {
     let mut proxy = convert(&json!({"name":"node","type":"hysteria2","server":"example.invalid","port":443,"password":"sample"}))?.outbound;
     proxy["tag"] = json!("proxy");
     let profile = json!({"remarks":"test","outbounds":[{"protocol":"freedom"},{"protocol":"unknown"},proxy],
@@ -113,5 +117,99 @@ fn encoded_panel_links_never_become_nodes_or_expose_credentials() -> Result<()> 
     assert_eq!(result.nodes.len(), 1);
     assert_eq!(result.nodes[0].name, "Node");
     assert_eq!(result.skipped.len(), 1);
+    Ok(())
+}
+
+fn hop(tag: &str, port: u16, via: Option<&str>) -> Value {
+    let mut out = json!({"protocol":"trojan","tag":tag,"settings":{
+        "servers":[{"address":"127.0.0.1","port":port,"password":"fixture"}]
+    },"streamSettings":{"network":"tcp","security":"none"}});
+    if let Some(via) = via {
+        out["streamSettings"]["sockopt"] = json!({"dialerProxy":via});
+    }
+    out
+}
+
+#[test]
+fn chains_are_scoped_to_the_selected_profile_and_revalidated_from_cache() -> Result<()> {
+    let profile = json!({"remarks":"Route","outbounds":[
+        hop("entry",3,None), hop("proxy",1,Some("middle")), hop("middle",2,Some("entry")),
+        {"protocol":"freedom","tag":"ignore-this"}
+    ]});
+    let input = serde_json::to_vec(&profile)?;
+    let mut subscription = parse_body(&input, Format::Auto)?;
+    assert_eq!(subscription.nodes.len(), 1);
+    let node = &subscription.nodes[0];
+    let hops = node.validated_hops(EngineMode::Single)?;
+    assert_eq!(hops.len(), 3);
+    for (index, value) in hops.iter().enumerate() {
+        assert_eq!(value["settings"]["servers"][0]["port"], index + 1);
+        assert!(value.get("tag").is_none());
+        assert!(value["streamSettings"].get("sockopt").is_none());
+    }
+    assert!(crate::config::private_config(node, Some(10809), None).is_err());
+    let disabled = super::parse_body(&input, Format::XrayJson, EngineMode::PerNode)?;
+    assert!(disabled.nodes.is_empty());
+    assert_eq!(disabled.skipped.len(), 1);
+    let temp = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(temp.path().to_owned()))?;
+    let mut settings = Settings::default();
+    let save =
+        |data: &Subscription| paths.write("subscription.json", &json!({"source":"","data":data}));
+    save(&subscription)?;
+    let cached = crate::monitor::cached_subscription(&paths, &settings)?.unwrap();
+    assert!(cached.nodes == subscription.nodes);
+    settings.engine_mode = EngineMode::PerNode;
+    assert!(crate::monitor::cached_subscription(&paths, &settings)?.is_none());
+    settings.engine_mode = EngineMode::Single;
+    subscription.nodes[0].outbound[1]["streamSettings"]["sockopt"] =
+        json!({"dialerProxy":"direct"});
+    save(&subscription)?;
+    assert!(crate::monitor::cached_subscription(&paths, &settings)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn invalid_chains_cannot_inject_dialers_or_weaken_tls() -> Result<()> {
+    let root = hop("proxy", 1, Some("entry"));
+    let entry = hop("entry", 2, None);
+    let mut unsafe_tls = entry.clone();
+    unsafe_tls["streamSettings"] = json!({"security":"tls","tlsSettings":{"allowInsecure":true}});
+    let mut extra = root.clone();
+    extra["streamSettings"]["sockopt"]["mark"] = json!(42);
+    let mut other = entry.clone();
+    other["proxySettings"] = json!({"tag":"direct"});
+    let mut long = vec![root.clone()];
+    for i in 1..=MAX_HOPS {
+        let tag = if i == 1 {
+            "entry".to_owned()
+        } else {
+            i.to_string()
+        };
+        long.push(hop(
+            &tag,
+            2,
+            (i < MAX_HOPS).then(|| (i + 1).to_string()).as_deref(),
+        ));
+    }
+    for outbounds in [
+        json!([root]),
+        json!([root, root, entry]),
+        json!([root, entry, entry]),
+        json!([root, hop("entry", 2, Some("proxy"))]),
+        json!([root, unsafe_tls]),
+        json!([root,{"protocol":"freedom","tag":"entry"}]),
+        json!([extra, entry]),
+        json!([root, other]),
+        json!(long),
+    ] {
+        let data = parse_body(
+            &serde_json::to_vec(&json!({"outbounds":outbounds}))?,
+            Format::XrayJson,
+        )?;
+        assert!(data.nodes.is_empty());
+        assert_eq!(data.skipped.len(), 1);
+        assert!(!serde_json::to_string(&data)?.contains("fixture"));
+    }
     Ok(())
 }

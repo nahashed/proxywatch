@@ -32,7 +32,7 @@ macro_rules! text {
     (duplicate_source) => { "Адрес подписки повторяется" };
     (too_many_sources) => { "Можно добавить до восьми запасных URL" };
     (subscription_format) => { "Ожидается Mihomo YAML, Xray JSON или список ссылок на узлы" };
-    (chained_proxy) => { "Цепочки прокси не поддерживаются" };
+    (chained_proxy) => { "Для цепочки выберите режим single и укажите до восьми корректных прокси" };
     (invalid_share_link) => { "Некорректная ссылка на узел" };
     (vmess_aead_only) => { "Для VMess требуется AEAD с нулевым alterId" };
     (save_settings) => { "Не удалось сохранить настройки Proxywatch" };

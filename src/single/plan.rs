@@ -1,6 +1,6 @@
 use crate::{
     config::inbound,
-    profile::{adapt_udp_hop, validate_outbound},
+    profile::adapt_udp_hop,
     relay::Route,
     runtime_text::message,
     storage::{ProxyAuth, Settings},
@@ -20,6 +20,7 @@ pub(super) struct Probe {
     pub address: SocketAddr,
     pub auth: ProxyAuth,
     pub names: Vec<String>,
+    pub dialers: Vec<String>,
 }
 
 pub(super) type Registry = BTreeMap<String, Probe>;
@@ -30,6 +31,22 @@ pub(super) fn identity(node: &Node) -> Result<(String, Digest)> {
     let hash = digest(&SHA256, &serde_json::to_vec(&canonical)?);
     let short = u32::from_be_bytes(hash.as_ref()[..4].try_into().unwrap());
     Ok((format!("node-{short:08x}"), hash))
+}
+
+pub(super) fn tagged_outbound(
+    hop: &Value,
+    tag: &str,
+    dialer: Option<&String>,
+    binary: &str,
+) -> Value {
+    let mut config = json!({"outbounds":[hop]});
+    adapt_udp_hop(&mut config, binary);
+    let mut outbound = config["outbounds"][0].take();
+    outbound["tag"] = json!(tag);
+    if let Some(dialer) = dialer {
+        outbound["streamSettings"]["sockopt"] = json!({"dialerProxy":dialer});
+    }
+    outbound
 }
 
 fn credentials() -> Result<ProxyAuth> {
@@ -90,22 +107,35 @@ impl Plan {
                 );
                 continue;
             }
-            validate_outbound(&node.outbound)?;
-            let mut config = json!({"outbounds":[node.outbound]});
-            adapt_udp_hop(&mut config, &settings.xray_binary);
-            let mut outbound = config["outbounds"][0].take();
-            outbound["tag"] = json!(tag);
+            let hops = node.validated_hops(settings.engine_mode)?;
+            let dialers = (1..hops.len())
+                .map(|index| format!("hop-{index}-{tag}"))
+                .collect::<Vec<_>>();
+            // Install dependencies before their consumers, including on hot updates.
+            for (index, hop) in hops.iter().enumerate().rev() {
+                let name = if index == 0 {
+                    &tag
+                } else {
+                    &dialers[index - 1]
+                };
+                plan.outbounds.push(tagged_outbound(
+                    hop,
+                    name,
+                    dialers.get(index),
+                    &settings.xray_binary,
+                ));
+            }
             let address = plan.reserve()?;
             let auth = credentials()?;
             let mut probe = inbound("http", address.port(), Some(&auth), false);
             probe["tag"] = json!(format!("probe-{tag}"));
             plan.rules.push(json!({"type":"field","ruleTag":probe["tag"],"inboundTag":[probe["tag"]],"outboundTag":tag}));
             plan.inbounds.push(probe);
-            plan.outbounds.push(outbound);
             plan.registry.insert(
                 tag,
                 Probe {
                     fingerprint,
+                    dialers,
                     auth,
                     address,
                     names: vec![node.name.clone()],

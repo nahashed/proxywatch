@@ -324,7 +324,7 @@ fn from_source(address: &str, settings: &Settings, route: Option<Route>) -> Resu
         status.is_success() || rejected,
         message!(subscription_status, status.as_u16())
     );
-    match parse_response(response, settings.subscription_format) {
+    match parse_response(response, settings) {
         Err(error) if error.is::<PanelNotices>() => {
             let mut panel = error.downcast::<PanelNotices>()?;
             panel.1 = metadata;
@@ -350,7 +350,7 @@ fn from_source(address: &str, settings: &Settings, route: Option<Route>) -> Resu
     }
 }
 
-fn parse_response(response: Download, format: Format) -> Result<Subscription> {
+fn parse_response(response: Download, settings: &Settings) -> Result<Subscription> {
     ensure!(
         response.content_length().unwrap_or(0) <= MAX_BYTES as u64,
         message!(subscription_size)
@@ -360,7 +360,7 @@ fn parse_response(response: Download, format: Format) -> Result<Subscription> {
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| anyhow::anyhow!(message!(read_subscription)))?;
-    formats::parse_body(&body, format)
+    formats::parse_body(&body, settings.subscription_format, settings.engine_mode)
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Subscription> {

@@ -32,7 +32,7 @@ macro_rules! text {
     (duplicate_source) => { "Duplicate subscription URL" };
     (too_many_sources) => { "Use at most eight fallback URLs" };
     (subscription_format) => { "Expected Mihomo YAML, Xray JSON or a list of proxy links" };
-    (chained_proxy) => { "Proxy chains are unsupported" };
+    (chained_proxy) => { "Use single mode and a valid chain of up to eight proxy outbounds" };
     (invalid_share_link) => { "Invalid proxy link" };
     (vmess_aead_only) => { "VMess requires AEAD with alterId set to zero" };
     (save_settings) => { "Could not save the Proxywatch settings" };

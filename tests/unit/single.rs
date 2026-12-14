@@ -427,3 +427,93 @@ fn control_waits_for_xray_to_finish_setting_socket_permissions() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn xray_chain_updates_replace_only_the_dialer_and_keep_service_routes_scoped() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let api = Api::new(&paths, &binary)?;
+    let settings = Settings {
+        xray_binary: binary,
+        proxy_auth: Some(ProxyAuth {
+            username: "a".into(),
+            password: "b".into(),
+        }),
+        services: vec![crate::routing::Service {
+            name: "Example".into(),
+            check_url: "https://service.invalid/".into(),
+            interval_seconds: 60,
+            domains: vec!["domain:service.invalid".into()],
+            own_route: true,
+            fixed_node: None,
+            allow_direct: false,
+        }],
+        ..Default::default()
+    };
+    let origin = TcpListener::bind((LOCAL, 0))?;
+    let spawn = |redirect: SocketAddr, count| -> Result<_> {
+        let listeners = (0..count)
+            .map(|_| crate::engine::reserve_port())
+            .collect::<Result<Vec<_>>>()?;
+        let addresses = listeners.iter().map(|(_, addr)| *addr).collect::<Vec<_>>();
+        let inbounds = addresses
+            .iter()
+            .map(|addr| {
+                json!({
+                    "protocol":"vless","listen":LOCAL,"port":addr.port(),
+                    "settings":{"clients":[{"id":UUID}],"decryption":"none"}
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(listeners);
+        let mut server = Server(api.launch(&json!({
+            "inbounds":inbounds,
+            "outbounds":[{"protocol":"freedom","settings":{
+                "redirect":redirect.to_string(),"finalRules":[{"action":"allow","ip":[LOCAL]}]
+            }}]
+        }))?);
+        let start = Instant::now();
+        while connect(addresses[0]).is_err() {
+            ensure!(
+                server.0.try_wait()?.is_none() && start.elapsed() < TIMEOUT,
+                "test server failed to start"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok((server, addresses))
+    };
+    let (_exit, exits) = spawn(origin.local_addr()?, 1)?;
+    let (_entry, entries) = spawn(exits[0], 2)?;
+    // The advertised exit port cannot reach the test server without its dialer.
+    let chains = entries
+        .iter()
+        .map(|entry| Node {
+            name: "chain".into(),
+            outbound: json!([node("exit", 1).outbound, node("hop", entry.port()).outbound]),
+        })
+        .collect::<Vec<_>>();
+    assert_ne!(tag(&chains[0]), tag(&chains[1]));
+    let mut plan = Plan::prepare(&settings, &chains[..1], &Registry::new())?;
+    let (_, config) = plan.configure(&settings, &api.socket)?;
+    api.check(&config)?;
+    plan.release();
+    let mut engine = Single::start(&paths, &settings, &chains[..1])?;
+    let pid = engine.child.id();
+    let front = engine.route().http.unwrap();
+    for i in [0, 1, 0] {
+        let chain = &chains[i];
+        engine.sync(&settings, std::slice::from_ref(chain))?;
+        assert_eq!(engine.child.id(), pid);
+        assert!(engine.client(&chains[1 - i]).is_none());
+        probe(&engine, chain, &origin)?;
+        engine.select(Some(chain))?;
+        engine.select_service(0, Some(chain), false)?;
+        tunnel(front, &origin)?;
+        tunnel_to(front, "service.invalid:1", &origin)?;
+        assert_eq!(engine.aliases.lock().unwrap().len(), 1);
+    }
+    Ok(())
+}

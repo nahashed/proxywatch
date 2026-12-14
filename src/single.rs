@@ -155,6 +155,13 @@ impl Single {
             let tags: Vec<_> = probes.iter().map(String::as_str).collect();
             self.api.call("rmi", &tags, None)?;
             self.api.call("rmrules", &tags, None)?;
+            // Remove consumers before the dialers shared by their service aliases.
+            let dialers = obsolete
+                .iter()
+                .filter_map(|tag| self.registry.get(*tag))
+                .flat_map(|probe| probe.dialers.iter().map(String::as_str))
+                .collect::<Vec<_>>();
+            obsolete.extend(dialers);
             self.api.call("rmo", &obsolete, None)?;
         }
         for tag in obsolete {
@@ -209,10 +216,15 @@ impl Single {
                 let tag = format!("svc-{index}-{base}");
                 let mut aliases = self.aliases.lock().unwrap();
                 if !aliases.contains_key(&tag) {
-                    let mut config = json!({"outbounds":[node.outbound]});
-                    crate::profile::adapt_udp_hop(&mut config, &self.binary);
-                    config["outbounds"][0]["tag"] = json!(tag);
-                    self.api.call("ado", &[], Some(&config))?;
+                    let hops = node.validated_hops(crate::storage::EngineMode::Single)?;
+                    let outbound = plan::tagged_outbound(
+                        &hops[0],
+                        &tag,
+                        self.registry[&base].dialers.first(),
+                        &self.binary,
+                    );
+                    self.api
+                        .call("ado", &[], Some(&json!({"outbounds":[outbound]})))?;
                     aliases.insert(tag.clone(), base);
                 }
                 self.sessions.target(&tag, Some(index), &node.name);

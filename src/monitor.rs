@@ -73,7 +73,12 @@ pub fn cached_subscription(paths: &Paths, settings: &Settings) -> Result<Option<
             cache.matches(&settings.subscription_url, &settings.subscription_hwid)
                 && cache.options == source_options(settings)
         })
-        .map(|cache| cache.data))
+        .and_then(|mut cache| {
+            cache.data.nodes.retain(|node| {
+                !node.outbound.is_array() || node.validated_hops(settings.engine_mode).is_ok()
+            });
+            (!cache.data.nodes.is_empty()).then_some(cache.data)
+        }))
 }
 
 fn now() -> Result<u64> {
