@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [0.10.0](https://github.com/nahashed/proxywatch/releases/tag/v0.10.0)
+
+- Allow an independent service to use an experimental direct route after its tunnels fail. Choose Xray TLS fragmentation, a local SOCKS server or Linux packet marking. These routes reveal the server’s IP and require explicit opt-in.
+- Inspect the selected route in status, the API, history, webhooks and notifications. Service pins stay strict.
+- Enable TLS fragmentation for a specific node by name. Other nodes keep their existing transport.
+- Back up your settings before saving new fields. Older versions reject unknown settings. The included zapret examples require separate setup and have not been tested with live zapret processes.
+
 ## [0.9.0](https://github.com/nahashed/proxywatch/releases/tag/v0.9.0)
 
 - Install Proxywatch on Linux ARMv7 hard-float with the same command used on ARM64 and x86_64. The installer verifies the matching Xray archive and preserves existing settings.

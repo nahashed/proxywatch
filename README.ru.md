@@ -74,7 +74,7 @@ proxywatch status --json
 
 ### Docker Compose
 
-[Пример Compose](deploy/compose.yaml) запускает `ghcr.io/nahashed/proxywatch:latest` со встроенным Xray на Linux amd64, arm64 и arm/v7. Чтобы закрепить версию, замените `:latest` на `:0.9.0`. Сохраните [настройки в JSON](#cli-для-скриптов-и-агентов) вне репозитория и выполните команды из его корня.
+[Пример Compose](deploy/compose.yaml) запускает `ghcr.io/nahashed/proxywatch:latest` со встроенным Xray на Linux amd64, arm64 и arm/v7. Чтобы закрепить версию, замените `:latest` на `:0.10.0`. Сохраните [настройки в JSON](#cli-для-скриптов-и-агентов) вне репозитория и выполните команды из его корня.
 
 ```sh
 docker compose -f deploy/compose.yaml run --rm -T proxywatch configure --stdin < "$HOME/proxywatch.json"
@@ -165,7 +165,7 @@ printf '%s\n' '{"mixed_port":10810,"http_port":null,"socks_port":null}' | proxyw
 
 Поддерживаются RAW/TCP, WebSocket, HTTPUpgrade, gRPC и XHTTP в совместимых сочетаниях с TLS или REALITY. При использовании VLESS Encryption можно подключаться без TLS или REALITY. Для Hysteria2 доступны Salamander и смена портов.
 
-Настройки версий с 0.1.x по 0.8.x читаются автоматически. Перед откатом восстановите прежний файл настроек, поскольку старые версии отклоняют новые поля.
+Настройки версий с 0.1.x по 0.9.x читаются автоматически. Перед откатом восстановите прежний файл настроек, поскольку старые версии отклоняют новые поля.
 
 ### Обновление подписки и уведомления
 
