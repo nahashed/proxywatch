@@ -60,7 +60,12 @@ docker exec -e "XRAY_SHA256=$checksum" "$id" bash -ec '
 if docker exec "$id" test -f /var/lib/proxywatch-handoff-test/previous-invocation; then
     # Boot the same filesystem with a fresh PID 1, empty /run and no interactive user session.
     docker exec "$id" systemctl poweroff
-    [[ $(docker wait "$id") == 0 ]]
+    # Poweroff in a PID namespace may terminate its init with SIGINT.
+    shutdown=$(docker wait "$id")
+    case "$shutdown" in
+        0|130) ;;
+        *) echo "Unexpected systemd poweroff status: $shutdown" >&2; exit 1 ;;
+    esac
     docker start "$id" >/dev/null
     wait_for_boot
     docker exec -e PROXYWATCH_HANDOFF_TEST=1 "$id" /fixture/handoff verify-boot
