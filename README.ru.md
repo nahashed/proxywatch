@@ -41,6 +41,29 @@ curl -fsSI --noproxy '' --max-time 15 --proxy socks5h://127.0.0.1:10808 https://
 
 Если порт уже занят Xray, см. [Переход с работающего Xray на тех же портах](#переход-с-работающего-xray-на-тех-же-портах).
 
+### OpenWrt (экспериментально)
+
+В архивах Linux для ARM64 и ARMv7 с аппаратной поддержкой операций с плавающей точкой (hard-float) есть скрипт службы `procd`. Сначала установите Xray-core 26.7.28 или новее. Скопируйте в пустой каталог на роутере подходящий архив `linux-aarch64` или `linux-armv7` и файл `SHA256SUMS` из [того же выпуска](https://github.com/nahashed/proxywatch/releases/latest). Выполните команды в этом каталоге от имени root.
+
+```sh
+set -- proxywatch-*-linux-*.tar.gz
+[ "$#" -eq 1 ] && [ -s "$1" ] &&
+  grep -Fx "$(sha256sum "$1")" SHA256SUMS &&
+  tar -xzf "$1" &&
+  cp proxywatch-*/proxywatch /usr/bin/proxywatch &&
+  cp proxywatch-*/deploy/openwrt/proxywatch /etc/init.d/proxywatch
+```
+
+Запустите `proxywatch`, сохраните настройки и откажитесь от запуска в терминале. Служба хранит настройки, кеш подписки и SQLite в `/root/.config/proxywatch`. Если ресурс записи флеш-памяти роутера ограничен, разместите каталог на внешнем накопителе.
+
+```sh
+/etc/init.d/proxywatch enable
+/etc/init.d/proxywatch start
+proxywatch status --json
+```
+
+Для остановки используйте `/etc/init.d/proxywatch stop`. Иначе `procd` перезапустит монитор после его завершения. Для обновления остановите службу, повторите шаги с архивом нового выпуска и снова запустите службу. Сохраните каталог данных.
+
 ### Где установлены команды
 
 - **Linux** использует `/usr/local/bin`. Для установки в этот каталог скрипт при необходимости запрашивает `sudo`. При обновлении он перезапускает активную штатную службу systemd.

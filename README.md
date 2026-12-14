@@ -41,6 +41,29 @@ curl -fsSI --noproxy '' --max-time 15 --proxy socks5h://127.0.0.1:10808 https://
 
 If Xray already occupies a port, see [Reusing ports from an existing Xray](#reusing-ports-from-an-existing-xray).
 
+### OpenWrt (experimental)
+
+The Linux ARM64 and ARMv7 hard-float archives include a `procd` service. Install Xray-core 26.7.28 or newer first. Copy the matching `linux-aarch64` or `linux-armv7` archive and `SHA256SUMS` from the [same release](https://github.com/nahashed/proxywatch/releases/latest) into an empty directory on the router. As root, run these commands there.
+
+```sh
+set -- proxywatch-*-linux-*.tar.gz
+[ "$#" -eq 1 ] && [ -s "$1" ] &&
+  grep -Fx "$(sha256sum "$1")" SHA256SUMS &&
+  tar -xzf "$1" &&
+  cp proxywatch-*/proxywatch /usr/bin/proxywatch &&
+  cp proxywatch-*/deploy/openwrt/proxywatch /etc/init.d/proxywatch
+```
+
+Run `proxywatch`, save the settings and decline starting in the terminal. The service uses `/root/.config/proxywatch` for settings, the subscription cache and SQLite. On routers with limited flash endurance, place this directory on persistent external storage.
+
+```sh
+/etc/init.d/proxywatch enable
+/etc/init.d/proxywatch start
+proxywatch status --json
+```
+
+Use `/etc/init.d/proxywatch stop` to stop the service. Otherwise `procd` restarts the monitor when it exits. To update, stop the service, repeat the archive steps with the new release and start it again. Keep the data directory.
+
 ### Where the commands are installed
 
 - **Linux** uses `/usr/local/bin`. The installer requests `sudo` when needed and restarts the active packaged systemd service on update.

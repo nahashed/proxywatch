@@ -108,6 +108,9 @@ for arch in "${targets[@]}"; do
         install -m 644 "$source_root"/deploy/{proxywatch.service,proxywatch-http.socket,proxywatch-socks.socket} "$stage/$name/deploy/"
         install -m 644 "$source_root/deploy/system/proxywatch.service" "$stage/$name/deploy/system/"
     fi
+    if [[ $platform == linux-aarch64 || $platform == linux-armv7 ]]; then
+        install -D -m 755 "$source_root/deploy/openwrt/proxywatch" "$stage/$name/deploy/openwrt/proxywatch"
+    fi
     install -m 755 "$input/proxywatch-$arch" "$stage/$name/proxywatch"
     install -m 644 "$source_root"/{LICENSE,README.md,README.ru.md,CHANGELOG.md,CHANGELOG.ru.md} "$stage/$name/"
     cp -R -- "$stage/THIRD-PARTY-LICENSES" "$stage/$name/"
