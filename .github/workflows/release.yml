@@ -70,6 +70,7 @@ jobs:
       - name: Test service handoff inside an offline systemd container
         run: |
           curl -fsSLO --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
+          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  Xray-linux-64.zip' | sha256sum --strict -c -
           chmod +x proxywatch-x86_64
           docker buildx build --load -t handoff-test - < tools/systemd.Dockerfile
           tests/handoff-linux.sh handoff-test ./proxywatch-x86_64 Xray-linux-64.zip
