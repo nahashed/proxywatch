@@ -26,7 +26,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
   "fixed_node": null, "excluded_nodes": [], "drain_seconds": 600, "connection_pacing": null,
   "tun": null, "direct_bypass": null, "node_bypass": {},
   "routing": {"default": "proxy", "direct": [], "proxy": [], "block": []},
-  "services": [], "geo_dir": null,
+  "services": [], "geo_dir": null, "geo_update": null,
   "check_url": "https://telegram.org/", "control_url": "https://www.gstatic.com/generate_204",
   "interval_seconds": 30, "reserve_interval_seconds": 900, "failure_threshold": 3,
   "timeout_seconds": 8, "freeze_backoff_seconds": [120, 600],
@@ -48,6 +48,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 - **Service ports.** With `own_route: true`, set `http_port`, `socks_port` or both in `listen` (default `null`). The object requires at least one port in 1–65535. Use distinct ports across all listeners, including the API, metrics and local SOCKS bypass. See the [routing example](routing.md).
 - **Experimental Linux TUN.** `tun` takes `{name, gateway, routes}`. Use an unused interface name, one interface CIDR per address family in `gateway` and explicit non-overlapping network CIDRs of the same families in `routes`. Startup requires access to `/dev/net/tun`, `CAP_NET_ADMIN` for Proxywatch and Xray, a common uplink and no route conflicts. Keep a proxy listener enabled.
 - **Proxywatch updates.** `update_check_hours` sets the interval for direct GitHub checks as a positive whole number of hours. The default `null` disables checks. Apply with `pwch reload`. The `update.available` event includes the release tag in `data.version`. See [install or update](install.md).
+- **Geo data.** `geo_update` defaults to `null`. When enabled, set `interval_hours` to a positive whole number and list one or two unique files under `sources`. Each object needs `file` (`geoip.dat` or `geosite.dat`), `url` and `sha256_url`. Use HTTPS without credentials or fragments. HTTP is allowed only on loopback. The checksum response must be a SHA-256 hex digest or a `sha256sum` entry for that filename. Limits are 256 MiB per file and 64 KiB per checksum response. The default `route` is `proxy`. Use `direct` or `auto` only if direct access is acceptable. See [routing](routing.md) for startup and file permissions.
 - **Notifications.** Choose `summary` or `changes`. Telegram needs `{token, chat_id}` as strings. SMTP needs `{host, port, from, to, username, password}`. Leave both credentials empty for anonymous delivery. Up to 16 webhooks accept `{url, secret, events, route}`. An omitted or empty event list selects all. Delivery defaults to `direct` and can use `proxy`.
 
 ### Reloading settings
@@ -56,7 +57,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 
 You can change routing, services, node pins and exclusions, subscription sources, check URLs and intervals, `volume_check`, backoff, connection pacing, notifications and webhooks while running. A service can change `allow_direct_bypass` when the exit is already configured.
 
-**Restart required** for changes to `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `tun`, `geo_dir`, `direct_bypass` or `xray_binary`. See the [CLI example](automation.md) for handling a rejected reload. Adding, removing or changing a dedicated port or renaming its service requires a restart. The `fields` array in a `restart_required` response includes `services`. Reordering services with unchanged port assignments works with `reload`.
+**Restart required** for changes to `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `tun`, `geo_dir`, `geo_update`, `direct_bypass` or `xray_binary`. See the [CLI example](automation.md) for handling a rejected reload. Adding, removing or changing a dedicated port or renaming its service requires a restart. The `fields` array in a `restart_required` response includes `services`. Reordering services with unchanged port assignments works with `reload`.
 
 ## status --json
 
@@ -74,6 +75,7 @@ The CLI reads the latest saved snapshot even when the daemon is offline. If the 
 }
 ```
 
+- Only the CLI adds `geo_update` for an enabled updater. Its `checked_at` (Unix seconds) and `success` fields are null until a check completes. The interval starts at completion, including after a failed check, and survives restarts. The `restart_required` flag stays true after a file replacement until a new Xray process starts. This field reports pending data and does not trigger a restart.
 - `status` is `unknown`, `starting`, `healthy`, `degraded`, `outage` or `stopped`. Timestamps use Unix seconds. `active_is_preferred` is null if either node is unknown.
 - Service records carry `index`, `available`, `direct`, `direct_bypass` and `checked_at`. Session records carry `index` and `count`, including draining connections. Failure records carry `index` and `stage` (null, `address`, `handshake`, `target` or `volume`). Traffic records carry `index`, `upload_bytes` and `download_bytes` when both counters are available.
 - Indices start at 1 in name order within each inventory. Lists can differ and change. Use the node name from the live API for commands.

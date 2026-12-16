@@ -4,6 +4,7 @@ mod automation;
 mod cli_text;
 mod config;
 mod engine;
+mod geo;
 mod handover;
 mod i18n;
 mod interface;

@@ -1663,6 +1663,16 @@ impl Interface {
         {
             self.line(&tui!(self.language, update_available, tag))?;
         }
+        if settings.geo_update.is_some()
+            && let Some(geo) = &state.geo_update
+        {
+            if geo.success == Some(false) {
+                self.line(tui!(self.language, geo_update_failed))?;
+            }
+            if geo.restart_required {
+                self.line(tui!(self.language, geo_pending))?;
+            }
+        }
         if state.updated_at == 0 {
             self.line(tui!(self.language, no_state))?;
             return Ok(());

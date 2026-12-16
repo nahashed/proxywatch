@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Both fixtures release ephemeral ports for their child processes to bind.
+// Prevent another fixture from claiming a released port during launch.
+static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const WAIT: Duration = Duration::from_secs(15);
 const UUID: &str = "00112233-4455-6677-8899-aabbccddeeff";
 
@@ -163,6 +166,7 @@ fn reload_is_atomic_and_keeps_an_unaffected_tunnel_open() -> Result<()> {
     let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
         return Ok(());
     };
+    let launch_guard = LAUNCH.lock().unwrap();
     let dir = tempfile::tempdir()?;
     let path = dir.path();
     let settings = path.join("settings.json");
@@ -204,6 +208,7 @@ fn reload_is_atomic_and_keeps_an_unaffected_tunnel_open() -> Result<()> {
         Ok(body)
     };
     wait(|| status().is_ok_and(|s| s["status"] == "healthy"))?;
+    drop(launch_guard);
     let (mut client, mut server) = tunnel(port)?;
     let proxy = Client::builder()
         .proxy(Proxy::all(format!("http://127.0.0.1:{port}"))?)
@@ -381,6 +386,7 @@ fn dedicated_service_ports_follow_pins_and_block_rules_across_reorders() -> Resu
     let dir = tempfile::tempdir()?;
     let path = dir.path();
     let settings = path.join("settings.json");
+    let init_guard = LAUNCH.lock().unwrap();
     let (first, _one) = marked_origin("one")?;
     let (second, _two) = marked_origin("two")?;
     let (_a, a) = edge_to(&binary, Some(&first))?;
@@ -439,6 +445,7 @@ fn dedicated_service_ports_follow_pins_and_block_rules_across_reorders() -> Resu
             .timeout(Duration::from_secs(2))
             .build()?)
     };
+    drop(init_guard);
     let http_one = through("http", http, true)?;
     let http_two = through("http", alternate, true)?;
     let socks_two = through("socks5h", socks, true)?;
@@ -544,5 +551,134 @@ fn dedicated_service_ports_follow_pins_and_block_rules_across_reorders() -> Resu
     assert!(via(&socks_two).is_none());
     assert!(cli(path, "stop").output()?.status.success());
     assert!(monitor.0.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn geo_update_keeps_tunnels_and_marks_data_pending_until_xray_restarts() -> Result<()> {
+    use anyhow::Context;
+    use std::os::unix::fs::DirBuilderExt;
+
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let launch_guard = LAUNCH.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let (url, _origin) = origin()?;
+    let (_edge, link) = edge(&binary)?;
+    let source = TcpListener::bind("127.0.0.1:0")?;
+    source.set_nonblocking(true)?;
+    let base = format!("http://{}/private-canary", source.local_addr()?);
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    // A minimal GeoIPList, with a different loopback /32 after publication.
+    let old = b"\x0a\x0e\x0a\x02ZZ\x12\x08\x0a\x04\x7f\x00\x00\x02\x10\x20";
+    let mut next = *old;
+    next[13] = 3;
+    let dir_geo = path.join("geo");
+    fs::DirBuilder::new().mode(0o700).create(&dir_geo)?;
+    let geoip = dir_geo.join("geoip.dat");
+    fs::write(&geoip, old)?;
+    let settings = json!({
+        "manual_links":[link],"xray_binary":binary,"http_port":port,"socks_port":null,
+        "check_url":url,"control_url":url,"interval_seconds":1,"timeout_seconds":3,
+        "freeze_backoff_seconds":[1], "routing":{"block":["geoip:zz"]},
+        "geo_update":{"interval_hours":1,"sources":[{"file":"geoip.dat",
+            "url":format!("{base}/geoip.dat"),"sha256_url":format!("{base}/geoip.dat.sha256sum")}]}
+    });
+    fs::write(path.join("settings.json"), serde_json::to_vec(&settings)?)?;
+    let log = path.join("log");
+    let launch = || -> Result<Process> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)?;
+        Ok(Process(
+            cli(path, "run")
+                .stdout(file.try_clone()?)
+                .stderr(file)
+                .spawn()?,
+        ))
+    };
+    let status = || -> Result<Value> {
+        let output = cli(path, "status").arg("--json").output()?;
+        ensure!(output.status.success());
+        ensure!(!String::from_utf8_lossy(&output.stdout).contains("private-canary"));
+        let record: Value = serde_json::from_slice(&output.stdout)?;
+        assert_ne!(record["geo_update"]["success"], false);
+        Ok(record)
+    };
+    let mut monitor = launch()?;
+    wait(|| status().is_ok_and(|s| s["status"] == "healthy")).with_context(|| {
+        let record = status().unwrap_or_default();
+        format!(
+            "initial Xray start. Process={:?}, state={}, failure={}, errors={}",
+            monitor.0.try_wait(),
+            record["status"],
+            record["failure_stage"][0]["stage"],
+            fs::read_to_string(&log)
+                .map(|s| s.lines().count())
+                .unwrap_or(0)
+        )
+    })?;
+    drop(launch_guard);
+    let (mut client, mut server) = tunnel(port)?;
+    let sum: String = ring::digest::digest(&ring::digest::SHA256, &next)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    for body in [format!("{sum}  geoip.dat\n").into_bytes(), next.to_vec()] {
+        let mut connection = None;
+        wait(|| {
+            connection = source.accept().ok();
+            connection.is_some()
+        })
+        .context("HTTP request through the node")?;
+        let (mut stream, _) = connection.unwrap();
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(WAIT))?;
+        for line in BufReader::new(&stream).lines() {
+            let line = line?;
+            if line.is_empty() {
+                break;
+            }
+            assert!(
+                !line
+                    .to_ascii_lowercase()
+                    .starts_with("proxy-authorization:")
+            );
+        }
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )?;
+        stream.write_all(&body)?;
+    }
+    wait(|| status().is_ok_and(|s| s["geo_update"]["restart_required"] == true))
+        .context("verified data publication")?;
+    let saved = status()?["geo_update"].clone();
+    assert_eq!(saved["success"], true);
+    assert_eq!(fs::read(&geoip)?, next);
+    server.write_all(b"x")?;
+    let mut reply = [0];
+    client.read_exact(&mut reply)?;
+    assert_eq!(reply, *b"x");
+    drop((client, server));
+    assert!(cli(path, "stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+
+    let mut monitor = launch()?;
+    wait(|| {
+        status()
+            .is_ok_and(|s| s["status"] == "healthy" && s["geo_update"]["restart_required"] == false)
+    })
+    .context("Xray start with new data")?;
+    assert_eq!(status()?["geo_update"]["checked_at"], saved["checked_at"]);
+    assert!(source.accept().is_err());
+    assert!(cli(path, "stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+    assert!(!fs::read_to_string(log)?.contains("private-canary"));
     Ok(())
 }

@@ -838,6 +838,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
         timestamp,
     );
     let mut updates = crate::update::Checker::default();
+    let mut geo = crate::geo::Checker::new(paths, &settings, &mut state)?;
     let mut notifications =
         NotificationSchedule::restore(&settings, &mut state, started, timestamp);
     state.status = "starting".into();
@@ -1269,7 +1270,14 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 .as_ref()
                 .filter(|_| state.last_probe == Some(true))
                 .map(|current| &current.engine.client);
-            if updates.poll(&settings, &mut state, now()?) {
+            let geo_changed = geo.poll(
+                &settings,
+                &mut state,
+                now()?,
+                pool.single.as_ref(),
+                active.as_ref().map(|current| &current.node),
+            );
+            if updates.poll(&settings, &mut state, now()?) || geo_changed {
                 checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
             }
             notifications.deliver_due(paths, &mut state, Instant::now(), now()?, |event| {

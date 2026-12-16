@@ -104,3 +104,28 @@ In this example, use `http://127.0.0.1:18081` for the first app and `socks5h://1
 Restart the monitor. Both ports share the main `listen_address` and `proxy_auth`. One service can accept both HTTP and SOCKS5 on distinct available ports. Keep at least one main listener enabled.
 
 The `routing.block` rules run first. All remaining traffic on a dedicated port follows that service regardless of domain or global `proxy` and `direct` rules. Add `domains` to route matching requests from the main listeners through the service too. Omit `fixed_node` for automatic failover. If a pinned node fails, the port waits for recovery. A permitted direct fallback applies to every destination on that service port.
+
+## Update geo data
+
+Automatic downloads are off by default. To use them, add `geo_update` to your settings. The following example uses placeholder URLs. Replace both with HTTPS URLs from a provider you trust. The checksum verifies the downloaded bytes. It cannot detect a compromised provider that publishes a matching checksum.
+
+```json
+{
+  "geo_update": {
+    "sources": [
+      {
+        "file": "geoip.dat",
+        "url": "https://example.invalid/geoip.dat",
+        "sha256_url": "https://example.invalid/geoip.dat.sha256sum"
+      }
+    ],
+    "interval_hours": 24,
+    "route": "proxy"
+  }
+}
+```
+
+1. Configure one source for each required file, `geoip.dat` or `geosite.dat`. By default Proxywatch creates `geo` in the settings directory. To use an existing directory, set `geo_dir` to its absolute path. Use a directory and files owned by the service account. Grant directory write access only to the owner. Use regular files without symbolic or hard links.
+2. Restart Proxywatch. With `proxy` (the default), downloads wait for an active node and use its private probe connection. If you need geo rules on a new installation, download the files before enabling the rules so Xray can start. Choose `direct` to bypass the proxy or `auto` to permit direct fallback if the node is unavailable or the download fails. Both options can reveal the server IP to the source.
+3. Check `pwch status --json`. After a successful check, `geo_update.success` is true. Proxywatch verifies all downloads before replacing each changed file atomically. An unchanged file keeps its existing contents and permissions. A checksum mismatch leaves the previous files in place.
+4. If `geo_update.restart_required` is true, the files will take effect in full when Xray next starts. Proxywatch keeps the existing tunnels open and shows a reminder in the menu. A settings reload alone does not reliably refresh geo data.

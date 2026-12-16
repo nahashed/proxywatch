@@ -63,7 +63,7 @@ impl Single {
         sessions: crate::relay::Sessions,
     ) -> Result<Self> {
         let mut api = Api::new(paths, &settings.xray_binary)?;
-        api.geo_dir = settings.geo_dir.clone();
+        api.geo_dir = crate::geo::directory(paths, settings)?;
         let mut plan = Plan::prepare(settings, nodes, &Registry::new())?;
         let (route, mut config) = plan.configure(settings, &api.socket)?;
         // A later reload can add the first service. Keep the private dispatcher
@@ -310,6 +310,10 @@ impl Single {
         if !tags.is_empty() {
             let _ = self.api.call(command, &tags, None);
         }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     pub fn alive(&mut self) -> bool {

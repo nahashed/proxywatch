@@ -26,6 +26,7 @@ fn restart_fields(old: &Settings, next: &Settings, binary: &str) -> Vec<&'static
         metrics_listen,
         tun,
         geo_dir,
+        geo_update,
         direct_bypass
     );
     // Match by name so a reorder can replace routing without moving a socket.
@@ -146,6 +147,7 @@ impl Change {
         settings
             .validate_for_save()
             .map_err(|e| Rejection::classify(e, Rejection::Invalid))?;
+        crate::geo::check_bootstrap(paths, &settings).map_err(|_| Rejection::Invalid)?;
         settings.xray_binary.clone_from(&old.xray_binary);
         let replacement = Self::prepare_source(paths, old, &settings, pool, active)
             .map_err(|e| Rejection::classify(e, Rejection::Failed))?;

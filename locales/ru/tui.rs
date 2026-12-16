@@ -123,6 +123,8 @@ macro_rules! tui_ru {
     (service_target) => { "URL проверки · {}" };
     (service_interval) => { "Проверка каждые {} с" };
     (service_seconds) => { "Интервал проверки в секундах" };
+    (geo_update_failed) => { "Не удалось обновить геоданные. Проверьте источники, контрольные суммы SHA-256 и права на каталог." };
+    (geo_pending) => { "Новые геоданные вступят в силу при следующем запуске Xray." };
     (update_available) => { "Доступна версия Proxywatch {}. Для обновления выполните pwch update." };
     (service_route) => { "Маршрут сервиса" };
     (service_domains) => { "Домены сервиса" };

@@ -211,10 +211,16 @@ impl<'a> Matches<'a> {
         for (needed, name) in [(geosite, "geosite.dat"), (geoip, "geoip.dat")] {
             if needed {
                 ensure!(
-                    settings.geo_dir.as_deref().is_some_and(|dir| {
-                        let path = Path::new(dir).join(name);
-                        path.is_absolute() && path.is_file() && std::fs::File::open(path).is_ok()
-                    }),
+                    settings
+                        .geo_update
+                        .as_ref()
+                        .is_some_and(|config| config.supplies(name))
+                        || settings.geo_dir.as_deref().is_some_and(|dir| {
+                            let path = Path::new(dir).join(name);
+                            path.is_absolute()
+                                && path.is_file()
+                                && std::fs::File::open(path).is_ok()
+                        }),
                     message!(invalid_geo_dir)
                 );
             }

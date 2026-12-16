@@ -220,6 +220,7 @@ pub struct Settings {
     pub routing: crate::routing::Routing,
     pub services: Vec<crate::routing::Service>,
     pub geo_dir: Option<String>,
+    pub geo_update: Option<crate::geo::Config>,
     pub check_url: String,
     pub control_url: String,
     pub freeze_backoff_seconds: Vec<u64>,
@@ -280,6 +281,7 @@ impl Default for Settings {
             routing: crate::routing::Routing::default(),
             services: Vec::new(),
             geo_dir: None,
+            geo_update: None,
             check_url: PRESETS[0].1.into(),
             freeze_backoff_seconds: vec![120, 600],
             volume_check: None,
@@ -357,6 +359,9 @@ impl Settings {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(config) = &self.geo_update {
+            config.validate()?;
+        }
         crate::api::validate(self)?;
         crate::webhooks::validate(self)?;
         ensure!(
@@ -582,6 +587,7 @@ pub struct ServiceState {
 #[serde(default)]
 pub struct State {
     pub update: crate::update::Watch,
+    pub geo_update: Option<crate::geo::Watch>,
     pub active_sessions: BTreeMap<String, usize>,
     #[serde(skip)]
     pub pacing: crate::relay::PacingStats,
@@ -703,6 +709,7 @@ impl Paths {
         start: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         self.validate_settings(settings)?;
+        crate::geo::check_bootstrap(self, settings)?;
         let _guard = self.lock_settings()?;
         let path = self.directory.join("settings.json");
         ensure!(
@@ -739,6 +746,7 @@ impl Paths {
     }
     fn write_settings(&self, settings: &Settings) -> Result<()> {
         self.validate_settings(settings)?;
+        crate::geo::check_bootstrap(self, settings)?;
         self.persist_settings(settings)
     }
 

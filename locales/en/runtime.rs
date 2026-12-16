@@ -34,6 +34,10 @@ macro_rules! text {
     (invalid_service_domains) => { "An independent route requires domain rules or a dedicated port. Direct access is available only for independent routes." };
     (invalid_service_listen) => { "A dedicated service listener requires an independent route and at least one HTTP or SOCKS5 port." };
     (conflicting_pins) => { "A service is pinned to a different node. Select the same node for both routes or set one route to automatic." };
+    (geo_directory) => { "Use a geo directory owned by the service account with write access restricted to its owner. Use regular files owned by the same account without symbolic or hard links." };
+    (geo_bootstrap) => { "Download the geo files before enabling rules that use them. A proxy-only update requires a running Xray." };
+    (invalid_geo_update) => { "Use one source per file (geoip.dat or geosite.dat) and HTTPS URLs without credentials or fragments. HTTP is allowed only on loopback." };
+    (geo_update_failed) => { "Could not update geo data. Check the sources, SHA-256 checksums and directory permissions." };
     (invalid_geo_dir) => { "Choose an absolute path to the folder containing the required geoip.dat or geosite.dat file" };
 
     (routing_blocked) => { "Xray could not start. Proxywatch has paused forwarding and will retry at the next check." };

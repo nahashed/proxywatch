@@ -123,6 +123,8 @@ macro_rules! tui_en {
     (service_target) => { "Check URL · {}" };
     (service_interval) => { "Check every {} s" };
     (service_seconds) => { "Check interval in seconds" };
+    (geo_update_failed) => { "Could not update geo data. Check the sources, SHA-256 checksums and directory permissions." };
+    (geo_pending) => { "New geo data will take effect the next time Xray starts." };
     (update_available) => { "Proxywatch {} is available. Run pwch update to upgrade." };
     (service_route) => { "Service route" };
     (service_domains) => { "Service domains" };

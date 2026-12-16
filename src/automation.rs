@@ -79,7 +79,10 @@ pub fn status(paths: &Paths, output: Option<impl Write>) -> Result<bool> {
         .map_err(|_| anyhow!(text().read_state))?;
     let running = crate::stop::running(paths).map_err(|_| anyhow!(text().read_state))?;
     if let Some(mut output) = output {
-        let summary = summary(&state, paths.has_settings(), running);
+        let mut summary = summary(&state, paths.has_settings(), running);
+        if let Some(geo) = &state.geo_update {
+            summary["geo_update"] = json!({"checked_at":geo.checked_at,"success":geo.success,"restart_required":geo.restart_required});
+        }
         serde_json::to_writer(&mut output, &summary).map_err(|_| anyhow!(text().write_status))?;
         writeln!(output).map_err(|_| anyhow!(text().write_status))?;
     }
