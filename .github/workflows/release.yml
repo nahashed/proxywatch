@@ -10,7 +10,7 @@ on:
         required: false
         type: string
       handoff_run:
-        description: Retry handoff and draft from an existing tagged Release run after a test-only fix
+        description: Retry handoff and container checks for a packaged release
         required: false
         type: string
 
@@ -80,7 +80,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the previous release and restrict changes to the test harness
+      - name: Verify the packaged source and restrict changes to release checks
         if: inputs.handoff_run != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,15 +90,18 @@ jobs:
           tag=v$(awk -F'"' '/^version = /{print $2;exit}' Cargo.toml)
           sha=$(git rev-parse "refs/tags/$tag^{commit}")
           git merge-base --is-ancestor "$sha" HEAD
-          git diff --exit-code "$sha" HEAD -- . ':!.github/workflows/release.yml' ':!tools/src/bin/handoff/' ':!tests/handoff-linux.sh'
+          git diff --exit-code "$sha" HEAD -- . ':!.github/workflows/release.yml' ':!.github/workflows/container.yml' ':!tools/src/bin/handoff/' ':!tests/handoff-linux.sh'
           base="repos/$GITHUB_REPOSITORY/actions"
-          gh api "$base/runs/$RUN_ID" | jq -e --arg tag "$tag" --arg sha "$sha" '
-            .path == ".github/workflows/release.yml" and .event == "push" and
-            .head_branch == $tag and .head_sha == $sha and .conclusion == "failure"'
+          source_sha=$(gh api "$base/runs/$RUN_ID" | jq -er --arg tag "$tag" --arg sha "$sha" '
+            select(.path == ".github/workflows/release.yml" and .conclusion == "failure") |
+            select((.event == "push" and .head_branch == $tag and .head_sha == $sha) or
+                   (.event == "workflow_dispatch" and .head_branch == "main")) | .head_sha')
+          git merge-base --is-ancestor "$sha" "$source_sha"
+          git merge-base --is-ancestor "$source_sha" HEAD
+          git diff --exit-code "$sha" "$source_sha" -- . ':!.github/workflows/release.yml'
           gh api "$base/runs/$RUN_ID/jobs?per_page=100" | jq -e '
-            [.jobs[] | select(.conclusion == "success").name] as $passed |
-            (["package", "container / image"] - $passed == []) and
-            any(.jobs[]; .name == "handoff" and .conclusion == "failure")'
+            any(.jobs[]; .name == "package" and .conclusion == "success") and
+            any(.jobs[]; (.name == "handoff" or .name == "container / image") and .conclusion == "failure")'
           gh api "$base/workflows/ci.yml/runs?head_sha=$sha&event=push" | jq -e --arg tag "$tag" '
             any(.workflow_runs[]; .head_branch == $tag and .conclusion == "success")'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -108,6 +111,8 @@ jobs:
           run-id: ${{ inputs.handoff_run || github.run_id }}
       - name: Test service handoff inside an offline systemd container
         run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")
           curl -fsSLO --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
           echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  Xray-linux-64.zip' | sha256sum --strict -c -
           chmod +x proxywatch-x86_64
@@ -153,8 +158,9 @@ jobs:
     needs: [package, handoff, container]
     if: >-
       !cancelled() && github.repository == 'nahashed/proxywatch' && needs.handoff.result == 'success' &&
+      needs.container.result == 'success' &&
       (((github.event_name == 'push' || (inputs.rebuild_tag != '' && github.ref == 'refs/heads/main')) &&
-      needs.package.result == 'success' && needs.container.result == 'success') ||
+      needs.package.result == 'success') ||
       (inputs.handoff_run != '' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     permissions:
@@ -207,7 +213,11 @@ jobs:
           gh release create "$tag" --draft --verify-tag --title "Proxywatch $version" --notes-file notes.md dist/*
 
   container:
-    needs: package
+    needs: [package, handoff]
+    if: >-
+      !cancelled() && needs.handoff.result == 'success' &&
+      (needs.package.result == 'success' || (inputs.handoff_run != '' && github.ref == 'refs/heads/main'))
     uses: ./.github/workflows/container.yml
     with:
       publish: false
+      artifact_run: ${{ inputs.handoff_run || '' }}
