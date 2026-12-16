@@ -4,6 +4,8 @@ English | [Русский](commands.ru.md) | [Quick start](quickstart.md)
 
 The main menu lets you start the monitor or stop a running instance after confirmation. Closing the menu leaves a separately running monitor active.
 
+Choose **Refresh status** to reread the monitor state. **Details** shows listener options, diagnostics, services, subscription notices and skipped entries. When the monitor is stopped, the first screen shows the configured proxy addresses. Set `NO_COLOR=1` to disable color.
+
 | Task | Command |
 | --- | --- |
 | Open the terminal menu | `proxywatch` or `pwch` |

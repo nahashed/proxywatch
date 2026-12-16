@@ -1,7 +1,18 @@
 macro_rules! tui_en {
     (terminal_required) => { "The menu requires an interactive terminal" };
     (action) => { "Action" };
-    (refresh) => { "Refresh" };
+    (refresh) => { "Refresh status" };
+    (details) => { "Details" };
+    (switching_paused) => { "running, switching paused" };
+    (check_target) => { "Check · {}" };
+    (address_help) => { "Cannot reach the node. Check the network and the proxy port." };
+    (handshake_help) => { "The proxy check failed. Verify the node credentials and connection settings." };
+    (target_help) => { "The test site failed. Try another check URL in Settings." };
+    (volume_help) => { "The download check failed. Check the file size and speed requirements." };
+    (inventory_help) => { "No nodes to check. Review the subscription and filters in Settings." };
+    (nodes_help) => { "Checks failed. Open Nodes to see why each connection failed." };
+    (ports_help) => { "Check the port conflict before starting Proxywatch." };
+    (last_snapshot) => { "Last saved results. The monitor is stopped." };
     (nodes) => { "Nodes" };
     (history) => { "Event history" };
     (settings) => { "Settings" };

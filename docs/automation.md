@@ -54,13 +54,13 @@ Use `proxywatch status --check` in scripts. It runs without a network request or
 
 The Compose health check runs this command every 30 seconds. The packaged systemd units use `Type=notify`. Readiness means the listeners are open and the first snapshot has been saved. The monitor sends watchdog messages as it makes progress, including during an upstream outage. The 20-minute watchdog timeout allows for several consecutive network timeouts in one probe.
 
-The `services` array reports `index`, `available`, `direct`, `direct_bypass` and `checked_at` (Unix seconds). The two direct flags identify the active exit. Both are false on a tunnel or during an outage. Indices start at 1 in the same name order as the status screen. The JSON omits service names and URLs.
+The `services` array reports `index`, `available`, `direct`, `direct_bypass` and `checked_at` (Unix seconds). The two direct flags identify the active exit. Both are false on a tunnel or during an outage. Indices start at 1 in the same name order as the service list in **Details**. The JSON omits service names and URLs.
 
 The `node_traffic` array lists available counters as `index`, `upload_bytes` and `download_bytes`. It omits node names. The index starts at 1 and follows the name order in **Nodes**. It can change when the list changes. The array is empty when counters are unavailable.
 
 The `subscription` object contains `title`, `used_bytes`, `total_bytes`, `expire_at` and `refill_at`. Both dates are Unix timestamps in seconds. Missing values, unlimited data and an open-ended expiry appear as `null`. If there is no metadata, `subscription` itself is `null`.
 
-If the provider returns a message such as “Subscription expired” in place of nodes, Proxywatch shows it on the status screen and keeps using the last valid list. The `status --json` command returns these messages in the `subscription_notices` array.
+If the provider returns a message such as “Subscription expired” in place of nodes, Proxywatch shows it in **Details** and keeps using the last valid list. The `status --json` command returns these messages in the `subscription_notices` array.
 
 ## Local API and events
 

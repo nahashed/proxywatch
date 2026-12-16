@@ -66,7 +66,7 @@ HWID is off by default. Enabling it sends `x-hwid`, the OS (`x-device-os`), its 
 
 ## Subscription updates and alerts
 
-After adding a subscription URL, open **Settings → Subscription and node links → Subscription updates and alerts**. The status screen shows the plan name, data usage and limit, expiry date, next data reset and notices when the provider supplies them.
+After adding a subscription URL, open **Settings → Subscription and node links → Subscription updates and alerts**. The **Details** screen shows the plan name, data usage and limit, expiry date, next data reset and notices when the provider supplies them.
 
 Use `refresh_route` to choose how Proxywatch downloads the subscription. This setting affects only subscription requests.
 

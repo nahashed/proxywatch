@@ -37,6 +37,7 @@ macro_rules! tui {
     };
 }
 
+mod overview;
 mod routing_menu;
 
 pub fn choose_sessions(count: u64) -> Result<Option<crate::api::client::Sessions>> {
@@ -59,6 +60,10 @@ pub fn choose_sessions(count: u64) -> Result<Option<crate::api::client::Sessions
 }
 
 pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        console::set_colors_enabled(false);
+        console::set_colors_enabled_stderr(false);
+    }
     let terminal = Term::stderr();
     let mut ui = Interface {
         installer_setup: !explicit_directory
@@ -85,7 +90,6 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
     loop {
         let settings = paths.load_settings()?;
         ui.set_language(settings.language);
-        ui.screen("Proxywatch")?;
         let state = paths.load_state()?;
         let service =
             crate::user_service::UserService::installed(paths.directory(), explicit_directory);
@@ -94,19 +98,15 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
             || service
                 .as_ref()
                 .is_some_and(|s| !s.stopped() || s.waiting_for_activation());
-        ui.status(&settings, &state, monitor_running)?;
+        let issues = crate::handover::external_bind_issues(paths, &settings, explicit_directory);
+        ui.overview(paths, &settings, &state, monitor_running, &issues)?;
         let mut actions = vec![
             tui!(ui.language, refresh),
             tui!(ui.language, nodes),
             tui!(ui.language, history),
             tui!(ui.language, settings),
         ];
-        let issues = crate::handover::external_bind_issues(paths, &settings, explicit_directory);
         if !issues.is_empty() {
-            ui.line(ui.issue_title(&issues))?;
-            for issue in &issues {
-                ui.line(&configured_endpoint(&settings, issue.port))?;
-            }
             actions.push(tui!(ui.language, resolve_ports));
         }
         let route_index = actions.len();
@@ -123,6 +123,8 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
                 tui!(ui.language, start_terminal)
             });
         }
+        let details_index = actions.len();
+        actions.push(tui!(ui.language, details));
         let close_index = actions.len();
         actions.push(tui!(ui.language, close));
         match ui.select(tui!(ui.language, action), &actions, 0)? {
@@ -149,6 +151,9 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
             }
             Some(index) if index == route_index && index != control_index => {
                 ui.select_route(paths, &settings, &state)?;
+            }
+            Some(index) if index == details_index => {
+                ui.details(&settings, &state, monitor_running)?
             }
             Some(index) if index == control_index && index != close_index => {
                 if running {
@@ -1654,6 +1659,12 @@ impl Interface {
         Ok(())
     }
 
+    fn details(&self, settings: &Settings, state: &State, running: bool) -> Result<()> {
+        self.screen(tui!(self.language, details))?;
+        self.status(settings, state, running)?;
+        self.pause()
+    }
+
     fn status(&self, settings: &Settings, state: &State, running: bool) -> Result<()> {
         self.line(&display_text(&settings.instance_name))?;
         self.show_listeners(settings)?;
@@ -1692,6 +1703,9 @@ impl Interface {
             status,
             elapsed_label(self.language, now(), state.updated_at)
         ))?;
+        if !running {
+            self.line(tui!(self.language, last_snapshot))?;
+        }
         self.line(&tui!(
             self.language,
             node_count,

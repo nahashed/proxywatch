@@ -36,7 +36,7 @@ curl -fsSI --noproxy '' --max-time 15 --proxy socks5h://127.0.0.1:10808 https://
 
 A response such as `HTTP/2 200` from the site confirms an HTTPS request through that port. With an HTTP proxy, `200 Connection established` alone only confirms the tunnel was opened.
 
-Open [the menu](commands.md) to see which node is active. If the test fails, follow the [troubleshooting guide](troubleshooting.md).
+Open [the menu](commands.md) to see the active node, health check and proxy addresses. The first screen suggests a next step if a check fails. If the test fails, follow the [troubleshooting guide](troubleshooting.md).
 
 ## Guide contents
 

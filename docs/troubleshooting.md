@@ -22,7 +22,7 @@ Check that the selected address belongs to this machine. If IPv6 is unavailable,
 
 ## A node is missing or unavailable
 
-Open **Nodes** and check the skipped entries on the status screen or inspect `GET /v1/nodes`. Proxywatch rejects profiles that disable certificate checks. If a Remnawave subscription loses certificate pinning in Mihomo format, ask for [Xray JSON](subscriptions.md) using the `/json` endpoint. For imported nodes, check the [failure stage](checks.md) and any fixed route before changing credentials.
+Open **Nodes** and check the skipped entries in **Details** or inspect `GET /v1/nodes`. Proxywatch rejects profiles that disable certificate checks. If a Remnawave subscription loses certificate pinning in Mihomo format, ask for [Xray JSON](subscriptions.md) using the `/json` endpoint. For imported nodes, check the [failure stage](checks.md) and any fixed route before changing credentials.
 
 ## A switch or an alert is missing
 
