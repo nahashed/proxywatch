@@ -253,3 +253,94 @@ fn crash_releases_the_engine_and_restart_reclaims_its_directory() -> Result<()> 
     assert!(replacement.0.wait()?.success());
     Ok(())
 }
+
+#[test]
+fn legacy_socket_cleanup_requires_a_complete_idle_private_pair() -> Result<()> {
+    use std::os::unix::{fs::symlink, net::UnixListener};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mode = |p: &Path, bits| fs::set_permissions(p, fs::Permissions::from_mode(bits));
+    mode(root, 0o700)?;
+    let pair = |name: &str| -> Result<UnixListener> {
+        let path = root.join(name);
+        fs::create_dir(&path)?;
+        mode(&path, 0o700)?;
+        let listener = UnixListener::bind(path.join("api.sock"))?;
+        mode(&path.join("api.sock"), 0o600)?;
+        fs::write(path.join("api.sock.lock"), b"")?;
+        mode(&path.join("api.sock.lock"), 0o644)?;
+        Ok(listener)
+    };
+    let live = pair("pwActive")?;
+    let preserved = [
+        "pwLocked",
+        "pwExtra1",
+        "pwShared",
+        "pwLoosE1",
+        "pwLonGer1",
+        "pwShort",
+        "pwA-B321",
+        "pwNonMT1",
+        "pwSymln1",
+        "pwSymln2",
+        "pwHardL1",
+        "pwFile11",
+        "foreign",
+    ];
+    for name in preserved
+        .into_iter()
+        .chain(["pw123Abc", "pwNoLck1", "pwNoSck1"])
+    {
+        drop(pair(name)?);
+    }
+    let guard = fs::File::open(root.join("pwLocked/api.sock.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&guard)?;
+    fs::write(root.join("pwExtra1/other"), b"keep")?;
+    mode(&root.join("pwShared"), 0o755)?;
+    mode(&root.join("pwLoosE1/api.sock"), 0o660)?;
+    fs::write(root.join("pwNonMT1/api.sock.lock"), b"unrelated")?;
+    symlink(root.join("foreign"), root.join("pwDirSym"))?;
+    for (name, file) in [("pwSymln1", "api.sock"), ("pwSymln2", "api.sock.lock")] {
+        let path = root.join(name).join(file);
+        fs::remove_file(&path)?;
+        symlink(root.join("foreign").join(file), path)?;
+    }
+    fs::hard_link(root.join("pwHardL1/api.sock.lock"), root.join("hard"))?;
+    fs::remove_file(root.join("pwNoLck1/api.sock.lock"))?;
+    fs::remove_file(root.join("pwNoSck1/api.sock"))?;
+    fs::remove_file(root.join("pwFile11/api.sock"))?;
+    fs::write(root.join("pwFile11/api.sock"), b"")?;
+
+    let (mut monitor, _) = Monitor::start(root)?;
+    assert!(!root.join("pw123Abc").exists());
+    for name in preserved.into_iter().chain(["pwActive", "pwDirSym"]) {
+        for file in ["api.sock", "api.sock.lock"] {
+            assert!(root.join(name).join(file).exists(), "{name}/{file}");
+        }
+    }
+    assert!(root.join("pwNoLck1/api.sock").exists());
+    assert!(root.join("pwNoSck1/api.sock.lock").exists());
+    assert_eq!(fs::read(root.join("pwExtra1/other"))?, b"keep");
+
+    drop(live);
+    drop(guard);
+    let conflict = command(root).arg("run").output()?;
+    assert!(!conflict.status.success());
+    assert!(root.join("pwLocked/api.sock").exists());
+    assert!(command(root).arg("stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+
+    mode(root, 0o755)?;
+    let (mut monitor, _) = Monitor::start(root)?;
+    assert!(root.join("pwActive/api.sock").exists());
+    assert!(command(root).arg("stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+
+    mode(root, 0o700)?;
+    let (mut monitor, _) = Monitor::start(root)?;
+    assert!(!root.join("pwActive").exists() && !root.join("pwLocked").exists());
+    assert!(command(root).arg("stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+    Ok(())
+}

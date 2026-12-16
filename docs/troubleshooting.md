@@ -14,6 +14,8 @@ An empty directory returns `unknown`. After a crash, `stopped` can appear alongs
 
 If the monitor exits unexpectedly on Linux or Android, its managed Xray exits too. On macOS, start Proxywatch again with the same settings directory. It verifies the previous child process before stopping it and clears its old socket directory. Leave other Xray processes running.
 
+At startup Proxywatch also checks for socket directories left by versions before 1.0.1. It checks only the private settings directory (mode `0700`) and skips shared temporary directories. Cleanup requires an idle `api.sock` and its empty, unlocked `api.sock.lock`. Active sockets, symbolic links and directories with extra files are left in place. Avoid deleting directories by the `pw` prefix alone.
+
 ## The listener will not start
 
 Check that the selected address belongs to this machine. If IPv6 is unavailable, use `127.0.0.1` instead of `::1` for local access. If another service owns the port, use [port handover](ports.md) or choose an unused port.

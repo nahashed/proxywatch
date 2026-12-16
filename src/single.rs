@@ -1,8 +1,10 @@
 mod api;
 mod dispatch;
 pub(crate) mod fragment;
+mod legacy;
 mod lifetime;
 mod plan;
+pub(crate) use legacy::cleanup_legacy;
 pub(crate) use lifetime::recover;
 
 use crate::{

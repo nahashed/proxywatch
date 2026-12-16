@@ -19,7 +19,7 @@ pub(super) struct Api {
     pub socket: String,
 }
 
-fn socket_path(root: &Path) -> Option<String> {
+pub(super) fn socket_path(root: &Path) -> Option<String> {
     let path = root.join("api.sock");
     let name = path.to_str()?;
     // Darwin has 104 bytes including the terminating NUL. Xray interprets

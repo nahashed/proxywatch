@@ -714,6 +714,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
         None => paths.load_settings()?,
     };
     crate::i18n::set_language(settings.language);
+    crate::single::cleanup_legacy(paths, &lock);
     if let Some(tun) = &settings.tun {
         // Reject unsafe routes before fetching subscriptions or opening listeners.
         tun.inbound()?;

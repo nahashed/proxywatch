@@ -45,6 +45,13 @@ fn private(metadata: &fs::Metadata) -> bool {
     metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
 }
 
+pub(super) fn socket_directory_name(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("pw"))
+        .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 pub(crate) fn recover(paths: &Paths) -> Result<()> {
     let record = paths.directory().join(RECORD);
     if !fs::symlink_metadata(&record).is_ok_and(|m| m.is_file() && private(&m) && m.len() < 4096) {
@@ -55,12 +62,7 @@ pub(crate) fn recover(paths: &Paths) -> Result<()> {
     };
     let dir = &owner.directory;
     let root = paths.directory().canonicalize()?;
-    let valid_name = dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|s| s.strip_prefix("pw"))
-        .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
-    if valid_name
+    if socket_directory_name(dir)
         && identity(&fs::metadata(&root)?) == owner.root
         && (dir.parent() == Some(&root)
             || dir.parent() == Some(&std::env::temp_dir().canonicalize()?))
