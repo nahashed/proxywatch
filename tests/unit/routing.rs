@@ -10,6 +10,7 @@ fn example() -> Service {
         fixed_node: None,
         allow_direct: false,
         allow_direct_bypass: false,
+        volume_check: None,
     }
 }
 

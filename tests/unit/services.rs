@@ -10,6 +10,7 @@ fn service() -> Service {
         fixed_node: None,
         allow_direct: false,
         allow_direct_bypass: false,
+        volume_check: None,
     }
 }
 
@@ -236,7 +237,10 @@ fn completed_background_request_wakes_monitor_without_polling() -> Result<()> {
         0,
         Target::Direct,
         Some(client),
-        url,
+        &Service {
+            check_url: url,
+            ..service()
+        },
         timeout,
         Some(wake),
     )?);
@@ -356,4 +360,69 @@ fn bypass_requires_service_permission_and_configuration_and_cannot_enable_plain_
     assert!(scan.finished() && scan.take().is_none());
     let failed = scan.result(&nodes, true, 103);
     assert!(!failed.available && !failed.direct_bypass && !failed.direct);
+}
+
+#[test]
+fn slow_body_disqualifies_only_the_measured_service_path() -> Result<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    let timeout = Duration::from_secs(3);
+    let client = Client::builder().no_proxy().build()?;
+    let mut svc = Service {
+        check_url: url.clone(),
+        volume_check: Some(crate::storage::ServiceVolume {
+            url,
+            bytes: 1024,
+            min_kbps: Some(64),
+        }),
+        ..service()
+    };
+    let nodes = &inventory()[..2];
+    let mut scan = Scan::new(
+        &svc,
+        None,
+        nodes,
+        &Settings::default(),
+        Some(&nodes[0]),
+        true,
+    );
+    for i in 0..3 {
+        let target = if i == 2 {
+            Target::Node(0)
+        } else {
+            scan.take().unwrap()
+        };
+        if i == 2 {
+            svc.volume_check.as_mut().unwrap().min_kbps = None;
+        }
+        let task = Task::spawn(0, target, Some(client.clone()), &svc, timeout, None)?;
+        for body in [false, true] {
+            let (mut conn, _) = listener.accept()?;
+            conn.set_read_timeout(Some(timeout))?;
+            assert!(conn.read(&mut [0; 1024])? > 0);
+            if body {
+                conn.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n",
+                )?;
+                if i != 1 {
+                    thread::sleep(Duration::from_millis(220));
+                }
+                conn.write_all(&[0; 1024])?;
+            } else {
+                conn.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+            }
+        }
+        let result = task.result.recv_timeout(timeout)?;
+        assert_eq!(result.is_some(), i != 0);
+        // The third request checks backwards compatibility outside this scan.
+        if i < 2 {
+            scan.complete(target, result);
+        }
+    }
+    assert_eq!(scan.result(nodes, true, 1).active.as_deref(), Some("B"));
+    Ok(())
 }

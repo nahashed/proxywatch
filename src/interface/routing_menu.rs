@@ -19,6 +19,7 @@ fn new_service(index: usize, interval_seconds: u64) -> Service {
         fixed_node: None,
         allow_direct: false,
         allow_direct_bypass: false,
+        volume_check: None,
     }
 }
 

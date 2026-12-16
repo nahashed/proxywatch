@@ -32,6 +32,8 @@ pub struct Routing {
 pub struct Service {
     pub name: String,
     pub check_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_check: Option<crate::storage::ServiceVolume>,
     pub interval_seconds: u64,
     #[serde(default)]
     pub domains: Vec<String>,

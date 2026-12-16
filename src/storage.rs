@@ -132,8 +132,20 @@ pub struct VolumeCheck {
     pub url: String,
     #[serde(default = "default_bytes")]
     pub bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_kbps: Option<u64>,
     #[serde(default = "default_volume_interval")]
     pub interval_seconds: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceVolume {
+    pub url: String,
+    #[serde(default = "default_bytes")]
+    pub bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_kbps: Option<u64>,
 }
 
 fn default_bytes() -> u64 {
@@ -396,12 +408,21 @@ impl Settings {
         if let Some(check) = &self.volume_check {
             ensure!(
                 check.bytes > 0
+                    && check.min_kbps != Some(0)
                     && (1..=MAX_DIAGNOSTIC_INTERVAL_SECONDS).contains(&check.interval_seconds),
                 message!(invalid_volume)
             );
         }
+        let samples = self.services.iter().filter_map(|s| s.volume_check.as_ref());
+        ensure!(
+            samples
+                .clone()
+                .all(|v| v.bytes > 0 && v.min_kbps != Some(0)),
+            message!(invalid_volume)
+        );
         for raw in [self.check_url.as_str(), self.control_url.as_str()]
             .into_iter()
+            .chain(samples.map(|v| v.url.as_str()))
             .chain(self.volume_check.iter().map(|v| v.url.as_str()))
             .chain(self.diagnostic_urls.iter().map(DiagnosticResource::url))
         {

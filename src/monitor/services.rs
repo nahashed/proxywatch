@@ -196,10 +196,12 @@ impl Task {
         index: usize,
         target: Target,
         client: Option<Client>,
-        url: String,
+        service: &Service,
         timeout: Duration,
         wake: Option<mpsc::SyncSender<()>>,
     ) -> Result<Self> {
+        let url = service.check_url.clone();
+        let volume = service.volume_check.clone();
         let (send, result) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("proxywatch-service".into())
@@ -207,7 +209,18 @@ impl Task {
                 let latency = client.and_then(|client| {
                     let started = Instant::now();
                     engine::probe(&client, &url, timeout).ok()?;
-                    Some(started.elapsed())
+                    let latency = started.elapsed();
+                    if let Some(check) = volume {
+                        super::sessions::verify_volume(
+                            &client,
+                            &check.url,
+                            check.bytes,
+                            check.min_kbps,
+                            timeout,
+                        )
+                        .ok()?;
+                    }
+                    Some(latency)
                 });
                 let _ = send.send(latency);
                 if let Some(wake) = wake {
@@ -380,7 +393,7 @@ impl Services {
                 index,
                 target,
                 client,
-                settings.services[index].check_url.clone(),
+                &settings.services[index],
                 Duration::from_secs(settings.timeout_seconds),
                 self.wake.clone(),
             )?);

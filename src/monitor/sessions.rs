@@ -8,6 +8,39 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn verify_volume(
+    client: &Client,
+    url: &str,
+    bytes: u64,
+    min_kbps: Option<u64>,
+    timeout: Duration,
+) -> Probe<()> {
+    let started = Instant::now();
+    let response = client
+        .get(url)
+        .timeout(timeout)
+        .send()
+        .map_err(|_| FailureStage::Volume)?;
+    if !response.status().is_success() {
+        return Err(FailureStage::Volume);
+    }
+    let received = std::io::copy(&mut response.take(bytes), &mut std::io::sink())
+        .map_err(|_| FailureStage::Volume)?;
+    // Compare bits per second without rounding short transfers down to zero milliseconds.
+    if received != bytes
+        || min_kbps.is_some_and(|rate| {
+            u128::from(received) * 8_000_000
+                < started
+                    .elapsed()
+                    .as_nanos()
+                    .saturating_mul(u128::from(rate))
+        })
+    {
+        return Err(FailureStage::Volume);
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct VolumeSchedule(Mutex<BTreeMap<String, Instant>>);
 
@@ -32,21 +65,13 @@ impl VolumeSchedule {
         {
             return Ok(());
         }
-        let response = session
-            .client
-            .get(&check.url)
-            .timeout(timeout)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(|_| FailureStage::Volume)?;
-        if !response.status().is_success() {
-            return Err(FailureStage::Volume);
-        }
-        let received = std::io::copy(&mut response.take(check.bytes), &mut std::io::sink())
-            .map_err(|_| FailureStage::Volume)?;
-        if received != check.bytes {
-            return Err(FailureStage::Volume);
-        }
+        verify_volume(
+            &session.client,
+            &check.url,
+            check.bytes,
+            check.min_kbps,
+            timeout,
+        )?;
         self.0.lock().unwrap().insert(
             name.clone(),
             Instant::now() + Duration::from_secs(check.interval_seconds),

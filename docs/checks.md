@@ -33,6 +33,16 @@ To check sustained downloads, merge the following settings after replacing the e
 
 The next scheduled probe after the interval reads up to 256 KiB within the request timeout. This traffic counts toward node usage. Set `volume_check` to `null` to disable it (the default). After a confirmed handshake or volume failure, `freeze_backoff_seconds` delays retries by 120 seconds, then 600 seconds until recovery. Use `[]` to disable the delay.
 
+Add `"min_kbps": 800` to reject transfers below 800 kilobits per second (100 kB/s). The average includes connection setup and the time to read the requested bytes. A short body, timeout, non-2xx response or low speed fails at the `volume` stage. Without a threshold, only the existing size, status and timeout checks apply.
+
+A service can require its own sample after a successful header check. Add this field to the service object.
+
+```json
+{"volume_check":{"url":"https://example.org/test.bin","bytes":262144,"min_kbps":800}}
+```
+
+Each candidate uses the same path for both requests. The service interval sets the cadence. A slow path drops out of this scan. An independent service tries its remaining candidates in the usual order, respecting fixed nodes and direct access permissions. The result does not freeze the node for other services. Budget for a sample per candidate, including during the initial scan.
+
 To resolve node addresses over HTTPS, set `resolve_doh` to an HTTPS resolver URL accepting DNS wire messages by POST. The default is `null`. Proxywatch preserves TLS server names, tries IPv4 before IPv6 and refreshes cached answers by TTL. An unresolved node stays unavailable. The resolver’s own hostname still uses system DNS.
 
 The `failure_stage` array in `status --json` contains each node’s index and stage. Alerts, history, the `node.down` webhook and the `proxywatch_node_failure_stage` metric also report the stage.

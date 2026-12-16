@@ -654,6 +654,7 @@ fn volume_check_is_optional_and_rejects_invalid_limits() -> Result<()> {
     assert_eq!(data["volume_check"]["interval_seconds"], 900);
     for bad in [
         json!({"bytes":0}),
+        json!({"min_kbps":0}),
         json!({"interval_seconds":0}),
         json!({"url":"file:///example"}),
     ] {
