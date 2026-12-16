@@ -38,6 +38,12 @@ tempfile = "3"
 uuid = "1"
 zeroize = "1"
 
+rquickjs = "0.15"
+
+
+[target.'cfg(any(target_arch = "arm", target_os = "android"))'.dependencies]
+rquickjs = { version = "0.15", features = ["bindgen"] }
+
 [dev-dependencies]
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

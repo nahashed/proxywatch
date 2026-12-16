@@ -140,6 +140,8 @@ enum Command {
     Mcp {
         #[arg(long, value_enum, default_value = "control", hide_default_value = true, hide_possible_values = true, value_name = "read|control|admin", help = text().access)]
         access: mcp::Access,
+        #[arg(long,help=text().codemode)]
+        codemode: bool,
     },
     #[command(about = text().events, help_template = template("events"))]
     Events,
@@ -265,7 +267,11 @@ fn execute(arguments: Arguments) -> Result<ExitCode> {
         ),
         Command::Refresh => api::client::refresh(&storage::Paths::resolve(arguments.directory)?),
         Command::Reload => api::client::reload(&storage::Paths::resolve(arguments.directory)?),
-        Command::Mcp { access } => mcp::run(storage::Paths::resolve(arguments.directory)?, access),
+        Command::Mcp { access, codemode } => mcp::run(
+            storage::Paths::resolve(arguments.directory)?,
+            access,
+            codemode,
+        ),
         Command::Events => api::client::events(&storage::Paths::resolve(arguments.directory)?),
         Command::Update { check } => update::run(check),
         Command::Stop => {

@@ -4,6 +4,8 @@ macro_rules! text {
     (filtered_pin) => { "The pinned node does not match the route’s node filter. Choose another node or clear the pin." };
     (empty_node_filter) => { "No nodes match the main route. Check node_filter and excluded_nodes." };
     (empty_service_filter) => { "No nodes match service {}. Check node_filter and excluded_nodes." };
+    (mcp_search) => { "Find available tools by keyword and inspect their input schemas. Use an empty query for all tools." };
+    (mcp_execute) => { "Run an async JavaScript arrow function. Call tools with await codemode.name(args). Returns result or error and logs." };
     (mcp_parse) => { "Invalid JSON" };
     (mcp_request) => { "Invalid JSON-RPC request" };
     (mcp_params) => { "Invalid parameters or unavailable tool" };

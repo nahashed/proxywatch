@@ -176,6 +176,19 @@ pub(super) fn collect(root: &Path, package: &Package) -> Result<BTreeMap<String,
             fs::read(source.join(path))?,
         );
     }
+    // The subcrates omit the workspace license from 65683b3eb73a1818287357ddf2c3fddd23d281d4.
+    // rquickjs-sys also ships the engine's separate quickjs/LICENSE.
+    if package.version == "0.15.0"
+        && matches!(
+            package.name.as_str(),
+            "rquickjs-core" | "rquickjs-macro" | "rquickjs-sys"
+        )
+    {
+        files.insert(
+            "LICENSE".into(),
+            fs::read(root.join("deploy/licenses/rquickjs/LICENSE"))?,
+        );
+    }
     // These objc2 workspace crates refer to ../../LICENSE.md outside their tarballs.
     // The full MIT terms came from upstream ee9a7ada2131f5944b8750428e265c15632f2a19.
     if files.is_empty()

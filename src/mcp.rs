@@ -1,4 +1,5 @@
 // MCP 2026-07-28 over stdio, with the 2025-11-25 handshake for older clients.
+mod codemode;
 mod tools;
 mod views;
 
@@ -82,6 +83,7 @@ impl Pending {
 }
 
 struct Server {
+    code_only: bool,
     paths: Arc<Paths>,
     access: Access,
     legacy: bool,
@@ -167,12 +169,12 @@ impl Server {
                 if params.get("cursor").is_some() {
                     return invalid();
                 }
-                json!({"tools":tools::list(self.access)})
+                json!({"tools":codemode::list(self.access,self.code_only)})
             }
             "tools/call" => {
                 let Some(name) = params["name"]
                     .as_str()
-                    .filter(|n| tools::allowed(self.access, n))
+                    .filter(|n| codemode::allowed(self.access, self.code_only, n))
                 else {
                     return invalid();
                 };
@@ -202,7 +204,7 @@ impl Server {
         let task_id = id.clone();
         if thread::Builder::new()
             .spawn(move || {
-                let value = result(tools::call(&paths, access, &name, args));
+                let value = result(codemode::call(paths, access, &name, args));
                 let mut pending = pending.lock().unwrap();
                 if pending.calls.remove(&key) == Some(true) {
                     let _ = write(&response(&task_id, value, modern));
@@ -217,8 +219,9 @@ impl Server {
     }
 }
 
-pub fn run(paths: Paths, access: Access) -> Result<()> {
+pub fn run(paths: Paths, access: Access, code_only: bool) -> Result<()> {
     let mut server = Server {
+        code_only,
         paths: Arc::new(paths),
         access,
         legacy: false,

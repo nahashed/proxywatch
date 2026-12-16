@@ -102,3 +102,33 @@ Start with `status` and `nodes`. The `active` field matches the `name` alias in 
 Removing `--access read` enables `control` by default. Use it only with a trusted client. It can make network requests, switch routes and apply saved settings. Ask it to check a URL you approve using `check` with `node: "all"`, then pass the chosen alias to `select_node`. If the monitor reports active sessions, choose `keep` to leave them running or `close` to disconnect them. For download tests, `paths` with `direct: true` exposes the server's IP address to the destination.
 
 With `--access admin`, the agent can also save selected settings. Review the patch before allowing `settings_merge`, then call `reload` to apply it. See the [MCP reference](reference.md#mcp) for arguments and limits.
+
+## Code Mode
+
+An agent can combine several Proxywatch tools in one JavaScript function. By default `proxywatch mcp` lists `search` and `execute` alongside the tools available to your access level. Add `--codemode` to expose just these two entry points. The access level still limits what the function can do.
+
+For a read-only client, set `args` to `["mcp", "--access", "read", "--codemode"]`. Try `search` with `{"query":"history"}` to see the argument schema. Then call `execute` with `{"code":"async () => (await codemode.history({limit:5})).events"}`.
+
+### Choose the lowest latency while keeping connections open
+
+This example requires `--access control` and a running monitor. Review the code before approving it. Replace the example URL with a target you agree to check through all eligible nodes. Pass the entire function as the `code` string in a single `execute` call.
+
+```js
+async () => {
+  const { results } = await codemode.check({
+    node: "all",
+    url: "https://example.org/"
+  });
+  const best = results
+    .filter(r => r.available && r.node && Number.isFinite(r.latency_ms))
+    .sort((a, b) => a.latency_ms - b.latency_ms)[0];
+  if (!best) return { accepted: false };
+  const { accepted } = await codemode.select_node({
+    node: best.node,
+    sessions: "keep"
+  });
+  return { accepted, latency_ms: best.latency_ms };
+}
+```
+
+If no node qualifies, the function leaves the route unchanged. Otherwise it requests a temporary selection. Existing sessions keep their route. Verify the change with `status`. For a bandwidth comparison use `paths` separately, as a large measurement can exceed the [Code Mode time limit](reference.md#code-mode).

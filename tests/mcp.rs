@@ -83,3 +83,66 @@ fn mcp_rejects_duplicate_keys_in_nested_arguments() -> anyhow::Result<()> {
     assert!(dir.path().read_dir()?.next().is_none());
     Ok(())
 }
+
+#[test]
+fn mcp_codemode_exposes_two_tools_and_uses_read_permissions() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_proxywatch"))
+        .arg("--directory")
+        .arg(dir.path())
+        .args(["mcp", "--access", "read", "--codemode"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    for (id, params) in [
+        (1, json!({})),
+        (2, json!({"name":"history"})),
+        (3, json!({"name":"search","arguments":{"query":"history"}})),
+        (
+            4,
+            json!({"name":"execute","arguments":{"code":"async()=>{const {events}=await codemode.history();console.log('events',events.length);return events;}"}}),
+        ),
+        (
+            5,
+            json!({"name":"execute","arguments":{"code":"async()=>await codemode.reload()"}}),
+        ),
+    ] {
+        let method = if id == 1 { "tools/list" } else { "tools/call" };
+        let mut request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        request["params"]["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}});
+        writeln!(input, "{request}")?;
+    }
+    drop(input);
+    let output = child.wait_with_output()?;
+    assert!(output.status.success() && output.stderr.is_empty());
+    let mut replies: Vec<Value> = String::from_utf8(output.stdout)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    replies.sort_by_key(|r| r["id"].as_u64());
+    assert_eq!(replies.len(), 5);
+    let tools = replies[0]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], "search");
+    assert_eq!(tools[1]["name"], "execute");
+    assert_eq!(replies[1]["error"]["code"], -32602);
+    let found = &replies[2]["result"]["structuredContent"]["tools"][0];
+    assert_eq!(found["name"], "history");
+    assert_eq!(
+        found["inputSchema"]["properties"]["limit"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        replies[3]["result"]["structuredContent"],
+        json!({"result":[],"logs":["events 0"]})
+    );
+    assert_eq!(replies[4]["result"]["isError"], true);
+    assert_eq!(
+        replies[4]["result"]["structuredContent"]["error"],
+        "execution_failed"
+    );
+    assert!(dir.path().read_dir()?.next().is_none());
+    Ok(())
+}

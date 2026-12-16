@@ -52,6 +52,7 @@ CliText {
     reload_failed: "Could not apply saved settings. The previous settings are still active.",
     update: "Install a newer stable Proxywatch release",
     update_check: "Check GitHub for a newer release without installing it",
+    codemode: "Expose only search and execute",
     mcp: "Serve MCP tools over standard input and output",
     access: "Use read to inspect, control (default) to manage routes and checks, or admin to also edit settings",
     events: "Stream events as JSON Lines until interrupted",

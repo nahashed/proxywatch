@@ -118,7 +118,7 @@ The [blocked destinations preset](routing.md) sets `routing.default` to `direct`
 
 ## MCP
 
-`proxywatch mcp [--access read|control|admin]` uses [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) over stdio. Send one UTF-8 JSON-RPC message per line with the protocol version and client capabilities in `params._meta`. Discovery via `server/discover` is optional. Clients using MCP 2025-11-25 can start with `initialize`. See [client setup](automation.md#mcp).
+`proxywatch mcp [--access read|control|admin] [--codemode]` uses [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) over stdio. Send one UTF-8 JSON-RPC message per line with the protocol version and client capabilities in `params._meta`. Discovery via `server/discover` is optional. Clients using MCP 2025-11-25 can start with `initialize`. See [client setup](automation.md#mcp).
 
 The access level controls both `tools/list` and `tools/call`. Pass an object as `arguments`. Tools taking no arguments accept `{}`. Results are available as `structuredContent` and JSON text. An unavailable tool returns JSON-RPC error `-32602`. A failed operation returns `isError: true` and an `error` code.
 
@@ -139,4 +139,16 @@ The access level controls both `tools/list` and `tools/call`. Pass an object as 
 
 The patch must contain at least one of `language`, `interval_seconds`, `reserve_interval_seconds`, `timeout_seconds`, `failure_threshold`, `refresh_seconds`, `honor_profile_update_interval`, `drain_seconds`, `freeze_backoff_seconds`, `notification_interval_seconds`, `notification_mode`, `subscription_alerts`, `connection_pacing` or `update_check_hours`. Any other key rejects the whole patch.
 
-Each process accepts lines up to 1 MiB, four simultaneous tool calls and 120 calls per minute. Excess calls return `busy`. Cancellation suppresses the reply. An operation already submitted to the monitor can still finish. Only history and settings tools work without the running monitor's API.
+Each process accepts lines up to 1 MiB, four simultaneous tool calls and 120 calls per minute. Excess calls return `busy`. Cancellation suppresses the reply. An operation already submitted to the monitor can still finish. Without a running monitor you can still search for tools, read history and work with saved settings, including from Code Mode.
+
+### Code Mode
+
+`--codemode` limits direct MCP calls to `search` and `execute`. Without it both are available alongside the other tools. The server checks `--access` during discovery and on every nested call.
+
+- `search` takes `{"query":"select_node"}`. Every word must occur in the tool name or localized description, ignoring case. Exact names rank first. An empty query returns all tools available inside JavaScript. Each entry in `tools` includes `name`, `description` and `inputSchema`.
+- `execute` takes one asynchronous JavaScript arrow function in `code`. Call tools with `await codemode.name(args)`. An omitted argument defaults to `{}`. Neither `search` nor `execute` is available inside the function. A rejected tool call exposes its sanitized details as `error.details` in a `catch` block. For example, `sessions_choice_required` includes `active_sessions` and `choices`.
+- Success returns `{result, logs}`. Returning nothing yields `null`. Failure returns `{error, logs}`. Uncaught JavaScript exceptions produce `execution_failed`. The `logs` array holds strings from `console.log`, `info`, `warn` and `error`. The caller sees all logged values. Keep credentials out of the function and logs.
+
+Each execution gets a fresh QuickJS runtime with a 16 MiB heap limit and a 384 KiB stack limit. It has no direct file, network, process or environment access. Authorized tools can still make requests or save settings. Each execution has 30 seconds and up to 50 tool calls. The serialized response including logs must fit in 64 KiB. The respective errors are `timeout`, `call_limit` and `output_limit`. Requests already sent can still complete. Earlier changes are not rolled back.
+
+The query, code and each tool's serialized arguments are limited to 64 KiB each. An individual nested reply can be up to 1 MiB. See the [example](automation.md#code-mode).

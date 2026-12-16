@@ -4,6 +4,7 @@ use std::fs;
 
 fn server(paths: Paths, access: Access) -> Server {
     Server {
+        code_only: false,
         paths: Arc::new(paths),
         access,
         legacy: false,
