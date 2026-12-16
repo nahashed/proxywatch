@@ -2,14 +2,14 @@ English | [Русский](subscriptions.ru.md) | [Quick start](quickstart.md)
 
 # Subscriptions and node links
 
-Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), Hysteria2, SOCKS5 and HTTP. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
+Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), Hysteria2, SOCKS5, HTTP, and [WireGuard](#wireguard). Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
 
 In **Settings → Subscription and node links**, you can add nodes one at a time, with or without a subscription. Give each node a unique name. The menu hides the links as you enter them. Keep your settings file and subscription cache private.
 
 Proxywatch detects the format automatically. The menu and `configure --stdin` support the following options.
 
 - `subscription_format` accepts `auto`, `mihomo` (YAML with a `proxies` array), `xray-json`, or `links` (plain text or Base64, one link per line).
-- `manual_links` adds an array of `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, `hy2://`, `socks5://` or `http://` links. Leave `subscription_url` empty to use only manual nodes.
+- `manual_links` adds an array of `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, `hy2://`, `socks5://`, `http://`, `wireguard://`, or `wg://` links. Leave `subscription_url` empty to use only manual nodes.
 - `fallback_subscription_urls` lists up to eight backup URLs. If the primary source fails or returns no usable nodes, Proxywatch tries the backups in order. If all sources fail, it retains the last working list for the same settings.
 - `subscription_user_agent` sets the User-Agent header. Use `null` to restore the default. For Remnawave Xray JSON, use a URL such as `https://example.invalid/<shortUuid>/json` or a subscription response rule based on User-Agent. With HWID enabled, use trusted HTTPS URLs only. Each origin gets its own automatic ID. A manual ID goes to every configured source.
 
@@ -37,6 +37,22 @@ Add a link to `manual_links` or supply it in a plain or Base64 subscription. An 
 Specify a port and put IPv6 addresses in brackets. Omit the entire `username:password@` section for anonymous access. Percent-encode special characters in each field, for example `%40` for `@` and `%23` for `#`. SOCKS5 limits each credential to 255 bytes. HTTP usernames cannot contain a colon. Paths, query parameters and TLS to the proxy are unsupported. Use a public label after `#`. Without a label, Proxywatch generates a stable name from the protocol and a short hash of the host and port.
 
 **Use a trusted local or protected connection.** These protocols send proxy credentials without encryption, even when the destination uses HTTPS. The proxy must support TCP connections to your check URL and intended destinations. HTTP CONNECT does not carry UDP. Proxywatch also accepts simple Mihomo entries with `type: socks5` or `type: http` and optional `username` and `password`. It rejects entries requesting TLS or custom headers to avoid losing those protections.
+
+## WireGuard
+
+Import a local [wg-quick](https://man7.org/linux/man-pages/man8/wg-quick.8.html) profile as a manual node. The file name without the extension becomes the node name.
+
+```sh
+proxywatch configure --wireguard ./office.conf
+```
+
+The command appends a self-contained entry to `manual_links`. Existing settings remain in place. A duplicate manual name or an invalid profile leaves the file unchanged. Run `pwch reload` if the monitor is already running. Otherwise start it as usual. Changes to the original profile do not update the saved copy. Both files contain key material. Protect them like passwords.
+
+Xray runs [WireGuard in user space](https://xtls.github.io/en/config/outbounds/wireguard.html) without root. The importer reads the interface addresses, keys, MTU and peers. It never runs hooks, changes the host DNS settings or installs routes. Peer `AllowedIPs` determine which destinations the node can reach, including check URLs. WireGuard uses UDP, so Proxywatch skips the TCP `address` stage.
+
+Standard WireGuard [can be identified and blocked in Russia](https://amnezia.org/ru/blog/vpn-protocols-and-how-they-differ). This importer supports standard WireGuard only. Use a profile without AmneziaWG extensions.
+
+For subscriptions or manual entry, use `wireguard://` or `wg://` links. Mihomo subscriptions can also supply `type: wireguard`. See [accepted fields](reference.md#wireguard).
 
 ## Device identification
 

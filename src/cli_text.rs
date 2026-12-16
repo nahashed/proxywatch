@@ -67,6 +67,7 @@ pub struct CliText {
     pub help: &'static str,
     pub version: &'static str,
     pub directory: &'static str,
+    pub wireguard: &'static str,
     pub stdin: &'static str,
     pub merge: &'static str,
     pub json: &'static str,

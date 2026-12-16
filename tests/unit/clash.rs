@@ -323,13 +323,18 @@ fn clash_hides_proxy_credentials_and_respects_the_inventory_filter() -> Result<(
         "http://fixture:canary@127.0.0.1:50003#canary-hidden".into(),
     ];
     settings.node_filter.exclude = vec!["*-hidden".into()];
-    let nodes = crate::subscription::manual_nodes(&settings)?;
+    let mut nodes = crate::subscription::manual_nodes(&settings)?;
+    nodes.push(Node {
+        name: "canary-wg".into(),
+        outbound: json!({"protocol":"wireguard","settings":{"secretKey":"canary","peers":[{"endpoint":"canary","preSharedKey":"canary"}]}})
+    });
     server.update(&settings, &State::default(), &nodes);
     let provider = read(&address, "/providers/proxies")?;
     let entries = provider["providers"]["Proxywatch"]["proxies"]
         .as_array()
         .unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[2]["type"], "WireGuard");
     assert_eq!(entries[0]["type"], "Socks5");
     assert_eq!(entries[0]["udp"], true);
     assert_eq!(entries[1]["type"], "Http");

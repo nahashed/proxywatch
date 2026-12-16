@@ -1,6 +1,7 @@
 pub(crate) mod doh;
 mod formats;
 mod metadata;
+pub(crate) mod wireguard;
 pub use formats::Format;
 pub use metadata::Metadata;
 #[path = "../data/mihomo-fields.rs"]
@@ -475,6 +476,10 @@ fn convert(value: &Value) -> NodeResult<Node> {
         valid_node_name(name) && !name.contains("://"),
         invalid_node_name
     );
+    if value["type"] == "wireguard" {
+        validate_fields(fields)?;
+        return wireguard::node(value, name);
+    }
     let server = text(fields, "server")?;
     let port = port(value).ok_or_else(|| node_error!(invalid_node_port))?;
     validate_fields(fields)?;
@@ -570,6 +575,7 @@ fn warnings(value: &Value) -> Vec<NodeError> {
         "vmess" => &["uuid", "cipher", "alterId"],
         "trojan" => &["password"],
         "ss" => &["cipher", "password", "udp-over-tcp"],
+        "wireguard" => wireguard::OPTIONS,
         "hy2" | "hysteria2" => HYSTERIA2,
         _ => &[],
     };
@@ -602,6 +608,9 @@ fn validate_fields(fields: &Map<String, Value>) -> NodeResult<()> {
         );
     }
     for &key in mihomo_fields::BLOCKED {
+        if key == "private-key" && fields.get("type").is_some_and(|v| v == "wireguard") {
+            continue;
+        }
         require!(!fields.contains_key(key), unsupported_option, key);
     }
     if let Some(smux) = fields.get("smux") {

@@ -30,6 +30,7 @@ fn protocol(node: &Node) -> &'static str {
         Some("hysteria" | "hysteria2") => "Hysteria2",
         Some("socks") => "Socks5",
         Some("http") => "Http",
+        Some("wireguard") => "WireGuard",
         _ => "Xray",
     }
 }

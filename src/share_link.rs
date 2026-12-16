@@ -89,7 +89,7 @@ fn port(text: &str) -> NodeResult<u16> {
         .ok_or_else(|| node_error!(invalid_node_port))
 }
 
-fn endpoint(value: &str, hy2: bool) -> NodeResult<(&str, u16, Option<&str>)> {
+pub(crate) fn endpoint(value: &str, hy2: bool) -> NodeResult<(&str, u16, Option<&str>)> {
     let value = value.strip_suffix('/').unwrap_or(value);
     let (server, ports) = if let Some(ip) = value.strip_prefix('[') {
         let (host, rest) = ip
@@ -376,6 +376,44 @@ fn proxy_link(protocol: &str, link: &str, remark: &str) -> NodeResult<Value> {
     Ok(node)
 }
 
+fn wireguard(link: &str, remark: &str, options: Params) -> Option<Value> {
+    let name = if remark.is_empty() {
+        "WireGuard"
+    } else {
+        remark
+    };
+    let Some((secret, host)) = link.rsplit_once('@') else {
+        if !options.0.is_empty() {
+            return None;
+        }
+        let text = zeroize::Zeroizing::new(decode_base64(link)?);
+        return crate::subscription::wireguard::profile(&text, name);
+    };
+    let (server, port, _) = endpoint(host, false).ok()?;
+    let mut node = json!({"type":"wireguard","name":name,"server":server,"port":port,"private-key":decode(secret).ok()?});
+    for (k, v) in options.0 {
+        let field = match k.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+            "address" | "localaddress" => "address",
+            "publickey" => "public-key",
+            "presharedkey" | "psk" => "pre-shared-key",
+            "reserved" => "reserved",
+            "allowedips" => "allowed-ips",
+            "persistentkeepalive" | "keepalive" => "persistent-keepalive",
+            "mtu" => "mtu",
+            _ => return None,
+        };
+        if node.get(field).is_some() {
+            return None;
+        }
+        node[field] = if matches!(field, "mtu" | "persistent-keepalive") {
+            json!(v.parse::<u16>().ok()?)
+        } else {
+            json!(v)
+        };
+    }
+    Some(node)
+}
+
 pub fn parse(line: &str) -> NodeResult<Value> {
     let (scheme, link) = line
         .trim()
@@ -383,6 +421,7 @@ pub fn parse(line: &str) -> NodeResult<Value> {
         .ok_or_else(|| node_error!(invalid_share_link))?;
     let scheme = scheme.to_ascii_lowercase();
     let protocol = match scheme.as_str() {
+        "wg" | "wireguard" => "wireguard",
         "hy2" => "hysteria2",
         p @ ("hysteria2" | "ss" | "trojan" | "vmess" | "vless" | "http" | "socks5") => p,
         _ => return Err(node_error!(unsupported_proxy_type)),
@@ -395,6 +434,9 @@ pub fn parse(line: &str) -> NodeResult<Value> {
     let (link, query) = link.split_once('?').unwrap_or((link, ""));
     let options = Params::parse(query)?;
     options.check()?;
+    if protocol == "wireguard" {
+        return wireguard(link, &remark, options).ok_or_else(|| node_error!(invalid_wireguard));
+    }
     if protocol == "vmess" && !link.contains('@') {
         return legacy_vmess(&decode(link)?, &remark);
     }

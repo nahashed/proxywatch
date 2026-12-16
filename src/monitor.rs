@@ -249,7 +249,7 @@ fn can_drain(node: &Node, inventory: &[Node], settings: &Settings, state: &State
 
 struct Round<'a> {
     nodes: &'a [Node],
-    unresolved: &'a std::collections::BTreeSet<String>,
+    unresolved: &'a BTreeMap<String, FailureStage>,
     settings: &'a Settings,
     scan_reserves: bool,
     balanced: Vec<&'a str>,
@@ -280,18 +280,16 @@ impl Round<'_> {
             .collect();
         state.nodes.retain(|name, _| {
             ordered.iter().any(|node| node.name == *name)
-                || self.unresolved.contains(name) && self.settings.allows_node(name)
+                || self.unresolved.contains_key(name) && self.settings.allows_node(name)
         });
-        for name in self
+        for (name, &stage) in self
             .unresolved
             .iter()
-            .filter(|name| self.settings.allows_node(name))
+            .filter(|(name, _)| self.settings.allows_node(name))
         {
             let health = state.nodes.entry(name.clone()).or_default();
-            if health.available != Some(false)
-                || health.failure_stage != Some(FailureStage::Address)
-            {
-                observe(health, Err(FailureStage::Address), 1, clock()?, &[]);
+            if health.available != Some(false) || health.failure_stage != Some(stage) {
+                observe(health, Err(stage), 1, clock()?, &[]);
             }
         }
         for node in &ordered {
@@ -1480,7 +1478,7 @@ mod tests {
             Round {
                 balanced: vec![],
                 nodes: &[],
-                unresolved: &["edge".to_owned()].into(),
+                unresolved: &[("edge".to_owned(), FailureStage::Address)].into(),
                 settings: &Settings::default(),
                 scan_reserves: true,
                 threshold: 3,

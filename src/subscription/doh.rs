@@ -1,7 +1,10 @@
 mod wire;
 
 use super::Node;
-use crate::{runtime_text::message, storage::Settings};
+use crate::{
+    runtime_text::message,
+    storage::{FailureStage, Settings},
+};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Url, blocking::Client, header, redirect::Policy};
 use serde_json::Value;
@@ -109,7 +112,22 @@ fn preserve_name(stream: &mut Value, name: &str) {
     }
 }
 
+fn peer_host(peer: &Value) -> Option<(String, u16)> {
+    let (host, port, _) = crate::share_link::endpoint(peer["endpoint"].as_str()?, false).ok()?;
+    Some((host.trim_end_matches('.').to_ascii_lowercase(), port))
+}
+
 fn rewrite(outbound: &mut Value, cache: &BTreeMap<String, Entry>) -> Option<()> {
+    if outbound["protocol"] == "wireguard" {
+        for peer in outbound["settings"]["peers"].as_array_mut()? {
+            let (host, port) = peer_host(peer)?;
+            if host.parse::<IpAddr>().is_err() {
+                let ip = cache.get(&host)?.address?;
+                peer["endpoint"] = Value::String(std::net::SocketAddr::new(ip, port).to_string());
+            }
+        }
+        return Some(());
+    }
     let path = address_path(outbound)?;
     let original = hostname(outbound.pointer(path)?);
     if let Some(name) = &original {
@@ -141,7 +159,7 @@ pub(crate) struct Resolver {
     original: Vec<Node>,
     excluded: BTreeSet<String>,
     entries: BTreeMap<String, Entry>,
-    pub failed: BTreeSet<String>,
+    pub failed: BTreeMap<String, FailureStage>,
     deadline: Option<Instant>,
 }
 
@@ -164,7 +182,7 @@ impl Resolver {
             original: Vec::new(),
             excluded: settings.excluded_nodes.iter().cloned().collect(),
             entries: BTreeMap::new(),
-            failed: BTreeSet::new(),
+            failed: BTreeMap::new(),
             deadline: None,
         })
     }
@@ -200,6 +218,19 @@ impl Resolver {
                 .map(Vec::as_slice)
                 .unwrap_or_else(|| std::slice::from_ref(&node.outbound));
             for outbound in hops {
+                if outbound["protocol"] == "wireguard" {
+                    for peer in outbound["settings"]["peers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some((name, _)) = peer_host(peer)
+                            && name.parse::<IpAddr>().is_err()
+                        {
+                            hosts.insert(name);
+                        }
+                    }
+                }
                 if let Some(name) = address_path(outbound)
                     .and_then(|p| outbound.pointer(p))
                     .and_then(hostname)
@@ -256,7 +287,7 @@ impl Resolver {
             .deadline
             .map(|d| if d <= Instant::now() { retry } else { d });
         let mut next = self.original.clone();
-        let mut failed = BTreeSet::new();
+        let mut failed = BTreeMap::new();
         next.retain_mut(|node| {
             let valid = match node.outbound.as_array_mut() {
                 Some(hops) => hops
@@ -265,7 +296,17 @@ impl Resolver {
                 None => rewrite(&mut node.outbound, &self.entries).is_some(),
             };
             if !valid {
-                failed.insert(node.name.clone());
+                // A WireGuard peer is reached over UDP and has no TCP address stage.
+                let stage = if node
+                    .outbound
+                    .get("protocol")
+                    .is_some_and(|p| p == "wireguard")
+                {
+                    FailureStage::Handshake
+                } else {
+                    FailureStage::Address
+                };
+                failed.insert(node.name.clone(), stage);
             }
             valid
         });

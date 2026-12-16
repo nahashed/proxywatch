@@ -88,6 +88,7 @@ pub fn validate_outbound(value: &Value) -> NodeResult<()> {
             }
             return Ok(());
         }
+        "wireguard" => return crate::subscription::wireguard::validate(value),
         "hysteria" => return validate_hysteria(settings, stream),
         "vless" | "vmess" => {
             fields(settings, &["vnext"])?;
@@ -714,7 +715,7 @@ fn endpoint(value: &Value) -> NodeResult<()> {
     Ok(())
 }
 
-fn host(value: &str) -> NodeResult<()> {
+pub(crate) fn host(value: &str) -> NodeResult<()> {
     if value.parse::<IpAddr>().is_ok() {
         return Ok(());
     }

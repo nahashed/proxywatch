@@ -61,6 +61,13 @@ You can change routing, services, node pins and exclusions, subscription sources
 
 **Restart required** for changes to `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `clash_api`, `tun`, `geo_dir`, `geo_update`, `direct_bypass` or `xray_binary`. See the [CLI example](automation.md) for handling a rejected reload. Adding, removing or changing a dedicated port or renaming its service requires a restart. The `fields` array in a `restart_required` response includes `services`. Reordering services with unchanged port assignments works with `reload`.
 
+## WireGuard
+
+- `configure --wireguard FILE` imports a regular file of up to 256 KiB. Use this option separately from `--stdin` and `--merge`. The `[Interface]` section needs `PrivateKey` and `Address` and may include `MTU`. Supply one or more `[Peer]` sections with `PublicKey`, `Endpoint`, `AllowedIPs` and optional `PresharedKey` and `PersistentKeepalive`. See [import instructions](subscriptions.md#wireguard).
+- A `wireguard://` or `wg://` link uses the private key as user information before `@`, followed by a host and port. Enclose IPv6 hosts in brackets. Supply the tunnel `address` and peer `publicKey` in the query. Optional fields are `preSharedKey`, `allowedIPs`, `keepAlive`, `mtu` and `reserved`. Use comma-separated lists, percent-encode values and set the name in the URL fragment. The default name is `WireGuard`.
+- A [Mihomo](https://wiki.metacubex.one/en/config/proxies/wg/) `type: wireguard` entry takes `private-key`, `ip` or `ipv6` or both, and optional `mtu`, `reserved` and `persistent-keepalive`. Supply `server`, `port`, `public-key` and optional `pre-shared-key` and `allowed-ips` directly or inside `peers`.
+- Use Base64 keys of 32 bytes each. MTU defaults to 1420. All peers must share the same three `reserved` bytes, default `[0,0,0]`. With multiple peers, specify CIDR ranges for each, without duplicate prefixes. For a single peer in a link or Mihomo entry, omitted ranges cover both IP families. With `resolve_doh`, an unresolved peer makes the entire node unavailable.
+
 ## status --json
 
 With `status --check`, the CLI exits silently with code 0 for `healthy` or `degraded` and 1 for any other status. Read errors also return 1. Use `status --json --check` to print the same snapshot with these exit codes. Without `--check`, reading the snapshot successfully returns 0 regardless of status.

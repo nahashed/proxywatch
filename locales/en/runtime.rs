@@ -259,6 +259,7 @@ macro_rules! text {
     (handover_settings) => { "Could not remove incomplete settings. Check the configuration before retrying." };
     (handover_foreground) => { "Proxywatch is serving these ports in this terminal. Press Ctrl+C to return them to Xray." };
     (handover_returned) => { "The original Xray service is active again." };
+    (invalid_wireguard) => { "Cannot import the WireGuard profile. Check the file, keys, addresses and peers." };
     (delivery_retry) => { "Notification queued for another delivery attempt." };
 }
 pub(crate) use text;

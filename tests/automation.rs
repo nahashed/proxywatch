@@ -750,3 +750,43 @@ fn node_filter_rejects_empty_manual_selection_without_overwriting_settings() -> 
     }
     Ok(())
 }
+
+#[test]
+fn wireguard_import_is_exclusive_and_preserves_existing_settings() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("office.conf");
+    let name = file.to_str().unwrap();
+    let state = dir.path().join("settings.json");
+    let original = json!({"subscription_url":"https://example.invalid/demo","timeout_seconds":7});
+    fs::write(&state, serde_json::to_vec(&original)?)?;
+    let private = STANDARD.encode([88; 32]);
+    fs::write(
+        &file,
+        format!(
+            "[Interface]\nAddress=10.0.0.2\nPrivateKey={private}\n[Peer]\nPublicKey={}\nEndpoint=127.0.0.1:55555\nAllowedIPs=0.0.0.0/0\n",
+            STANDARD.encode([99; 32])
+        ),
+    )?;
+    let args = ["configure", "--wireguard", name];
+    for flag in ["--merge", "--stdin"] {
+        let failure = cli(dir.path(), &["configure", "--wireguard", name, flag], &[])?;
+        assert_eq!(failure.status.code(), Some(2));
+        assert!(serde_json::from_slice::<Value>(&fs::read(&state)?)? == original);
+    }
+    let ok = cli(dir.path(), &args, &[])?;
+    assert!(ok.status.success() && ok.stdout.is_empty() && ok.stderr.is_empty());
+    let bytes = fs::read(&state)?;
+    let saved = serde_json::from_slice::<Value>(&bytes)?;
+    assert!(saved["subscription_url"] == original["subscription_url"]);
+    assert_eq!(saved["timeout_seconds"], 7);
+    assert_eq!(saved["manual_links"].as_array().unwrap().len(), 1);
+    for invalid in [format!("PrivateKey={private}"), "x".repeat(256 * 1024 + 1)] {
+        fs::write(&file, invalid)?;
+        let out = cli(dir.path(), &args, &[])?;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty() && !String::from_utf8(out.stderr)?.contains(&private));
+        assert!(fs::read(&state)? == bytes);
+    }
+    Ok(())
+}

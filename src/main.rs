@@ -55,7 +55,10 @@ fn template(command: &str) -> String {
     help.push_str(&format!(" [{}]", labels.options_value));
     match command {
         "" | "help" => help.push_str(&format!(" [{}]", labels.command_value)),
-        "configure" => help.push_str(" --stdin [--merge]"),
+        "configure" => help.push_str(&format!(
+            " (--stdin [--merge] | --wireguard <{}>)",
+            labels.file_value
+        )),
         "status" => help.push_str(" <--json|--check>"),
         "paths" => help.push_str(" <URL> [--bytes N] [--repeat N] [--direct] [--json]"),
         "select" => help.push_str(&format!(
@@ -102,8 +105,10 @@ enum Command {
     Tui,
     #[command(about = text().configure, help_template = template("configure"))]
     Configure {
-        #[arg(long, required = true, help = text().stdin)]
+        #[arg(long, required_unless_present = "wireguard", help = text().stdin)]
         stdin: bool,
+        #[arg(long, value_name = text().file_value, conflicts_with_all = ["stdin", "merge"], help = text().wireguard)]
+        wireguard: Option<PathBuf>,
         #[arg(long, help = text().merge)]
         merge: bool,
     },
@@ -236,6 +241,10 @@ fn execute(arguments: Arguments) -> Result<ExitCode> {
                 ExitCode::SUCCESS
             });
         }
+        Command::Configure {
+            wireguard: Some(file),
+            ..
+        } => subscription::wireguard::import(&writable_paths()?, &file),
         Command::Configure { merge, .. } => {
             automation::configure(&writable_paths()?, std::io::stdin().lock(), merge)
         }

@@ -278,6 +278,8 @@ mod tests {
         };
         let timeout = Duration::from_secs(1);
         assert_eq!(tcp_reachable(&node, timeout), None);
+        node.outbound = json!({"protocol":"wireguard","settings":{"peers":[{"endpoint":format!("127.0.0.1:{port}")}]}});
+        assert_eq!(tcp_reachable(&node, timeout), None);
         node.outbound = json!([node.outbound,{"protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":port}]}}]);
         assert_eq!(tcp_reachable(&node, timeout), Some(true));
         for protocol in ["http", "socks"] {

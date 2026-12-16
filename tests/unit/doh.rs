@@ -112,7 +112,7 @@ fn rewriting_preserves_names_and_requires_every_hop() -> Result<()> {
     resolver.entries.get_mut("b.test").unwrap().address = None;
     assert!(resolver.resolve(&mut nodes).is_some());
     assert!(nodes.is_empty());
-    assert!(resolver.failed.contains("chain"));
+    assert!(resolver.failed.contains_key("chain"));
     assert!(resolver.resolve(&mut nodes).is_none());
     Ok(())
 }
@@ -293,7 +293,7 @@ fn doh_refresh_switches_live_xray_and_blocks_after_expiry() -> Result<()> {
         if let Some(value) = expected {
             assert_eq!(response?, value);
         } else {
-            assert!(resolver.failed.contains("edge"));
+            assert!(resolver.failed.contains_key("edge"));
             assert!(response.is_err());
         }
         if step == 3 {
@@ -316,4 +316,41 @@ fn doh_refresh_switches_live_xray_and_blocks_after_expiry() -> Result<()> {
         assert_eq!(engine.route().http, Some(front));
     }
     worker.join().unwrap()
+}
+
+#[test]
+fn wireguard_doh_resolves_every_peer_or_skips_the_whole_node() -> Result<()> {
+    let mut resolver = Resolver::new(&Settings {
+        resolve_doh: Some("https://127.0.0.1:1/".into()),
+        ..Default::default()
+    })?;
+    for (key, ip) in [("a.test", "192.0.2.1"), ("b.test", "2001:db8::1")] {
+        resolver.entries.insert(
+            key.into(),
+            Entry {
+                address: Some(ip.parse()?),
+                expires: Instant::now() + Duration::from_secs(10),
+            },
+        );
+    }
+    let original = Node {
+        name: "fixture".into(),
+        outbound: json!({"protocol":"wireguard",
+        "settings":{"peers":[{"endpoint":"a.test:1"},{"endpoint":"b.test:2"},{"endpoint":"[::1]:3"}]}}),
+    };
+    let mut nodes = vec![original.clone()];
+    resolver.replace(&mut nodes);
+    assert!(resolver.original[0] == original);
+    let peers = &nodes[0].outbound["settings"]["peers"];
+    assert_eq!(peers[0]["endpoint"], "192.0.2.1:1");
+    assert_eq!(peers[1]["endpoint"], "[2001:db8::1]:2");
+    assert_eq!(peers[2]["endpoint"], "[::1]:3");
+    resolver.entries.get_mut("b.test").unwrap().address = None;
+    resolver.resolve(&mut nodes);
+    assert!(nodes.is_empty());
+    assert_eq!(
+        resolver.failed.get("fixture"),
+        Some(&FailureStage::Handshake)
+    );
+    Ok(())
 }
