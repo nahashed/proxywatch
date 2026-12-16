@@ -599,7 +599,8 @@ fn geo_update_keeps_tunnels_and_marks_data_pending_until_xray_restarts() -> Resu
     let source = TcpListener::bind("127.0.0.1:0")?;
     source.set_nonblocking(true)?;
     let base = format!("http://{}/private-canary", source.local_addr()?);
-    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let reservation = TcpListener::bind("127.0.0.1:0")?;
+    let port = reservation.local_addr()?.port();
     // A minimal GeoIPList, with a different loopback /32 after publication.
     let old = b"\x0a\x0e\x0a\x02ZZ\x12\x08\x0a\x04\x7f\x00\x00\x02\x10\x20";
     let mut next = *old;
@@ -617,19 +618,20 @@ fn geo_update_keeps_tunnels_and_marks_data_pending_until_xray_restarts() -> Resu
     });
     fs::write(path.join("settings.json"), serde_json::to_vec(&settings)?)?;
     let log = path.join("log");
-    let launch = || -> Result<Process> {
+    let launch = |reserved: Option<TcpListener>| -> Result<Process> {
         let file = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&log)?;
-        Ok(Process(
-            cli(path, "run")
-                .stdout(file.try_clone()?)
-                .stderr(file)
-                .spawn()?,
-        ))
+        let mut command = cli(path, "run");
+        command.stdout(file.try_clone()?).stderr(file);
+        drop(reserved);
+        Ok(Process(command.spawn()?))
     };
     let status = || -> Result<Value> {
+        // Status briefly takes a shared daemon.lock. The monitor publishes its
+        // endpoint only after acquiring the exclusive lock on each launch.
+        ensure!(path.join("api.runtime").exists());
         let output = cli(path, "status").arg("--json").output()?;
         ensure!(output.status.success());
         ensure!(!String::from_utf8_lossy(&output.stdout).contains("private-canary"));
@@ -637,8 +639,34 @@ fn geo_update_keeps_tunnels_and_marks_data_pending_until_xray_restarts() -> Resu
         assert_ne!(record["geo_update"]["success"], false);
         Ok(record)
     };
-    let mut monitor = launch()?;
-    wait(|| status().is_ok_and(|s| s["status"] == "healthy")).with_context(|| {
+    let wait_running = |monitor: &mut Process, ready: &mut dyn FnMut() -> bool| -> Result<()> {
+        wait(|| !matches!(monitor.0.try_wait(), Ok(None)) || ready())?;
+        if let Some(exit) = monitor.0.try_wait()? {
+            // Never include a raw log line or the source URL in test output.
+            let text = fs::read_to_string(&log).unwrap_or_default();
+            ensure!(
+                !text.contains("private-canary"),
+                "private URL leaked to monitor log"
+            );
+            let reason = if text.contains(&format!("Local port {port} is unavailable")) {
+                "HTTP port unavailable"
+            } else if text.contains("lock file is unavailable") {
+                "daemon lock unavailable"
+            } else {
+                "unexpected exit"
+            };
+            anyhow::bail!(
+                "monitor exited ({exit}): {reason}, log lines={}",
+                text.lines().count()
+            );
+        }
+        Ok(())
+    };
+    let mut monitor = launch(Some(reservation))?;
+    wait_running(&mut monitor, &mut || {
+        status().is_ok_and(|s| s["status"] == "healthy")
+    })
+    .with_context(|| {
         let record = status().unwrap_or_default();
         format!(
             "initial Xray start. Process={:?}, state={}, failure={}, errors={}",
@@ -659,7 +687,7 @@ fn geo_update_keeps_tunnels_and_marks_data_pending_until_xray_restarts() -> Resu
         .collect();
     for body in [format!("{sum}  geoip.dat\n").into_bytes(), next.to_vec()] {
         let mut connection = None;
-        wait(|| {
+        wait_running(&mut monitor, &mut || {
             connection = source.accept().ok();
             connection.is_some()
         })
@@ -685,8 +713,10 @@ fn geo_update_keeps_tunnels_and_marks_data_pending_until_xray_restarts() -> Resu
         )?;
         stream.write_all(&body)?;
     }
-    wait(|| status().is_ok_and(|s| s["geo_update"]["restart_required"] == true))
-        .context("verified data publication")?;
+    wait_running(&mut monitor, &mut || {
+        status().is_ok_and(|s| s["geo_update"]["restart_required"] == true)
+    })
+    .context("verified data publication")?;
     let saved = status()?["geo_update"].clone();
     assert_eq!(saved["success"], true);
     assert_eq!(fs::read(&geoip)?, next);
@@ -695,15 +725,18 @@ fn geo_update_keeps_tunnels_and_marks_data_pending_until_xray_restarts() -> Resu
     client.read_exact(&mut reply)?;
     assert_eq!(reply, *b"x");
     drop((client, server));
+    // Keep other fixtures from claiming this port between stop and restart.
+    let restart_guard = LAUNCH.lock().unwrap();
     assert!(cli(path, "stop").output()?.status.success());
     assert!(monitor.0.wait()?.success());
 
-    let mut monitor = launch()?;
-    wait(|| {
+    let mut monitor = launch(None)?;
+    wait_running(&mut monitor, &mut || {
         status()
             .is_ok_and(|s| s["status"] == "healthy" && s["geo_update"]["restart_required"] == false)
     })
     .context("Xray start with new data")?;
+    drop(restart_guard);
     assert_eq!(status()?["geo_update"]["checked_at"], saved["checked_at"]);
     assert!(source.accept().is_err());
     assert!(cli(path, "stop").output()?.status.success());
