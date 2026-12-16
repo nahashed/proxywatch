@@ -122,6 +122,8 @@ Restart the monitor. Both ports share the main `listen_address` and `proxy_auth`
 
 The `routing.block` rules run first. All remaining traffic on a dedicated port follows that service regardless of domain or global `proxy` and `direct` rules. Add `domains` to route matching requests from the main listeners through the service too. Omit `fixed_node` for automatic failover. If a pinned node fails, the port waits for recovery. A permitted direct fallback applies to every destination on that service port.
 
+After a restart, wait for the dedicated service to report availability in `status --json`. The main route can be healthy while the first service check is still running.
+
 ## Update geo data
 
 Automatic downloads are off by default. To use them, add `geo_update` to your settings. The following example uses placeholder URLs. Replace both with HTTPS URLs from a provider you trust. The checksum verifies the downloaded bytes. It cannot detect a compromised provider that publishes a matching checksum.

@@ -454,3 +454,31 @@ fn service_filter_permits_disjoint_nodes_and_never_bypasses_an_empty_selection()
     assert!(empty.finished() && empty.take().is_none());
     assert!(!empty.result(&nodes, true, 10).available);
 }
+
+#[test]
+fn dedicated_ports_wait_for_fresh_checks_without_losing_priority() {
+    let mut service = service();
+    service.listen = Some(crate::routing::ServiceListen {
+        http_port: Some(23456),
+        socks_port: None,
+    });
+    let mut settings = Settings::default();
+    settings.services.push(service.clone());
+    let mut state = State::default();
+    let saved = ServiceState {
+        preferred: Some("C".into()),
+        active: Some("C".into()),
+        available: true,
+        ..Default::default()
+    };
+    state.services.insert(service.name.clone(), saved);
+    let mut services = Services::default();
+    services.restore_ports(&settings, &mut state);
+    assert!(state.services.is_empty());
+    let previous = services.startup.get(&service.name);
+    let nodes = inventory();
+    let scan = Scan::new(&service, previous, &nodes, &settings, Some(&nodes[0]), true);
+    let next = finish(scan, &nodes, [Some(1), Some(2), Some(10)]);
+    assert_eq!(next.active.as_deref(), Some("C"));
+    assert!(change(&service, previous, &next).is_none());
+}

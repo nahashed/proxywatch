@@ -3,7 +3,7 @@ use crate::{engine, routing::Service, single::Single, storage::ServiceState};
 use anyhow::Result;
 use reqwest::{blocking::Client, redirect::Policy};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -249,6 +249,7 @@ struct Schedule {
 
 #[derive(Default)]
 pub(super) struct Services {
+    startup: BTreeMap<String, ServiceState>,
     schedules: Vec<Schedule>,
     tasks: Vec<Task>,
     cursor: usize,
@@ -256,6 +257,18 @@ pub(super) struct Services {
 }
 
 impl Services {
+    // Keep the previous choice for priority and event comparison, but a new
+    // engine blocks dedicated ports until its first service probe succeeds.
+    pub(super) fn restore_ports(&mut self, settings: &Settings, state: &mut State) {
+        for service in &settings.services {
+            if service.listen.is_some()
+                && let Some(previous) = state.services.remove(&service.name)
+            {
+                self.startup.insert(service.name.clone(), previous);
+            }
+        }
+    }
+
     pub(super) fn with_wake(wake: mpsc::SyncSender<()>) -> Self {
         Self {
             wake: Some(wake),
@@ -330,7 +343,10 @@ impl Services {
                 continue;
             }
             let service = &settings.services[index];
-            let previous = state.services.get(&service.name);
+            let previous = state
+                .services
+                .get(&service.name)
+                .or_else(|| self.startup.get(&service.name));
             let scan = slot.scan.get_or_insert_with(|| {
                 Scan::new(
                     service,
@@ -357,6 +373,7 @@ impl Services {
                     status.direct_bypass,
                 )?;
             }
+            self.startup.remove(&service.name);
             events.extend(event);
             state.services.insert(service.name.clone(), status);
             slot.scan = None;

@@ -819,6 +819,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             }
         }
     }
+    services.restore_ports(&settings, &mut state);
     let mut bootstrap = data.is_some()
         && !settings.subscription_url.is_empty()
         && settings.refresh_route != crate::storage::RefreshRoute::Direct;
