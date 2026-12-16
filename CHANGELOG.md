@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.4.0](https://github.com/nahashed/proxywatch/releases/tag/v1.4.0)
+
+- Connect an MCP client over stdio with `pwch mcp`. Choose `--access read` for inspection, `control` for route and monitor actions, or `admin` to edit selected settings. The default is `control`.
+- Use `pwch mcp --codemode` to expose only `search` and `execute`. A single JavaScript function can measure several paths and select a node. Each call has a fresh QuickJS runtime, a 30-second deadline and a limit of 50 tool calls.
+- Connect zashboard or MetaCubeXD through the optional Clash API. It requires a secret file, uses node aliases and keeps open connections when switching routes. It is disabled by default.
+
 ## [1.3.0](https://github.com/nahashed/proxywatch/releases/tag/v1.3.0)
 
 - Filter subscription nodes by name on the main route or an independent service. Patterns ignore case and support `*`. Empty matches keep the last usable configuration.
