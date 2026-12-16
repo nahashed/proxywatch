@@ -153,7 +153,7 @@ pub fn validate(settings: &Settings) -> Result<()> {
     ensure!(api.is_none() || api != metrics, message!(api_address));
     for address in [api, metrics].into_iter().flatten() {
         ensure!(
-            !settings.ports().contains(&Some(address.port())),
+            !settings.proxy_ports().any(|port| port == address.port()),
             message!(api_address)
         );
     }

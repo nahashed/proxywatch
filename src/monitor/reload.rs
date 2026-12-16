@@ -28,6 +28,19 @@ fn restart_fields(old: &Settings, next: &Settings, binary: &str) -> Vec<&'static
         geo_dir,
         direct_bypass
     );
+    // Match by name so a reorder can replace routing without moving a socket.
+    fn listeners(
+        settings: &Settings,
+    ) -> std::collections::BTreeMap<&str, crate::routing::ServiceListen> {
+        settings
+            .services
+            .iter()
+            .filter_map(|service| Some((service.name.as_str(), service.listen?)))
+            .collect()
+    }
+    if listeners(old) != listeners(next) {
+        fields.push("services");
+    }
     if next.xray_binary != binary {
         fields.push("xray_binary");
     }

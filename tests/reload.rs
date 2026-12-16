@@ -54,6 +54,10 @@ fn cli(dir: &Path, action: &str) -> Command {
 
 // Serve local probes until the test drops its sender.
 fn origin() -> Result<(String, mpsc::Sender<()>)> {
+    marked_origin("default")
+}
+
+fn marked_origin(marker: &'static str) -> Result<(String, mpsc::Sender<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/check", listener.local_addr()?);
     listener.set_nonblocking(true)?;
@@ -64,12 +68,25 @@ fn origin() -> Result<(String, mpsc::Sender<()>)> {
                 Ok((mut stream, _)) => {
                     stream.set_nonblocking(false)?;
                     stream.set_read_timeout(Some(WAIT))?;
+                    let mut hold = false;
                     for line in BufReader::new(&stream).lines() {
-                        if line?.is_empty() {
+                        let line = line?;
+                        hold |= line.starts_with("GET /hold ");
+                        if line.is_empty() {
                             break;
                         }
                     }
-                    stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+                    if hold {
+                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx")?;
+                        thread::spawn(move || {
+                            let _ = stream.read(&mut [0]);
+                        });
+                        continue;
+                    }
+                    write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nX-Edge: {marker}\r\nConnection: close\r\n\r\n"
+                    )?;
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => (),
                 Err(e) => return Err(e.into()),
@@ -81,14 +98,22 @@ fn origin() -> Result<(String, mpsc::Sender<()>)> {
 }
 
 fn edge(binary: &str) -> Result<(Process, String)> {
+    edge_to(binary, None)
+}
+
+fn edge_to(binary: &str, target: Option<&str>) -> Result<(Process, String)> {
     let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-    let config = json!({
+    let mut config = json!({
         "inbounds":[{"protocol":"vless","listen":"127.0.0.1","port":addr.port(),
             "settings":{"clients":[{"id":UUID}],"decryption":"none"}}],
         "outbounds":[{"protocol":"freedom","settings":{"finalRules":[
             {"action":"allow","ip":["127.0.0.1/32"]},{"action":"block","ip":["0.0.0.0/0","::/0"]}
         ]}}]
     });
+    if let Some(url) = target {
+        let port = reqwest::Url::parse(url)?.port().unwrap();
+        config["outbounds"][0]["settings"]["redirect"] = json!(format!("127.0.0.1:{port}"));
+    }
     let mut child = Process(
         Command::new(binary)
             .args(["run", "-format", "json", "-config", "stdin:"])
@@ -343,6 +368,180 @@ fn empty_node_filter_rejects_reload_and_refresh_without_replacing_the_raw_cache(
     wait(|| fs::read_to_string(&log).is_ok_and(|s| s.contains("node_filter")))?;
     assert_eq!(fs::read(&cache)?, saved);
     assert_eq!(nodes()?["nodes"][0]["name"], "EU-One");
+    assert!(cli(path, "stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn dedicated_service_ports_follow_pins_and_block_rules_across_reorders() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let settings = path.join("settings.json");
+    let (first, _one) = marked_origin("one")?;
+    let (second, _two) = marked_origin("two")?;
+    let (_a, a) = edge_to(&binary, Some(&first))?;
+    let (_b, b) = edge_to(&binary, Some(&second))?;
+    let reserved = (0..4)
+        .map(|_| TcpListener::bind("127.0.0.1:0"))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let port = |i: usize| reserved[i].local_addr().unwrap().port();
+    let (main, http, socks, alternate) = (port(0), port(1), port(2), port(3));
+    let mut config = json!({
+        "manual_links":[a,b.replace("#local","#other")], "xray_binary":binary,
+        "http_port":main, "socks_port":null, "proxy_auth":{"username":"a","password":"b"},
+        "check_url":first,"control_url":first,"interval_seconds":5,"timeout_seconds":2,
+        "routing":{"block":["port:9"],"direct":["127.0.0.1/32"]},
+        "services":[
+            {"name":"One","own_route":true,"interval_seconds":2,"check_url":first,
+             "fixed_node":"local","listen":{"http_port":http}},
+            {"name":"Two","own_route":true,"interval_seconds":2,"check_url":second,
+             "fixed_node":"other","listen":{"socks_port":socks,"http_port":alternate}}
+        ]
+    });
+    fs::write(&settings, config.to_string())?;
+    drop(reserved);
+    let mut monitor = Process(
+        cli(path, "run")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let api = Client::builder()
+        .no_proxy()
+        .unix_socket(path.join("api.sock"))
+        .timeout(WAIT)
+        .build()?;
+    let ready = || {
+        api.get("http://localhost/v1/status")
+            .send()
+            .and_then(|r| r.json::<Value>())
+            .is_ok_and(|v| {
+                v["status"] == "healthy"
+                    && v["services"][0]["available"] == true
+                    && v["services"][1]["available"] == true
+            })
+    };
+    wait(ready)?;
+    let through = |scheme: &str, port, auth| -> Result<Client> {
+        let proxy = Proxy::all(format!("{scheme}://127.0.0.1:{port}"))?;
+        Ok(Client::builder()
+            .no_proxy()
+            .proxy(if auth {
+                proxy.basic_auth("a", "b")
+            } else {
+                proxy
+            })
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(2))
+            .build()?)
+    };
+    let http_one = through("http", http, true)?;
+    let http_two = through("http", alternate, true)?;
+    let socks_two = through("socks5h", socks, true)?;
+    let via = |client: &Client| -> Option<String> {
+        let reply = client.get(&first).send().ok()?;
+        Some(reply.headers().get("x-edge")?.to_str().ok()?.to_owned())
+    };
+    assert_eq!(
+        through("http", http, false)?.get(&first).send()?.status(),
+        407
+    );
+    assert!(via(&through("socks5h", socks, false)?).is_none());
+    let verify = || {
+        assert_eq!(via(&http_one).as_deref(), Some("one"));
+        assert_eq!(via(&http_two).as_deref(), Some("two"));
+        assert_eq!(via(&socks_two).as_deref(), Some("two"));
+        for client in [&http_one, &socks_two] {
+            assert!(
+                !client
+                    .get("http://127.0.0.1:9/")
+                    .send()
+                    .is_ok_and(|r| r.status().is_success())
+            );
+        }
+    };
+    verify();
+    let reload = |config: &Value, expected: u16| -> Result<Value> {
+        fs::write(&settings, config.to_string())?;
+        let reply = api
+            .post("http://localhost/v1/reload")
+            .json(&json!({}))
+            .send()?;
+        assert_eq!(reply.status().as_u16(), expected);
+        Ok(reply.json()?)
+    };
+    // Each dedicated route can use a pool disjoint from the main one.
+    let mut filtered = config.clone();
+    filtered["node_filter"] = json!({"include":["loc*"]});
+    filtered["services"][1]["node_filter"] = json!({"include":["OTH*"]});
+    filtered["services"][1]["fixed_node"] = Value::Null;
+    reload(&filtered, 200)?;
+    wait(|| via(&http_one).as_deref() == Some("one") && via(&socks_two).as_deref() == Some("two"))?;
+    verify();
+    reload(&config, 200)?;
+    wait(|| via(&socks_two).as_deref() == Some("two"))?;
+    let mut held = socks_two
+        .get(first.replace("/check", "/hold"))
+        .timeout(WAIT)
+        .send()?;
+    let mut data = [0];
+    held.read_exact(&mut data)?;
+    assert_eq!(data, *b"x");
+    config["services"].as_array_mut().unwrap().reverse();
+    reload(&config, 200)?;
+    // A full rule replacement blocks new streams until service probes reapply their selections.
+    wait(|| via(&http_one).as_deref() == Some("one") && via(&socks_two).as_deref() == Some("two"))?;
+    verify();
+    let mut changed = config.clone();
+    changed["services"][0]["name"] = json!("Renamed");
+    assert_eq!(reload(&changed, 409)?["fields"], json!(["services"]));
+    changed = config.clone();
+    changed["services"][0]["listen"]
+        .as_object_mut()
+        .unwrap()
+        .remove("socks_port");
+    assert_eq!(reload(&changed, 409)?["fields"], json!(["services"]));
+    verify();
+    fs::write(&settings, config.to_string())?;
+    // Let completed HTTP requests leave the relay. Only the held SOCKS stream remains.
+    wait(|| {
+        api.get("http://localhost/v1/nodes")
+            .send()
+            .and_then(|r| r.json::<Value>())
+            .is_ok_and(|v| {
+                v["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| n["active_sessions"].as_u64().unwrap())
+                    .sum::<u64>()
+                    == 1
+            })
+    })?;
+    let conflict = api
+        .post("http://localhost/v1/services/Two/route")
+        .json(&json!({"node":"local"}))
+        .send()?;
+    assert_eq!(conflict.status(), 409);
+    assert_eq!(conflict.json::<Value>()?["active_sessions"], 1);
+    let change = api
+        .post("http://localhost/v1/services/Two/route")
+        .json(&json!({"node":"local","sessions":"close"}))
+        .send()?;
+    assert_eq!(change.status(), 202);
+    assert!(held.read_exact(&mut data).is_err());
+    wait(|| via(&socks_two).as_deref() == Some("one"))?;
+    assert_eq!(via(&http_two).as_deref(), Some("one"));
+    // A missing pin must not leak traffic through the main or explicit direct route.
+    config["services"][0]["fixed_node"] = json!("missing");
+    reload(&config, 200)?;
+    wait(|| via(&http_one).as_deref() == Some("one"))?;
+    assert!(via(&http_two).is_none());
+    assert!(via(&socks_two).is_none());
     assert!(cli(path, "stop").output()?.status.success());
     assert!(monitor.0.wait()?.success());
     Ok(())

@@ -56,9 +56,7 @@ pub struct BindIssue {
 
 fn bind_issues(settings: &Settings) -> Vec<BindIssue> {
     settings
-        .ports()
-        .into_iter()
-        .flatten()
+        .proxy_ports()
         .filter_map(|port| {
             TcpListener::bind((settings.listen_address, port))
                 .err()
@@ -101,12 +99,13 @@ pub fn external_bind_issues(
         }
         return issues;
     }
-    if let Some((address, bound)) = crate::stop::bound_ports(paths) {
+    if let Some((address, bound, services)) = crate::stop::bound_listeners(paths) {
         if address != settings.listen_address && !address.is_unspecified() {
             return issues;
         }
         issues.retain(|issue| {
-            issue.kind != io::ErrorKind::AddrInUse || !bound.contains(&Some(issue.port))
+            issue.kind != io::ErrorKind::AddrInUse
+                || (!bound.contains(&Some(issue.port)) && !services.contains(&issue.port))
         });
         return issues;
     }

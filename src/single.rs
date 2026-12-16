@@ -41,6 +41,7 @@ pub struct Single {
     registry: Registry,
     dispatch: Dispatch,
     route: Route,
+    pub(crate) service_ports: BTreeMap<u16, SocketAddr>,
     selected: Mutex<BTreeMap<String, String>>,
     services: BTreeMap<usize, (bool, bool)>,
     bypass: Option<(SocketAddr, ProxyAuth)>,
@@ -78,6 +79,7 @@ impl Single {
             binary: settings.xray_binary.clone(),
             api,
             registry: plan.registry,
+            service_ports: plan.service_ports,
             dispatch: plan.dispatch,
             bypass: plan.bypass,
             route,
@@ -101,6 +103,7 @@ impl Single {
                 && [route.http, route.socks, route.mixed]
                     .into_iter()
                     .flatten()
+                    .chain(engine.service_ports.values().copied())
                     .all(|address| {
                         TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok()
                     })

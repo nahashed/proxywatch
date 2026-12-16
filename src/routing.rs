@@ -30,6 +30,8 @@ pub struct Routing {
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Service {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<ServiceListen>,
     pub name: String,
     pub check_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +49,29 @@ pub struct Service {
     pub allow_direct: bool,
     #[serde(default)]
     pub allow_direct_bypass: bool,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceListen {
+    pub http_port: Option<u16>,
+    pub socks_port: Option<u16>,
+}
+
+impl Service {
+    pub fn listeners(&self) -> impl Iterator<Item = (&'static str, u16)> {
+        let ports = self.listen.unwrap_or_default();
+        [("http", ports.http_port), ("socks", ports.socks_port)]
+            .into_iter()
+            .filter_map(|(protocol, port)| Some((protocol, port?)))
+    }
+}
+
+// Public ports stay bound across reloads even when service indices change.
+pub(crate) const SERVICE_INBOUND: &str = "service-in-";
+
+pub(crate) fn inbound_tag(port: u16) -> String {
+    format!("{SERVICE_INBOUND}{port}")
 }
 
 fn valid_domain(value: &str) -> bool {
@@ -250,6 +275,7 @@ pub fn validate(settings: &Settings) -> Result<()> {
         Matches::parse(settings, items, false)?;
     }
     let mut names = HashSet::new();
+    let mut ports: HashSet<_> = settings.ports().into_iter().flatten().collect();
     ensure!(settings.services.len() <= 16, message!(invalid_service));
     for service in &settings.services {
         ensure!(
@@ -268,6 +294,18 @@ pub fn validate(settings: &Settings) -> Result<()> {
                     && url.password().is_none()),
             message!(invalid_service)
         );
+        if service.listen.is_some() {
+            ensure!(
+                service.own_route && service.listeners().next().is_some(),
+                message!(invalid_service_listen)
+            );
+            ensure!(
+                service
+                    .listeners()
+                    .all(|(_, port)| port != 0 && ports.insert(port)),
+                message!(different_ports)
+            );
+        }
         ensure!(
             service
                 .fixed_node
@@ -276,7 +314,7 @@ pub fn validate(settings: &Settings) -> Result<()> {
                     && crate::subscription::valid_node_name(node)
                     && !settings.excluded_nodes.iter().any(|n| n == node))
                 && (!service.allow_direct || service.own_route)
-                && (!service.own_route || !service.domains.is_empty()),
+                && (!service.own_route || !service.domains.is_empty() || service.listen.is_some()),
             message!(invalid_service_domains)
         );
         ensure!(
@@ -305,7 +343,15 @@ pub(crate) fn configure(
     let outbound = |name: &str| json!({"type":"field","inboundTag":tags,"outboundTag":name});
     let mut balancers = vec![balancer("main")];
     let routing = &settings.routing;
-    Matches::parse(settings, &routing.block, false)?.append(rules, &outbound("block"));
+    let mut block = outbound("block");
+    let mut all_tags = tags.to_vec();
+    all_tags.extend(
+        settings
+            .service_listeners()
+            .map(|(_, port)| inbound_tag(port)),
+    );
+    block["inboundTag"] = json!(all_tags);
+    Matches::parse(settings, &routing.block, false)?.append(rules, &block);
     for (index, service) in settings
         .services
         .iter()
@@ -314,6 +360,13 @@ pub(crate) fn configure(
     {
         let name = service_tag(index);
         balancers.push(balancer(&name));
+        let dedicated: Vec<_> = service
+            .listeners()
+            .map(|(_, port)| inbound_tag(port))
+            .collect();
+        if !dedicated.is_empty() {
+            rules.push(json!({"type":"field","inboundTag":dedicated,"balancerTag":name}));
+        }
         Matches::parse(settings, &service.domains, true)?.append(rules, &proxy(&name));
     }
     Matches::parse(settings, &routing.proxy, false)?.append(rules, &proxy("main"));

@@ -12,6 +12,7 @@ fn example() -> Service {
         allow_direct: false,
         allow_direct_bypass: false,
         volume_check: None,
+        listen: None,
     }
 }
 
@@ -316,5 +317,61 @@ fn packet_mark_is_confined_to_the_optional_exit() -> Result<()> {
             assert!(mark.is_null());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn service_listeners_require_distinct_ports_and_independent_routes() -> Result<()> {
+    let mut settings = Settings {
+        subscription_url: "https://example.invalid/list".into(),
+        services: vec![Service {
+            domains: Vec::new(),
+            listen: Some(ServiceListen {
+                http_port: Some(18081),
+                socks_port: Some(18082),
+            }),
+            ..example()
+        }],
+        ..Default::default()
+    };
+    settings.validate_for_save()?;
+    let invalid = |listen| {
+        let mut invalid = settings.clone();
+        invalid.services[0].listen = Some(listen);
+        assert!(invalid.validate_for_save().is_err());
+    };
+    invalid(ServiceListen::default());
+    for port in [0, 10808, 10809, 18082] {
+        invalid(ServiceListen {
+            http_port: Some(port),
+            socks_port: Some(18082),
+        });
+    }
+    assert!(serde_json::from_value::<ServiceListen>(json!({"mixed_port":18083})).is_err());
+    assert!(serde_json::from_value::<ServiceListen>(json!({"http_port":65536})).is_err());
+    settings.services[0].own_route = false;
+    assert!(settings.validate_for_save().is_err());
+    settings.services[0].own_route = true;
+    settings.services.push(Service {
+        name: "Two".into(),
+        ..settings.services[0].clone()
+    });
+    assert!(settings.validate_for_save().is_err());
+    settings.services.pop();
+    settings.metrics_listen = Some("127.0.0.1:18082".into());
+    assert!(settings.validate_for_save().is_err());
+    settings.metrics_listen = None;
+    settings.direct_bypass = Some(DirectBypass::Socks {
+        socks: "127.0.0.1:18081".parse()?,
+    });
+    assert!(settings.validate_for_save().is_err());
+    settings.direct_bypass = None;
+    settings.listen_address = "0.0.0.0".parse()?;
+    assert!(settings.validate_for_save().is_err());
+    settings.proxy_auth = Some(crate::storage::ProxyAuth {
+        username: "a".into(),
+        password: "b".into(),
+    });
+    settings.validate_for_save()?;
     Ok(())
 }

@@ -128,7 +128,10 @@ macro_rules! tui_en {
     (service_domains) => { "Service domains" };
     (remove_service) => { "Remove service" };
     (remove_confirm) => { "Remove this service and its routing rules?" };
-    (service_needs_domain) => { "Add a domain rule for this route first." };
+    (service_needs_domain) => { "Add a domain rule or a dedicated port first." };
+    (service_ports) => { "Dedicated ports (HTTP {}, SOCKS5 {})" };
+    (service_ports_route) => { "Select an independent route for this service first." };
+    (service_ports_help) => { "All destinations on these ports use this service after block rules. The main listener address and credentials apply. Enter 0 to disable a port. Restart after changes." };
     (service_row) => { "Service {} · {} · {}" };
     (service_available) => { "{} · {}" };
     (node_selection) => { "Route selection" };

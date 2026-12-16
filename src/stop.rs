@@ -134,26 +134,34 @@ pub fn running(paths: &Paths) -> io::Result<bool> {
 /// Report the listeners bound by the current monitor even where /proc is restricted.
 /// A stale lock file or a FIFO left behind after a crash cannot answer this check.
 pub fn bound_ports(paths: &Paths) -> Option<(IpAddr, [Option<u16>; 3])> {
+    bound_listeners(paths).map(|(address, ports, _)| (address, ports))
+}
+
+type BoundListeners = (IpAddr, [Option<u16>; 3], Vec<u16>);
+
+pub fn bound_listeners(paths: &Paths) -> Option<BoundListeners> {
     let lock = File::open(paths.directory().join("daemon.lock")).ok()?;
     if idle(&lock).ok()? {
         return None;
     }
     let _live = open_writer(&paths.directory().join(ENDPOINT)).ok()?;
     let mut bytes = Vec::new();
-    lock.take(128).read_to_end(&mut bytes).ok()?;
+    lock.take(512).read_to_end(&mut bytes).ok()?;
     // Versions 0.3 and 0.4 included the address but had no mixed port.
     // Earlier daemons wrote just the two ports and listened on IPv4 loopback.
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
     enum Bound {
+        Services(BoundListeners),
         Current(IpAddr, [Option<u16>; 3]),
         Previous(IpAddr, [Option<u16>; 2]),
         Legacy([Option<u16>; 2]),
     }
     Some(match serde_json::from_slice(&bytes).ok()? {
-        Bound::Current(address, ports) => (address, ports),
-        Bound::Previous(address, [http, socks]) => (address, [http, socks, None]),
-        Bound::Legacy([http, socks]) => (Ipv4Addr::LOCALHOST.into(), [http, socks, None]),
+        Bound::Services(listeners) => listeners,
+        Bound::Current(address, ports) => (address, ports, vec![]),
+        Bound::Previous(address, [http, socks]) => (address, [http, socks, None], vec![]),
+        Bound::Legacy([http, socks]) => (Ipv4Addr::LOCALHOST.into(), [http, socks, None], vec![]),
     })
 }
 
@@ -247,6 +255,17 @@ mod tests {
             fs::write(paths.directory().join("daemon.lock"), wire)?;
             assert_eq!(bound_ports(&paths), Some((ip.parse()?, ports)));
         }
+        let services = vec![65535; 32];
+        let ports = [Some(8080), None, None];
+        fs::write(
+            paths.directory().join("daemon.lock"),
+            serde_json::to_vec(&("::1", ports, &services))?,
+        )?;
+        assert_eq!(
+            bound_listeners(&paths),
+            Some(("::1".parse()?, ports, services))
+        );
+        assert_eq!(bound_ports(&paths), Some(("::1".parse()?, ports)));
         FileExt::unlock(&lock)?;
         assert!(bound_ports(&paths).is_none());
         Ok(())

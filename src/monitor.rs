@@ -749,15 +749,18 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     })
     .context(message!(install_signal_handler))?;
     crate::stop::install_reload_handler().context(message!(install_signal_handler))?;
-    let relay = Relay::open(
-        settings.listen_address,
-        settings.http_port,
-        settings.socks_port,
-        settings.mixed_port,
-    )?;
+    let relay = Relay::open(&settings)?;
     relay.sessions.notify(notifier.clone());
     let mut controls = control::Control::new(relay.sessions.clone());
-    serde_json::to_writer(&lock, &(settings.listen_address, settings.ports()))?;
+    let service_ports: Vec<_> = settings.service_listeners().map(|(_, port)| port).collect();
+    if service_ports.is_empty() {
+        serde_json::to_writer(&lock, &(settings.listen_address, settings.ports()))?;
+    } else {
+        serde_json::to_writer(
+            &lock,
+            &(settings.listen_address, settings.ports(), service_ports),
+        )?;
+    }
     let mut state = paths.load_state()?;
     state.active_sessions.clear();
     // The first refresh can take time. Do not advertise a previous route outside the new policy.
@@ -1170,6 +1173,9 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                                 .connection_pacing
                                 .filter(|p| p.applies_to(&e.node.outbound))
                         }),
+                        single
+                            .map(|process| process.service_ports.clone())
+                            .unwrap_or_default(),
                     )?;
                     if let (Some(current), Some(retired)) = (previous, retired)
                         && let Some(task) = retired

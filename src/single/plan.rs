@@ -65,6 +65,7 @@ fn credentials() -> Result<ProxyAuth> {
 #[derive(Default)]
 pub(super) struct Plan {
     pub registry: Registry,
+    pub service_ports: BTreeMap<u16, SocketAddr>,
     pub dispatch: Dispatch,
     pub bypass: Option<(SocketAddr, ProxyAuth)>,
     pub inbounds: Vec<Value>,
@@ -188,6 +189,18 @@ impl Plan {
             route.http.is_some() || route.socks.is_some() || route.mixed.is_some(),
             message!(no_listeners)
         );
+        for (protocol, port) in settings.service_listeners() {
+            let address = self.reserve()?;
+            let mut listener = inbound(
+                protocol,
+                address.port(),
+                settings.proxy_auth.as_ref(),
+                settings.udp,
+            );
+            listener["tag"] = json!(crate::routing::inbound_tag(port));
+            self.inbounds.push(listener);
+            self.service_ports.insert(port, address);
+        }
         if let Some(tun) = &settings.tun {
             // Repeat preflight for each new Xray process. Route changes can
             // invalidate the interface discovered when the monitor started.

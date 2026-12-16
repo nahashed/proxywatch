@@ -38,14 +38,15 @@ fn activation_rejects_wrong_addresses_ports_and_disabled_protocols() -> Result<(
     for (address, port) in [(Ipv4Addr::UNSPECIFIED, true), (Ipv4Addr::LOCALHOST, false)] {
         let listener = inherited()?;
         let ports = [port.then_some(listener.local_addr()?.port()), None, None];
-        assert!(Relay::bind(address.into(), ports, [Some(listener), None, None]).is_err());
+        assert!(Relay::bind(address.into(), ports, [Some(listener), None, None], []).is_err());
     }
     let listener = inherited()?;
     assert!(
         Relay::bind(
             Ipv4Addr::LOCALHOST.into(),
             [Some(0), None, None],
-            [Some(listener), None, None]
+            [Some(listener), None, None],
+            []
         )
         .is_err()
     );

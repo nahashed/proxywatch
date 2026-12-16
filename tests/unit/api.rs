@@ -281,6 +281,16 @@ fn tokens_require_a_regular_private_file_and_local_addresses() -> Result<()> {
     assert!(validate(&settings).is_err());
     fs::set_permissions(&token, Permissions::from_mode(0o600))?;
     validate(&settings)?;
+    let api_port = loopback(settings.api.listen.as_deref().unwrap())?.port();
+    settings.services.push(crate::routing::Service {
+        listen: Some(crate::routing::ServiceListen {
+            http_port: Some(api_port),
+            socks_port: None,
+        }),
+        ..Default::default()
+    });
+    assert!(validate(&settings).is_err());
+    settings.services.clear();
     for addr in [
         "0.0.0.0:9020",
         "127.0.0.2:9001",

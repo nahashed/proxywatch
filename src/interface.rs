@@ -639,6 +639,9 @@ impl Interface {
                 self.line(tui!(self.language, mixed_handover))?;
             }
             let inspection = (draft.mixed_port.is_none()
+                && issues
+                    .iter()
+                    .all(|issue| draft.ports().contains(&Some(issue.port)))
                 && draft.listen_address == Ipv4Addr::LOCALHOST
                 && issues
                     .iter()
@@ -2075,7 +2078,11 @@ fn input_modes(lang: Language) -> [(&'static str, [bool; 3]); 7] {
 fn configured_endpoint(settings: &Settings, port: u16) -> String {
     let protocol = if settings.mixed_port == Some(port) {
         "HTTP/SOCKS5"
-    } else if settings.http_port == Some(port) {
+    } else if settings.http_port == Some(port)
+        || settings
+            .service_listeners()
+            .any(|entry| entry == ("http", port))
+    {
         "HTTP"
     } else {
         "SOCKS5"

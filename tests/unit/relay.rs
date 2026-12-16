@@ -151,7 +151,12 @@ fn timeout_cancellation_and_shutdown_close_both_halves_even_on_idle_clients() ->
 
 #[test]
 fn an_unused_route_needs_no_grace_period() -> Result<()> {
-    let relay = Relay::open(Ipv4Addr::LOCALHOST.into(), Some(0), None, None)?;
+    let relay = Relay::bind(
+        Ipv4Addr::LOCALHOST.into(),
+        [Some(0), None, None],
+        [None, None, None],
+        [],
+    )?;
     let first = listener()?;
     relay.set(Some(route(&first)?))?;
     assert!(relay.set(None)?.unwrap().drain((), WAIT).is_none());
@@ -192,6 +197,7 @@ fn activation_queues_the_first_client_until_selection_then_closes_on_outage() ->
         front.ip(),
         [Some(front.port()), None, None],
         [Some(http), None, None],
+        [],
     )?;
     let mut client = TcpStream::connect_timeout(&front, WAIT)?;
     client.set_read_timeout(Some(WAIT))?;
@@ -275,7 +281,12 @@ fn listeners_share_a_rolling_window_and_waiters_follow_the_new_route() -> Result
         max_new: 1,
         window_ms: 280,
     };
-    relay.set_named(Some(route(&first)?), "first", Some(limit))?;
+    relay.set_named(
+        Some(route(&first)?),
+        "first",
+        Some(limit),
+        Default::default(),
+    )?;
     let start = Instant::now();
     let mut active = connect(http_address, &first)?;
     let mut waiting = TcpStream::connect_timeout(&socks_address, WAIT)?;
@@ -294,13 +305,13 @@ fn listeners_share_a_rolling_window_and_waiters_follow_the_new_route() -> Result
         window_ms: 60_000,
         ..limit
     };
-    relay.set_named(Some(route(&first)?), "slow", Some(slow))?;
+    relay.set_named(Some(route(&first)?), "slow", Some(slow), Default::default())?;
     let _client = connect(http_address, &first)?;
     let mut pending = TcpStream::connect_timeout(&socks_address, WAIT)?;
     pending.write_all(&[9])?;
     thread::sleep(Duration::from_millis(30));
     assert_eq!(relay.sessions.counts().get("slow"), Some(&1));
-    relay.set_named(Some(route(&next)?), "next", Some(slow))?;
+    relay.set_named(Some(route(&next)?), "next", Some(slow), Default::default())?;
     let mut switched = accept(&next)?;
     switched.set_read_timeout(Some(WAIT))?;
     switched.read_exact(&mut buf)?;

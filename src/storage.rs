@@ -328,6 +328,17 @@ impl Settings {
         [self.http_port, self.socks_port, self.mixed_port]
     }
 
+    pub fn service_listeners(&self) -> impl Iterator<Item = (&'static str, u16)> {
+        self.services.iter().flat_map(|service| service.listeners())
+    }
+
+    pub fn proxy_ports(&self) -> impl Iterator<Item = u16> {
+        self.ports()
+            .into_iter()
+            .flatten()
+            .chain(self.service_listeners().map(|(_, port)| port))
+    }
+
     pub fn allows_node(&self, name: &str) -> bool {
         self.fixed_node.as_deref().is_none_or(|fixed| fixed == name)
             && self.node_filter.allows(name)

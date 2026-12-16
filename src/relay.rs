@@ -5,6 +5,7 @@ use anyhow::{Result, ensure};
 pub(crate) use pacing::ConnectionPacing;
 pub(crate) use sessions::{Choice, PacingStats, SelectionError, Sessions};
 use std::{
+    collections::BTreeMap,
     io,
     net::{IpAddr, SocketAddr, TcpListener},
     thread,
@@ -34,17 +35,19 @@ pub struct Route {
     pub mixed: Option<SocketAddr>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Protocol {
     Http,
     Socks,
     Mixed,
+    Service(u16),
 }
 
 struct Slot {
     name: String,
     pacing: Option<ConnectionPacing>,
     route: Route,
+    service_ports: BTreeMap<u16, SocketAddr>,
     clients: watch::Sender<()>,
 }
 
@@ -132,6 +135,7 @@ async fn serve(
                             Protocol::Http => slot.route.http,
                             Protocol::Socks => slot.route.socks,
                             Protocol::Mixed => slot.route.mixed,
+                            Protocol::Service(port) => slot.service_ports.get(&port).copied(),
                         }?;
                         if slot.pacing.is_some() {
                             sessions.record_pacing(delayed);
@@ -147,7 +151,7 @@ async fn serve(
                             _ = lease.changed() => Ok(()),
                             result = async {
                                 let mut upstream = TcpStream::connect(endpoint).await?;
-                                ticket.connect(match protocol {Protocol::Http=>"http",Protocol::Mixed=>"mixed",Protocol::Socks=>"socks"},upstream.local_addr()?.port());
+                                ticket.connect(protocol, upstream.local_addr()?.port());
                                 copy_bidirectional(&mut client, &mut upstream).await?;
                                 io::Result::Ok(())
                             } => result,
@@ -180,23 +184,24 @@ fn bind_error(address: IpAddr, port: u16, error: io::Error) -> anyhow::Error {
 }
 
 impl Relay {
-    pub fn open(
-        address: IpAddr,
-        http: Option<u16>,
-        socks: Option<u16>,
-        mixed: Option<u16>,
-    ) -> Result<Self> {
+    pub fn open(settings: &crate::storage::Settings) -> Result<Self> {
         #[cfg(target_os = "linux")]
         let inherited = activation::take();
         #[cfg(not(target_os = "linux"))]
         let inherited = [None, None, None];
-        Self::bind(address, [http, socks, mixed], inherited)
+        Self::bind(
+            settings.listen_address,
+            settings.ports(),
+            inherited,
+            settings.service_listeners().map(|(_, port)| port),
+        )
     }
 
     fn bind(
         address: IpAddr,
         ports: [Option<u16>; 3],
         inherited: [Option<TcpListener>; 3],
+        service_ports: impl IntoIterator<Item = u16>,
     ) -> Result<Self> {
         let mut listeners = Vec::new();
         let protocols = [Protocol::Http, Protocol::Socks, Protocol::Mixed];
@@ -217,6 +222,12 @@ impl Relay {
             };
             listener.set_nonblocking(true)?;
             listeners.push((listener, protocol, activated));
+        }
+        for port in service_ports {
+            let listener = TcpListener::bind((address, port))
+                .map_err(|error| bind_error(address, port, error))?;
+            listener.set_nonblocking(true)?;
+            listeners.push((listener, Protocol::Service(port), false));
         }
         Self::start(listeners)
     }
@@ -257,7 +268,7 @@ impl Relay {
     }
 
     pub fn set(&self, route: Option<Route>) -> Result<Option<Retired>> {
-        self.set_named(route, "", None)
+        self.set_named(route, "", None, BTreeMap::new())
     }
 
     pub fn update_pacing(&self, pacing: Option<ConnectionPacing>) {
@@ -277,6 +288,7 @@ impl Relay {
         route: Option<Route>,
         name: &str,
         pacing: Option<ConnectionPacing>,
+        service_ports: BTreeMap<u16, SocketAddr>,
     ) -> Result<Option<Retired>> {
         ensure!(
             !self.worker.as_ref().is_some_and(|w| w.is_finished()),
@@ -285,6 +297,7 @@ impl Relay {
         let slot = route.map(|route| Slot {
             name: name.into(),
             pacing,
+            service_ports,
             route,
             clients: watch::channel(()).0,
         });

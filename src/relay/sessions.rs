@@ -1,3 +1,4 @@
+use super::Protocol;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -35,7 +36,7 @@ struct Registry {
 struct Client {
     node: Option<String>,
     service: Option<usize>,
-    socket: Option<(&'static str, u16)>,
+    socket: Option<(Protocol, u16)>,
     deadline: watch::Sender<Option<Instant>>,
 }
 
@@ -53,7 +54,7 @@ pub(super) struct Lease {
 }
 
 impl Lease {
-    pub fn connect(&self, protocol: &'static str, port: u16) {
+    pub fn connect(&self, protocol: Protocol, port: u16) {
         if let Some(client) = self.sessions.0.lock().unwrap().clients.get_mut(&self.id) {
             client.socket = Some((protocol, port));
         }
@@ -248,9 +249,20 @@ impl Sessions {
         else {
             return;
         };
-        if !matches!(protocol, "http" | "socks" | "mixed") {
-            return;
-        }
+        let protocol = match protocol {
+            "http" => Protocol::Http,
+            "socks" => Protocol::Socks,
+            "mixed" => Protocol::Mixed,
+            tag => {
+                let Some(port) = tag
+                    .strip_prefix(crate::routing::SERVICE_INBOUND)
+                    .and_then(|s| s.parse().ok())
+                else {
+                    return;
+                };
+                Protocol::Service(port)
+            }
+        };
         let mut registry = self.0.lock().unwrap();
         let target = registry.targets.get(tag).cloned();
         if target.is_none()
@@ -264,7 +276,7 @@ impl Sessions {
         if let Some(client) = registry
             .clients
             .values_mut()
-            .find(|c| c.socket.is_some_and(|(p, n)| p == protocol && n == port))
+            .find(|c| c.socket == Some((protocol, port)))
         {
             client.node = target.map(|(service, node)| {
                 client.service = service;
@@ -284,8 +296,8 @@ mod tests {
         let live = Sessions::default();
         let (a, main) = live.register("A");
         let (b, service) = live.register("A");
-        a.connect("http", 48001);
-        b.connect("socks", 48002);
+        a.connect(Protocol::Http, 48001);
+        b.connect(Protocol::Socks, 48002);
         live.target("svc-0-node-abc", Some(0), "B");
         live.observe(&b"date from 127.0.0.1:48001 accepted / [probe-node -> svc-0-node-abc]\ndate from tcp:127.0.0.1:48002 accepted tcp:host:1 [socks -> svc-0-node-abc]\n"[..]);
         assert_eq!(live.counts()["B"], 1);

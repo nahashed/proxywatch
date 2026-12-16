@@ -70,4 +70,37 @@ For example, an app can use one proxy port to reach a private API directly, bloc
 **Service checks.** Add up to 16 services with distinct names. Choose OpenAI, Claude, Gemini, Telegram, YouTube or Instagram to start with suggested domains, or enter your own. Each service has a check URL and an interval in seconds. The status screen shows the last result and selected route. Route changes appear in history and go to your configured notification channels.
 
 - With `own_route: false`, Proxywatch checks the main node without changing traffic routing. Existing `diagnostic_urls` still work.
-- With `own_route: true`, the service needs at least one domain rule. Proxywatch chooses a preferred node for this service, switches to a working backup when needed and returns when the preferred node recovers. Set `allow_direct` to `true` only if Proxywatch may try a direct connection when all eligible nodes fail the service check.
+- With `own_route: true`, the service needs at least one domain rule or a dedicated port. Proxywatch chooses a preferred node for this service, switches to a working backup when needed and returns when the preferred node recovers. Set `allow_direct` to `true` only if Proxywatch may try a direct connection when all eligible nodes fail the service check.
+
+## Dedicated service ports
+
+Give two applications separate ports to reach the same destination through different routes. Under **Settings → Routing and services**, choose a service, select an independent route and open **Dedicated ports**. Enter 0 in the menu to disable a port. In JSON, omit the unused key or set it to `null`.
+
+In this example, use `http://127.0.0.1:18081` for the first app and `socks5h://127.0.0.1:18082` for the second. Replace both node names and check URLs. Applying the example with `pwch configure --stdin --merge` replaces the entire `services` array. Include every service you want to keep.
+
+```json
+{
+  "services": [
+    {
+      "name": "Work",
+      "check_url": "https://example.org/",
+      "interval_seconds": 60,
+      "own_route": true,
+      "fixed_node": "Node A",
+      "listen": {"http_port": 18081}
+    },
+    {
+      "name": "Media",
+      "check_url": "https://example.org/",
+      "interval_seconds": 60,
+      "own_route": true,
+      "fixed_node": "Node B",
+      "listen": {"socks_port": 18082}
+    }
+  ]
+}
+```
+
+Restart the monitor. Both ports share the main `listen_address` and `proxy_auth`. One service can accept both HTTP and SOCKS5 on distinct available ports. Keep at least one main listener enabled.
+
+The `routing.block` rules run first. All remaining traffic on a dedicated port follows that service regardless of domain or global `proxy` and `direct` rules. Add `domains` to route matching requests from the main listeners through the service too. Omit `fixed_node` for automatic failover. If a pinned node fails, the port waits for recovery. A permitted direct fallback applies to every destination on that service port.

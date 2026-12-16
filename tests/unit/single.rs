@@ -384,6 +384,7 @@ fn check_routing(
         allow_direct: false,
         allow_direct_bypass: false,
         volume_check: None,
+        listen: None,
     }];
     let mut engine = Single::start(paths, settings, &nodes[..2])?;
     engine.select(Some(&nodes[0]))?;
@@ -540,6 +541,7 @@ fn xray_chain_updates_replace_only_the_dialer_and_keep_service_routes_scoped() -
             allow_direct: false,
             allow_direct_bypass: false,
             volume_check: None,
+            listen: None,
         }],
         ..Default::default()
     };

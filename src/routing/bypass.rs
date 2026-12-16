@@ -51,8 +51,7 @@ impl DirectBypass {
             Self::Socks { socks } => {
                 socks.ip().is_loopback()
                     && socks.port() != 0
-                    && ![settings.http_port, settings.socks_port, settings.mixed_port]
-                        .contains(&Some(socks.port()))
+                    && !settings.proxy_ports().any(|port| port == socks.port())
             }
             Self::Fragment { fragment } => {
                 fragment.packets == "tlshello"

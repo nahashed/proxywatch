@@ -12,6 +12,7 @@ fn service() -> Service {
         allow_direct: false,
         allow_direct_bypass: false,
         volume_check: None,
+        listen: None,
     }
 }
 

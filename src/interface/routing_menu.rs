@@ -1,5 +1,5 @@
 use super::*;
-use crate::routing::{DefaultRoute, Service};
+use crate::routing::{DefaultRoute, Service, ServiceListen};
 use crate::storage::ServiceState;
 
 const SERVICES: &[(&str, &[&str])] = &include!("../../data/services.ron");
@@ -21,6 +21,7 @@ fn new_service(index: usize, interval_seconds: u64) -> Service {
         allow_direct: false,
         allow_direct_bypass: false,
         volume_check: None,
+        listen: None,
     }
 }
 
@@ -214,6 +215,8 @@ impl Interface {
                 (true, false, true) => 3,
                 (true, true, true) => 4,
             };
+            let ports = service.listen.unwrap_or_default();
+            let port = |n: Option<u16>| n.map_or_else(|| "-".into(), |n| n.to_string());
             let mut choices = vec![
                 tui!(lang, save).to_owned(),
                 tui!(lang, service_name).to_owned(),
@@ -226,6 +229,12 @@ impl Interface {
                     tui!(lang, service_domains),
                     service.domains.len()
                 ),
+                tui!(
+                    lang,
+                    service_ports,
+                    port(ports.http_port),
+                    port(ports.socks_port)
+                ),
                 tui!(lang, discard).to_owned(),
             ];
             if existing {
@@ -233,7 +242,7 @@ impl Interface {
             }
             match self.select(tui!(lang, action), &choices, 0)? {
                 Some(0) => {
-                    if service.own_route && service.domains.is_empty() {
+                    if service.own_route && service.domains.is_empty() && service.listen.is_none() {
                         self.line(tui!(lang, service_needs_domain))?;
                         self.pause()?;
                         continue;
@@ -260,6 +269,7 @@ impl Interface {
                         if !service.own_route {
                             service.fixed_node = None;
                             service.node_filter = Default::default();
+                            service.listen = None;
                         }
                         service.allow_direct = matches!(index, 2 | 4);
                         service.allow_direct_bypass = matches!(index, 3 | 4);
@@ -268,10 +278,39 @@ impl Interface {
                 Some(5) => {
                     self.rule_list(tui!(lang, service_domains), &mut service.domains, true)?
                 }
-                Some(7) if existing && self.confirm(tui!(lang, remove_confirm), false)? => {
+                Some(6) => {
+                    if !service.own_route {
+                        self.line(tui!(lang, service_ports_route))?;
+                        self.pause()?;
+                        continue;
+                    }
+                    self.line(tui!(lang, service_ports_help))?;
+                    let input = |label, current: Option<u16>| -> Result<Option<u16>> {
+                        let value = self.number(
+                            label,
+                            current.unwrap_or_default().into(),
+                            0,
+                            u16::MAX.into(),
+                        )? as u16;
+                        Ok((value != 0).then_some(value))
+                    };
+                    let http_port = input(tui!(lang, http_port), ports.http_port)?;
+                    let socks_port = input(tui!(lang, socks_port), ports.socks_port)?;
+                    if http_port.is_some() && http_port == socks_port {
+                        self.line(tui!(lang, port_conflict))?;
+                        self.pause()?;
+                        continue;
+                    }
+                    service.listen =
+                        (http_port.is_some() || socks_port.is_some()).then_some(ServiceListen {
+                            http_port,
+                            socks_port,
+                        });
+                }
+                Some(8) if existing && self.confirm(tui!(lang, remove_confirm), false)? => {
                     return Ok(ServiceEdit::Remove);
                 }
-                Some(7) => (),
+                Some(8) => (),
                 _ => return Ok(ServiceEdit::Cancel),
             }
         }
