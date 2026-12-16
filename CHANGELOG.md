@@ -2,6 +2,14 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.6.0](https://github.com/nahashed/proxywatch/releases/tag/v1.6.0)
+
+- See the current route, health check and local listeners first. Open Details for the full status. The menu respects `NO_COLOR`.
+- Switch nodes, refresh a subscription or measure paths from the action menu. Stopping the service and installing updates require confirmation.
+- Find nodes by name and browse long lists by page. Settings now group related options and show where to configure advanced fields.
+- Save and apply settings while the monitor is running. The menu lists changes that need a restart and asks before restarting a managed service.
+- Compare the requirements of the three direct connection methods and run a path measurement from the DPI settings.
+
 ## [1.5.0](https://github.com/nahashed/proxywatch/releases/tag/v1.5.0)
 
 - Use SOCKS5 or HTTP CONNECT proxies in node links and subscriptions. Credentials on the connection to these proxies travel without transport encryption.
