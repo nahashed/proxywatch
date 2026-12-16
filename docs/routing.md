@@ -129,3 +129,32 @@ Automatic downloads are off by default. To use them, add `geo_update` to your se
 2. Restart Proxywatch. With `proxy` (the default), downloads wait for an active node and use its private probe connection. If you need geo rules on a new installation, download the files before enabling the rules so Xray can start. Choose `direct` to bypass the proxy or `auto` to permit direct fallback if the node is unavailable or the download fails. Both options can reveal the server IP to the source.
 3. Check `pwch status --json`. After a successful check, `geo_update.success` is true. Proxywatch verifies all downloads before replacing each changed file atomically. An unchanged file keeps its existing contents and permissions. A checksum mismatch leaves the previous files in place.
 4. If `geo_update.restart_required` is true, the files will take effect in full when Xray next starts. Proxywatch keeps the existing tunnels open and shows a reminder in the menu. A settings reload alone does not reliably refresh geo data.
+
+## Proxy blocked destinations in Russia
+
+**Unmatched traffic goes directly to its destination and exposes the server IP.** The preset uses a list of domains and IP networks. It cannot detect whether a specific request would be blocked. A missing entry goes direct. Keep the default proxy route if you need all traffic to stay in the tunnel.
+
+1. Choose a trusted data source. The [Runet Freedom rules](https://github.com/runetfreedom/russia-v2ray-rules-dat) include both `geosite:ru-blocked` and `geoip:ru-blocked`. The example below updates the files through a working proxy. Set `geo_dir` to a directory owned by the service. Start with the default proxy route and wait for both files.
+2. In **Settings → Routing and services**, choose **Preset: proxy blocked destinations in Russia**. Confirm direct access, save and restart after the first download. This replaces both the proxy and direct lists. Block rules and service routes keep priority. The two lists match the domain supplied to the proxy or an IP supplied by the client.
+3. To return to proxy-only routing for unmatched destinations, set the default route back to **Main proxy**. Review independent service permissions separately.
+
+```json
+{
+  "geo_update": {
+    "interval_hours": 24,
+    "route": "proxy",
+    "sources": [
+      {
+        "file": "geoip.dat",
+        "url": "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat",
+        "sha256_url": "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat.sha256sum"
+      },
+      {
+        "file": "geosite.dat",
+        "url": "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat",
+        "sha256_url": "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat.sha256sum"
+      }
+    ]
+  }
+}
+```

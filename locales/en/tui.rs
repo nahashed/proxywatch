@@ -105,6 +105,10 @@ macro_rules! tui_en {
     (rule_default) => { "Default · {}" };
     (default_choice) => { "For unmatched destinations" };
     (geo_dir) => { "Geo data directory" };
+    (blocked_only) => { "Preset: proxy blocked destinations in Russia" };
+    (blocked_details) => { "This replaces the proxy and direct lists. Block rules and service routes keep priority. Only ru-blocked domains and IPs use the main proxy." };
+    (blocked_consent) => { "Allow direct access for other destinations and apply the preset?" };
+    (blocked_files) => { "First set a geo directory with readable geosite.dat and geoip.dat files containing ru-blocked." };
     (geo_path) => { "Absolute directory path for geoip.dat or geosite.dat (clear to unset)" };
     (direct_warning) => { "Direct connections reveal the server’s IP address to the destination." };
     (domain_syntax) => { "One rule per entry, such as domain:example.org. Use full:, keyword:, regexp: or geosite: for other matches." };

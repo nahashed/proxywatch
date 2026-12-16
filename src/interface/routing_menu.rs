@@ -74,6 +74,7 @@ impl Interface {
                 ),
                 tui!(lang, rule_default, defaults[default]),
                 tui!(lang, geo_dir).to_owned(),
+                tui!(lang, blocked_only).to_owned(),
                 tui!(lang, back).to_owned(),
             ];
             match self.select(tui!(lang, action), &choices, 0)? {
@@ -100,6 +101,19 @@ impl Interface {
                     )?;
                     settings.geo_dir = (!path.is_empty()).then_some(path);
                 }
+                Some(6) => match crate::routing::blocked_only(settings) {
+                    Ok(preset) => {
+                        self.line(tui!(lang, blocked_details))?;
+                        self.line(tui!(lang, direct_warning))?;
+                        if self.confirm(tui!(lang, blocked_consent), false)? {
+                            settings.routing = preset;
+                        }
+                    }
+                    Err(_) => {
+                        self.line(tui!(lang, blocked_files))?;
+                        self.pause()?;
+                    }
+                },
                 _ => return Ok(()),
             }
         }

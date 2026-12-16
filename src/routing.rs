@@ -74,6 +74,20 @@ pub(crate) fn inbound_tag(port: u16) -> String {
     format!("{SERVICE_INBOUND}{port}")
 }
 
+pub fn blocked_only(settings: &Settings) -> Result<Routing> {
+    let proxy = vec![
+        "geosite:ru-blocked".to_owned(),
+        "geoip:ru-blocked".to_owned(),
+    ];
+    Matches::parse(settings, &proxy, false)?;
+    Ok(Routing {
+        default: DefaultRoute::Direct,
+        proxy,
+        direct: Vec::new(),
+        block: settings.routing.block.clone(),
+    })
+}
+
 fn valid_domain(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 253

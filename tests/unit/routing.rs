@@ -375,3 +375,34 @@ fn service_listeners_require_distinct_ports_and_independent_routes() -> Result<(
     settings.validate_for_save()?;
     Ok(())
 }
+
+#[test]
+fn blocked_preset_needs_both_files_and_preserves_blocks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut settings = Settings {
+        geo_dir: Some(dir.path().to_string_lossy().into_owned()),
+        services: vec![example()],
+        ..Default::default()
+    };
+    settings.routing.block.push("full:blocked.example".into());
+    settings.routing.direct.push("10.0.0.0/8".into());
+    settings.routing.proxy.push("full:old.example".into());
+    let saved = settings.routing.clone();
+    assert!(blocked_only(&settings).is_err());
+    std::fs::write(dir.path().join("geosite.dat"), [])?;
+    assert!(blocked_only(&settings).is_err());
+    std::fs::write(dir.path().join("geoip.dat"), [])?;
+    let preset = blocked_only(&settings)?;
+    assert_eq!(settings.routing, saved);
+    assert_eq!(preset.block, saved.block);
+    assert_eq!(preset.default, DefaultRoute::Direct);
+    assert!(preset.direct.is_empty());
+    assert_eq!(preset.proxy, ["geosite:ru-blocked", "geoip:ru-blocked"]);
+    settings.routing = preset;
+    let mut rules = Vec::new();
+    configure(&settings, &["http".into()], &mut rules, &mut Vec::new())?;
+    assert_eq!(rules[0]["outboundTag"], "block");
+    assert_eq!(rules[1]["balancerTag"], service_tag(0));
+    assert_eq!(rules.last().unwrap()["outboundTag"], "direct");
+    Ok(())
+}

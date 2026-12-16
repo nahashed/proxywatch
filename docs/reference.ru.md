@@ -113,3 +113,5 @@
 - 408 `request_timeout`, 413 `body_too_large`
 - 409 `restart_required`, `reload_failed`, `sessions_choice_required`, `conflicting_pins`, `no_route`, `save_failed`, `node_backoff`, `route_unavailable`, `busy`
 - 503 `busy`, `unavailable`, 504 `command_timeout`
+
+[Профиль для заблокированных ресурсов](routing.ru.md) после подтверждения устанавливает `routing.default` в `direct`, очищает `routing.direct` и задаёт `routing.proxy` значение `["geosite:ru-blocked","geoip:ru-blocked"]`.

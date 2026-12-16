@@ -111,3 +111,5 @@ JSON replies include `schema_version: 1`. Errors include a machine-readable `err
 - 408 `request_timeout`, 413 `body_too_large`
 - 409 `restart_required`, `reload_failed`, `sessions_choice_required`, `conflicting_pins`, `no_route`, `save_failed`, `node_backoff`, `route_unavailable`, `busy`
 - 503 `busy`, `unavailable`, 504 `command_timeout`
+
+The [blocked destinations preset](routing.md) sets `routing.default` to `direct`, clears `routing.direct` and sets `routing.proxy` to `["geosite:ru-blocked","geoip:ru-blocked"]` after confirmation.
