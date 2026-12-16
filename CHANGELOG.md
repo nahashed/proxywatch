@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.3.0](https://github.com/nahashed/proxywatch/releases/tag/v1.3.0)
+
+- Filter subscription nodes by name on the main route or an independent service. Patterns ignore case and support `*`. Empty matches keep the last usable configuration.
+- Give a service a dedicated HTTP or SOCKS5 port with its own health checks and node selection. Block rules still apply.
+- Download and verify geo data through a proxy with `geo_update`. Status shows when Xray needs a restart to load new files. The optional Russia routing preset asks before sending unmatched traffic directly.
+- Try experimental `random` or `round_robin` balancing for new connections. It defaults to off. With balancing enabled, requests can leave through different IP addresses.
+
 ## [1.2.0](https://github.com/nahashed/proxywatch/releases/tag/v1.2.0)
 
 - Detect slow downloads with `volume_check.min_kbps` on nodes and services. An independent service can switch paths even when the first response headers arrive quickly.
