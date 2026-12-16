@@ -29,3 +29,31 @@ curl -fsS --noproxy '*' http://127.0.0.1:19091/metrics
 ```
 
 For an outage, start with `proxywatch_node_failure_stage`. See [failure stages](checks.md) to interpret the labels.
+
+## Use the monitoring templates
+
+The repository includes [seven Prometheus alerts](https://github.com/nahashed/proxywatch/blob/main/deploy/monitoring/proxywatch.rules.yml) and a [Grafana dashboard](https://github.com/nahashed/proxywatch/blob/main/deploy/monitoring/proxywatch.json). Proxywatch installs neither tool. Both templates expect the scrape job name `proxywatch`.
+
+1. Set `metrics_listen` as above and restart Proxywatch. Run the scraper in the same network namespace. A separate container has its own loopback interface.
+2. Copy `proxywatch.rules.yml` into the Prometheus rules directory. Merge these entries into your Prometheus configuration, adjusting the path and port as needed.
+
+```yaml
+rule_files:
+  - /etc/prometheus/rules/proxywatch.rules.yml
+
+scrape_configs:
+  - job_name: proxywatch
+    static_configs:
+      - targets: ["127.0.0.1:19091"]
+```
+
+3. Run `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. Check that `up{job="proxywatch"}` returns 1 for each target. Give each target a distinct `instance` label if you override the default host and port. To receive notifications, route the alerts through your existing Alertmanager.
+4. In Grafana, import `proxywatch.json`. Select a Prometheus data source and an instance at the top of the dashboard. The overview shows the current route, node states, failure stages, latency, traffic and connection pacing. Optional checks and subscription fields show no data until Proxywatch reports them.
+
+### What triggers an alert?
+
+- **Critical** alerts fire after two minutes of failed scrapes or two minutes without an active node while scrapes succeed. An empty inventory also counts as a missing route.
+- **Warning** alerts cover an unavailable service for five minutes while the main route is active, at least five estimated switches in 15 minutes for two minutes, or a webhook queue that stays nonempty for an hour.
+- **Subscription warnings** fire after ten minutes with at least 90% of the quota used or less than seven days left, including expired subscriptions. Missing provider fields skip the corresponding check.
+
+Tune the thresholds to your check intervals. Node, service and diagnostic indices can change when the inventory changes. Webhooks count toward the total delivery queue. Identical node profiles can share traffic counters, so use the provider’s totals for billing.

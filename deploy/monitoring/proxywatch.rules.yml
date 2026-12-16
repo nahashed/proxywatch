@@ -1,0 +1,71 @@
+groups:
+  - name: proxywatch
+    rules:
+      - alert: ProxywatchScrapeFailed
+        expr: up{job="proxywatch"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Prometheus cannot scrape Proxywatch on {{ $labels.instance }}'
+          description: 'Check the process, metrics_listen and access from the Prometheus network namespace.'
+
+      - alert: ProxywatchNoActiveRoute
+        expr: |
+          (up{job="proxywatch"} == 1)
+          unless on (job, instance) (proxywatch_active{job="proxywatch"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'No active Proxywatch route on {{ $labels.instance }}'
+          description: 'Check the node inventory, pins and failure stages. An empty inventory also triggers this alert.'
+
+      - alert: ProxywatchServiceUnavailable
+        expr: |
+          (max without (node) (proxywatch_service_up{job="proxywatch"}) == 0)
+          and on (job, instance) (proxywatch_active{job="proxywatch"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Service {{ $labels.service }} is unavailable on {{ $labels.instance }}'
+          description: 'The main route is active. Check this service’s URL, pin and fallback permissions.'
+
+      - alert: ProxywatchFrequentSwitches
+        expr: increase(proxywatch_switches_total{job="proxywatch"}[15m]) >= 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Frequent route switches on {{ $labels.instance }}'
+          description: 'Inspect recent node checks and switch history for the last 15 minutes.'
+
+      - alert: ProxywatchWebhookBacklog
+        expr: proxywatch_webhooks_pending{job="proxywatch"} > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The webhook queue has stayed nonempty for an hour on {{ $labels.instance }}'
+          description: 'Check the receiving endpoint and its delivery route.'
+
+      - alert: ProxywatchSubscriptionExpiring
+        expr: proxywatch_subscription_expire_timestamp_seconds{job="proxywatch"} - time() < 7 * 86400
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Subscription expires within seven days or has expired on {{ $labels.instance }}'
+          description: 'Verify the expiry date with the provider and refresh the subscription after renewal.'
+
+      - alert: ProxywatchSubscriptionQuota
+        expr: |
+          proxywatch_subscription_used_bytes{job="proxywatch"}
+          / (proxywatch_subscription_total_bytes{job="proxywatch"} > 0) >= 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'At least 90% of the subscription quota is used on {{ $labels.instance }}'
+          description: 'Check the provider’s remaining allowance and next reset date.'
