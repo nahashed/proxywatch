@@ -89,6 +89,7 @@ impl Single {
             selected: Mutex::new(BTreeMap::new()),
             services: Self::permissions(settings),
         };
+        crate::subscription::device::require_core(settings, Some(engine.child.id()))?;
         engine._owner = Some(
             lifetime::record(paths, engine.api.directory.path(), engine.child.id())
                 .context(message!(xray_control))?,
@@ -135,6 +136,7 @@ impl Single {
     // A failed RPC may leave a partial batch on the server. The caller must
     // discard this process on error, never use its old registry to retry.
     pub fn sync(&mut self, settings: &Settings, nodes: &[Node]) -> Result<()> {
+        crate::subscription::device::require_core(settings, Some(self.child.id()))?;
         let mut plan = Plan::prepare(settings, nodes, &self.registry)?;
         // Revoke the old selector before removing handlers, including an
         // alias kept temporarily for a draining connection.
@@ -221,6 +223,7 @@ impl Single {
         nodes: &[Node],
         active: Option<&Node>,
     ) -> Result<()> {
+        crate::subscription::device::require_core(settings, Some(self.child.id()))?;
         let mut plan = Plan::prepare(settings, nodes, &self.registry)?;
         let dispatch = Dispatch::prepare(settings, &self.dispatch)?;
         let routing = dispatch.routing(&plan.registry);

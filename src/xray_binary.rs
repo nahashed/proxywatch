@@ -132,7 +132,7 @@ pub fn select_for_run(configured: &mut String) {
     }
 }
 
-fn probe_binary(configured: &str) -> Option<(PathBuf, [u32; 3])> {
+pub(crate) fn probe_binary(configured: &str) -> Option<(PathBuf, [u32; 3])> {
     let path = if configured.contains('/') {
         std::path::absolute(configured).ok()?
     } else {

@@ -732,6 +732,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     }
     let configured_binary = settings.xray_binary.clone();
     crate::xray_binary::select_for_run(&mut settings.xray_binary);
+    subscription::device::require_core(&settings, None)?;
     let stop = Arc::new(AtomicBool::new(false));
     let (wake, sleep) = mpsc::sync_channel(1);
     let mut services = services::Services::with_wake(wake.clone());

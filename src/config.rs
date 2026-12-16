@@ -37,7 +37,9 @@ pub fn listener_config(
     udp: bool,
 ) -> Result<Value> {
     validate_ports(ports)?;
-    validate_outbound(&node.outbound)?;
+    if !crate::subscription::device::is_bound(&node.outbound) {
+        validate_outbound(&node.outbound)?;
+    }
     let mut outbound = node.outbound.clone();
     outbound["tag"] = json!("selected");
     let mut inbounds = Vec::new();

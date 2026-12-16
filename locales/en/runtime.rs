@@ -45,6 +45,10 @@ macro_rules! text {
     (node_fragment_transport) => { "Node fragmentation requires TLS or REALITY over TCP on the first hop without a separate XHTTP download path" };
     (node_fragment_missing) => { "A name in node_bypass does not match any available profile. Check the exact node names." };
     (invalid_direct_bypass) => { "Check TLS fragment ranges, the local SOCKS endpoint or the nonzero packet mark without bit 0x40000000." };
+    (interface_linux) => { "Interface nodes require Linux" };
+    (interface_link) => { "Use interface://device#Name in manual_links with a valid non-loopback Linux interface name" };
+    (interface_missing) => { "The selected network interface does not exist. Start its VPN client before saving." };
+    (interface_core) => { "Interface nodes require Xray 26.11.9 or later. Earlier builds can use the default route if an interface disappears." };
     (tun_config) => { "Choose a TUN interface name of 1 to 15 letters, digits, hyphens or underscores. Use one gateway CIDR per address family and explicit, non-overlapping network routes. Keep default, loopback and link-local routes outside TUN." };
     (tun_access) => { "TUN requires Linux, CAP_NET_ADMIN and read/write access to /dev/net/tun" };
     (tun_conflict) => { "The TUN interface name or network conflicts with an existing interface, route or gateway" };

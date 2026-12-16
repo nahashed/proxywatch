@@ -88,6 +88,8 @@ pub(crate) fn xray_command(binary: &str) -> Command {
 
 impl HandoverProbe {
     pub fn start(settings: &Settings, node: &Node) -> Result<Self> {
+        crate::subscription::device::authorize(settings, node)?;
+        crate::subscription::device::require_core(settings, None)?;
         let timeout = Duration::from_secs(settings.timeout_seconds);
         let reserve = |_| reserve_port();
         let http_listener = settings

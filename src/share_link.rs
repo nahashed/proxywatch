@@ -15,7 +15,7 @@ pub fn decode_base64(text: &str) -> Option<String> {
         .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
-fn decode(encoded: &str) -> NodeResult<String> {
+pub(crate) fn decode(encoded: &str) -> NodeResult<String> {
     for escape in encoded.split('%').skip(1) {
         require!(
             escape

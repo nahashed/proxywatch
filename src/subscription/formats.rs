@@ -136,6 +136,9 @@ impl Node {
     // A single object retains the original cache format. In a chain the exit
     // comes first and the last hop is the one we connect to on the wire.
     pub(crate) fn validated_hops(&self) -> NodeResult<&[Value]> {
+        if super::device::is_bound(&self.outbound) {
+            return Ok(std::slice::from_ref(&self.outbound));
+        }
         let hops = match &self.outbound {
             Value::Array(hops) => {
                 require!((2..=MAX_HOPS).contains(&hops.len()), chained_proxy);

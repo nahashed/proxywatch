@@ -1,3 +1,4 @@
+pub(crate) mod device;
 pub(crate) mod doh;
 mod formats;
 mod metadata;
@@ -228,8 +229,12 @@ pub(crate) fn manual_nodes(settings: &Settings) -> Result<Vec<Node>> {
         .manual_links
         .iter()
         .map(|line| {
-            let node = formats::link_node(line.trim())
-                .map_err(|_| anyhow::anyhow!(message!(invalid_share_link)))?;
+            let node = if let Some(raw) = line.trim().strip_prefix(device::PREFIX) {
+                device::parse(raw)?
+            } else {
+                formats::link_node(line.trim())
+                    .map_err(|_| anyhow::anyhow!(message!(invalid_share_link)))?
+            };
             ensure!(names.insert(node.name.clone()), message!(duplicate_node));
             Ok(node)
         })

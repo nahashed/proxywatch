@@ -54,6 +54,10 @@ Standard WireGuard [can be identified and blocked in Russia](https://amnezia.org
 
 For subscriptions or manual entry, use `wireguard://` or `wg://` links. Mihomo subscriptions can also supply `type: wireguard`. See [accepted fields](reference.md#wireguard).
 
+## Network interface nodes
+
+On Linux, use an existing VPN interface as a manual node with `interface://awg0#Office`. See [interface nodes and local SOCKS5 adapters](interfaces.md).
+
 ## Device identification
 
 For providers that require device identification, set `subscription_hwid` to `true` for an automatic ID scoped to the provider origin and derived from the Linux machine ID or a persistent local seed on Android and macOS, or to a custom string such as `"my-x-hwid-01"`. Automatic IDs are 64 hexadecimal characters (HMAC-SHA256). A custom ID accepts 10 to 64 ASCII letters, digits, hyphens, or equals signs. Use custom values where you have permission to assign the identifier.

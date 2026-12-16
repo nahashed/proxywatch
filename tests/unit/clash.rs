@@ -342,3 +342,19 @@ fn clash_hides_proxy_credentials_and_respects_the_inventory_filter() -> Result<(
     assert!(!provider.to_string().contains("127.0.0.1"));
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn clash_reports_an_interface_node_without_the_device_name() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (server, mut settings, address, _) = launch(dir.path())?;
+    settings
+        .manual_links
+        .push("interface://canary0#canary-vpn".into());
+    let nodes = crate::subscription::manual_nodes(&settings)?;
+    server.update(&settings, &State::default(), &nodes);
+    let proxies = read(&address, "/proxies")?;
+    assert_eq!(proxies["proxies"]["Node 1"]["type"], "Interface");
+    assert_eq!(proxies["proxies"]["Main"]["all"], json!(["Node 1"]));
+    Ok(())
+}

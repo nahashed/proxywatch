@@ -94,6 +94,7 @@ impl Plan {
     pub fn prepare(settings: &Settings, nodes: &[Node], existing: &Registry) -> Result<Self> {
         let mut plan = Self::default();
         for node in nodes {
+            crate::subscription::device::authorize(settings, node)?;
             let (mut tag, fingerprint) = identity(node)?;
             let fragment = settings.node_bypass.contains_key(&node.name);
             if fragment {

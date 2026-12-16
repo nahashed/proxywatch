@@ -356,6 +356,7 @@ impl Settings {
         self.validate()?;
         // Keep older configurations readable so conflicting pins can be corrected.
         crate::routing::validate_pins(self)?;
+        crate::subscription::device::validate_for_save(self)?;
         if let Some(telegram) = &self.telegram {
             Telegram::validate_token(&telegram.token)?;
         }

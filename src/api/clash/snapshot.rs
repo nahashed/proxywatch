@@ -31,6 +31,7 @@ fn protocol(node: &Node) -> &'static str {
         Some("socks") => "Socks5",
         Some("http") => "Http",
         Some("wireguard") => "WireGuard",
+        Some("freedom") if crate::subscription::device::is_bound(&node.outbound) => "Interface",
         _ => "Xray",
     }
 }

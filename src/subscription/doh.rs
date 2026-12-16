@@ -128,6 +128,9 @@ fn rewrite(outbound: &mut Value, cache: &BTreeMap<String, Entry>) -> Option<()> 
         }
         return Some(());
     }
+    if super::device::is_bound(outbound) {
+        return Some(());
+    }
     let path = address_path(outbound)?;
     let original = hostname(outbound.pointer(path)?);
     if let Some(name) = &original {
