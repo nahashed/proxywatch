@@ -8,6 +8,7 @@ fn example() -> Service {
         interval_seconds: 60,
         own_route: true,
         fixed_node: None,
+        node_filter: Default::default(),
         allow_direct: false,
         allow_direct_bypass: false,
         volume_check: None,

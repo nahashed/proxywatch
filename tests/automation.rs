@@ -706,3 +706,47 @@ fn v1_reference_examples_match_default_settings_and_initial_status() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn node_filter_rejects_empty_manual_selection_without_overwriting_settings() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path();
+    let file = path.join("settings.json");
+    for language in ["en", "ru"] {
+        let initial = json!({
+            "language": language,
+            "manual_links":["hy2://fixture@host.test:443#Local"],
+            "node_filter":{"include":["l*c*l"]}
+        });
+        let result = cli(
+            path,
+            &["configure", "--stdin"],
+            &serde_json::to_vec(&initial)?,
+        )?;
+        assert!(result.status.success());
+        let saved = fs::read(&file)?;
+        let patch = json!({"node_filter":{"exclude":["LOCAL","private-canary"]}});
+        let result = cli(
+            path,
+            &["configure", "--stdin", "--merge"],
+            &serde_json::to_vec(&patch)?,
+        )?;
+        assert!(!result.status.success());
+        let message = String::from_utf8(result.stderr)?;
+        assert!(message.contains("node_filter") && !message.contains("private-canary"));
+        assert_eq!(fs::read(&file)?, saved);
+        let patch = json!({"node_filter":{"exclude":["other"]}});
+        let result = cli(
+            path,
+            &["configure", "--stdin", "--merge"],
+            &serde_json::to_vec(&patch)?,
+        )?;
+        assert!(result.status.success());
+        let saved: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        assert_eq!(
+            saved["node_filter"],
+            json!({"include":["l*c*l"],"exclude":["other"]})
+        );
+    }
+    Ok(())
+}

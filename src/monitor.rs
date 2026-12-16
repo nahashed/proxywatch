@@ -779,10 +779,11 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                     || service.allow_direct_bypass
                         && settings.direct_bypass.is_some()
                         && service.fixed_node.is_none())
-        }) && status
-            .active
-            .as_deref()
-            .is_none_or(|node| settings.allows_node(node))
+                && status
+                    .active
+                    .as_deref()
+                    .is_none_or(|node| settings.allows_service_node(service, node))
+        })
     });
     state.restore_watch(&settings);
     let mut data = cached_subscription(paths, &settings)?;
@@ -797,8 +798,19 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     }
     let mut dns = subscription::doh::Resolver::new(&settings)?;
     if let Some(subscription) = &mut data {
-        crate::single::fragment::filter(&settings, subscription);
-        dns.replace(&mut subscription.nodes);
+        match settings.prepare_inventory(subscription) {
+            Ok(()) => dns.replace(&mut subscription.nodes),
+            Err(error) => {
+                // A manual bootstrap or an old cache may not cover the new filters.
+                // Wait for a matching refresh without exposing unfiltered nodes.
+                eprintln!("{error}");
+                data = None;
+                state.active = None;
+                state.preferred = None;
+                state.services.clear();
+                state.nodes.clear();
+            }
+        }
     }
     let mut bootstrap = data.is_some()
         && !settings.subscription_url.is_empty()
@@ -1003,22 +1015,32 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
         if !bootstrap && Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
             let fresh = reload::fetch(&settings, &pool, active.as_ref().map(|a| &a.node)).and_then(
-                |fresh| {
+                |mut fresh| {
                     if fresh.nodes.is_empty() {
                         if data.is_none() {
                             state.skipped = fresh.skipped;
                         }
                         anyhow::bail!(message!(no_usable_profiles));
                     }
-                    Ok(fresh)
+                    let notices = fresh.take_notices();
+                    // Keep the complete source for future offline filter changes.
+                    // Reject an empty selection before overwriting the last good cache.
+                    let filtered = if settings.filtered() {
+                        let mut working = fresh.clone();
+                        settings.prepare_inventory(&mut working)?;
+                        Some(working)
+                    } else {
+                        None
+                    };
+                    Ok((fresh, filtered, notices))
                 },
             );
             let notices = match fresh {
-                Ok(mut fresh) => {
+                Ok((fresh, filtered, notices)) => {
                     if let Some(meta) = &fresh.metadata {
                         delay = meta.refresh_seconds(&settings);
                     }
-                    let notices = (fresh.take_notices(), fresh.metadata.clone());
+                    let notices = (notices, fresh.metadata.clone());
                     let cache = Cache {
                         source: settings.subscription_url.clone(),
                         options: source_options(&settings),
@@ -1026,9 +1048,12 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                         data: fresh,
                     };
                     paths.write("subscription.json", &cache)?;
-                    let mut fresh = cache.data;
+                    let mut fresh = filtered.unwrap_or_else(|| {
+                        let mut data = cache.data;
+                        crate::single::fragment::filter(&settings, &mut data);
+                        data
+                    });
                     let failed = dns.failed.clone();
-                    crate::single::fragment::filter(&settings, &mut fresh);
                     dns.replace(&mut fresh.nodes);
                     if data.as_ref().is_none_or(|old| old.nodes != fresh.nodes)
                         || failed != dns.failed
@@ -1044,7 +1069,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                     Some(notices)
                 }
                 Err(error) => {
-                    if !previously_failed_refresh {
+                    if !previously_failed_refresh || error.is::<crate::node_filter::EmptyFilter>() {
                         eprintln!("{} {error}", message!(subscription_retry));
                     }
                     previously_failed_refresh = true;

@@ -72,6 +72,9 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
     if response.status() == StatusCode::CONFLICT && path == "/v1/route" {
         let value: Value =
             serde_json::from_reader(response.take(65537)).context(text().api_response)?;
+        if value["error"] == "filtered_pin" {
+            bail!(crate::runtime_text::message!(filtered_pin));
+        }
         if value["error"] == "conflicting_pins" {
             bail!(crate::runtime_text::message!(conflicting_pins));
         }
@@ -185,6 +188,14 @@ impl std::fmt::Display for RestartRequired {
 fn reload_error(status: StatusCode, value: &Value) -> anyhow::Error {
     let labels = text();
     match (status, value["error"].as_str()) {
+        (StatusCode::BAD_REQUEST, Some("empty_node_filter")) => {
+            let service = value["service_index"]
+                .as_u64()
+                .filter(|index| (1..=16).contains(index));
+            anyhow::Error::new(crate::node_filter::EmptyFilter(
+                service.map(|index| index as usize),
+            ))
+        }
         (StatusCode::BAD_REQUEST, Some("invalid_settings")) => {
             anyhow::anyhow!(labels.invalid_settings)
         }

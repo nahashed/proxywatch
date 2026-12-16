@@ -8,6 +8,7 @@ fn service() -> Service {
         interval_seconds: 42,
         own_route: true,
         fixed_node: None,
+        node_filter: Default::default(),
         allow_direct: false,
         allow_direct_bypass: false,
         volume_check: None,
@@ -425,4 +426,30 @@ fn slow_body_disqualifies_only_the_measured_service_path() -> Result<()> {
     }
     assert_eq!(scan.result(nodes, true, 1).active.as_deref(), Some("B"));
     Ok(())
+}
+
+#[test]
+fn service_filter_permits_disjoint_nodes_and_never_bypasses_an_empty_selection() {
+    let nodes = inventory();
+    let mut svc = service();
+    svc.node_filter.include = vec!["B".into(), "C".into()];
+    svc.allow_direct = true;
+    let mut settings = Settings::default();
+    settings.node_filter.include = vec!["A".into()];
+    let main = &nodes[0];
+    let previous = ServiceState {
+        preferred: Some("A".into()),
+        ..Default::default()
+    };
+    let scan = |svc: &Service| Scan::new(svc, Some(&previous), &nodes, &settings, Some(main), true);
+    let result = finish(scan(&svc), &nodes, [Some(1), Some(20), Some(2)]);
+    assert_eq!(result.active.as_deref(), Some("C"));
+    svc.fixed_node = Some("B".into());
+    let result = finish(scan(&svc), &nodes, [Some(1), Some(20), Some(2)]);
+    assert_eq!(result.active.as_deref(), Some("B"));
+    svc.fixed_node = None;
+    svc.node_filter.exclude = vec!["*".into()];
+    let mut empty = scan(&svc);
+    assert!(empty.finished() && empty.take().is_none());
+    assert!(!empty.result(&nodes, true, 10).available);
 }

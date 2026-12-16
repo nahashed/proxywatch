@@ -9,6 +9,7 @@ mod i18n;
 mod interface;
 mod monitor;
 mod network;
+mod node_filter;
 mod notifications;
 mod profile;
 mod relay;

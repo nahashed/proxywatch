@@ -268,3 +268,82 @@ fn reload_is_atomic_and_keeps_an_unaffected_tunnel_open() -> Result<()> {
     assert!(!fs::read_to_string(log)?.contains("private-canary"));
     Ok(())
 }
+
+#[test]
+fn empty_node_filter_rejects_reload_and_refresh_without_replacing_the_raw_cache() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let file = path.join("settings.json");
+    let source = TcpListener::bind("127.0.0.1:0")?;
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let config = json!({
+        "subscription_url":format!("http://{}/",source.local_addr()?),
+        "subscription_format":"links",
+        "node_filter":{"include":["EU-*"]},
+        "xray_binary":path.join("missing"),
+        "http_port":port, "socks_port":null, "interval_seconds":2, "timeout_seconds":3
+    });
+    fs::write(&file, config.to_string())?;
+    let log = path.join("monitor.log");
+    let mut monitor = Process(
+        cli(path, "run")
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log)?)
+            .spawn()?,
+    );
+    source.set_nonblocking(true)?;
+    let serve = |body: &str| -> Result<()> {
+        let mut connection = None;
+        wait(|| {
+            connection = source.accept().ok();
+            connection.is_some()
+        })?;
+        let mut stream = connection.unwrap().0;
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(WAIT))?;
+        for line in BufReader::new(&stream).lines() {
+            if line?.is_empty() {
+                break;
+            }
+        }
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
+        Ok(())
+    };
+    let mut body = String::from("hy2://fixture@127.0.0.1:443#EU-One");
+    for i in 1..500 {
+        body.push_str(&format!("\nhy2://fixture@127.0.0.1:{}#US-{i}", 443 + i));
+    }
+    serve(&body)?;
+    let api = Client::builder()
+        .no_proxy()
+        .unix_socket(path.join("api.sock"))
+        .timeout(WAIT)
+        .build()?;
+    let nodes = || -> Result<Value> { Ok(api.get("http://localhost/v1/nodes").send()?.json()?) };
+    wait(|| nodes().is_ok_and(|v| v["nodes"][0]["name"] == "EU-One"))?;
+    assert_eq!(nodes()?["nodes"].as_array().unwrap().len(), 1);
+    let cache = path.join("subscription.json");
+    let saved = fs::read(&cache)?;
+    let raw: Value = serde_json::from_slice(&saved)?;
+    assert_eq!(raw["data"]["nodes"].as_array().unwrap().len(), 500);
+    let mut rejected = config.clone();
+    rejected["node_filter"]["include"] = json!(["private-canary"]);
+    fs::write(&file, rejected.to_string())?;
+    let error = cli(path, "reload").output()?;
+    assert!(!error.status.success());
+    let message = String::from_utf8(error.stderr)?;
+    assert!(message.contains("node_filter") && !message.contains("private-canary"));
+    fs::write(&file, config.to_string())?;
+    assert!(cli(path, "refresh").output()?.status.success());
+    serve("hy2://fixture@127.0.0.1:444#US-Other")?;
+    wait(|| fs::read_to_string(&log).is_ok_and(|s| s.contains("node_filter")))?;
+    assert_eq!(fs::read(&cache)?, saved);
+    assert_eq!(nodes()?["nodes"][0]["name"], "EU-One");
+    assert!(cli(path, "stop").output()?.status.success());
+    assert!(monitor.0.wait()?.success());
+    Ok(())
+}

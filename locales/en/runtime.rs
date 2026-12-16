@@ -1,4 +1,9 @@
 macro_rules! text {
+    (invalid_node_filter) => { "Use up to 512 nonempty node name patterns per list, each up to 150 characters without URLs or control characters." };
+    (filter_requires_route) => { "Enable own_route to filter a service’s nodes." };
+    (filtered_pin) => { "The pinned node does not match the route’s node filter. Choose another node or clear the pin." };
+    (empty_node_filter) => { "No nodes match the main route. Check node_filter and excluded_nodes." };
+    (empty_service_filter) => { "No nodes match service {}. Check node_filter and excluded_nodes." };
     (update_failed) => { "Could not fetch the stable Proxywatch release from GitHub" };
     (update_current) => { "Proxywatch {} is up to date." };
     (update_available) => { "Proxywatch {} is installed. Version {} is available." };

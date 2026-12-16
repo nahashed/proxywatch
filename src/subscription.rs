@@ -199,7 +199,12 @@ pub fn validate_sources(settings: &Settings) -> Result<()> {
             message!(invalid_agent)
         );
     }
-    crate::single::fragment::validate_manual(settings, &manual_nodes(settings)?)
+    let mut manual = manual_nodes(settings)?;
+    crate::single::fragment::validate_manual(settings, &manual)?;
+    if settings.subscription_url.is_empty() {
+        settings.filter_nodes(&mut manual)?;
+    }
+    Ok(())
 }
 
 fn addresses(settings: &Settings) -> impl Iterator<Item = &String> {

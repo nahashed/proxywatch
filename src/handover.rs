@@ -197,6 +197,7 @@ pub fn verify_route(settings: &Settings) -> Result<()> {
             anyhow!(message!(handover_probe))
         }
     })?;
+    settings.filter_nodes(&mut subscription.nodes)?;
     subscription::doh::Resolver::new(settings)?.replace(&mut subscription.nodes);
     for node in subscription
         .nodes

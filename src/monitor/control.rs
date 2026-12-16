@@ -234,6 +234,9 @@ impl Control {
                 let mut updated = settings.clone();
                 assign(&mut updated, service, node.clone())
                     .ok_or((404, json!({"error":"unknown_service"})))?;
+                if !updated.pins_match_filters() {
+                    return Err((409, json!({"error":"filtered_pin"})));
+                }
                 crate::routing::validate_pins(&updated)
                     .map_err(|_| (409, json!({"error":"conflicting_pins"})))?;
                 let persist = || -> Result<()> {

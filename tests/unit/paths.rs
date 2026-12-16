@@ -174,3 +174,22 @@ fn paths_api_measures_first_body_byte_and_never_follows_redirects() -> Result<()
     assert!(rows[1]["kilobytes_per_second"].is_null());
     Ok(())
 }
+
+#[test]
+fn paths_skip_service_only_nodes_and_preserve_api_indices() {
+    let nodes = ["A", "B"].map(|name| Node {
+        name: name.into(),
+        outbound: Value::Null,
+    });
+    let mut settings = Settings::default();
+    settings.node_filter.include.push("b".into());
+    let (reply, _receiver) = tokio::sync::oneshot::channel();
+    let command = Command {
+        path: "/v1/paths".into(),
+        body: json!({"url":"https://example.invalid"}),
+        reply,
+    };
+    let scan = Scan::prepare(command, &settings, &State::default(), &nodes).unwrap();
+    assert_eq!(scan.targets.len(), 1);
+    assert_eq!(scan.targets[0].node, Some((2, "B".into())));
+}

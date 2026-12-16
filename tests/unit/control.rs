@@ -149,3 +149,66 @@ fn manual_checks_fail_closed_without_a_shared_engine() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn node_filter_applies_to_temporary_and_saved_pins_and_manual_checks() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(temp.path().into()))?;
+    let mut settings: Settings = serde_json::from_value(json!({
+        "subscription_url":"https://example.invalid/list",
+        "node_filter":{"include":["a"]},
+        "services":[{"name":"Example", "own_route":true, "check_url":"https://example.invalid",
+            "domains":["domain:example.invalid"], "interval_seconds":30,
+            "node_filter":{"include":["b"]}}]
+    }))?;
+    paths.save_settings(&settings)?;
+    let nodes = inventory_nodes();
+    let mut control = Control::default();
+    let mut state = State::default();
+    for (path, name) in [
+        ("/v1/route", "B"),
+        ("/v1/route", "A"),
+        ("/v1/services/Example/route", "A"),
+    ] {
+        for persist in [true, false] {
+            assert!(
+                matches!(control.change(path, json!({"node":name,"persist":persist}),
+                &paths, &mut settings, &mut state, &nodes),
+                Err((409, error)) if error["error"] == "filtered_pin")
+            );
+        }
+    }
+    assert!(paths.load_settings()? == settings);
+    assert!(
+        control
+            .change(
+                "/v1/services/Example/route",
+                json!({"node":"B","persist":true}),
+                &paths,
+                &mut settings,
+                &mut state,
+                &nodes
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        paths.load_settings()?.services[0].fixed_node.as_deref(),
+        Some("B")
+    );
+    let (_, selected) = control
+        .prepare_check(
+            &settings,
+            &state,
+            &nodes,
+            &json!({"node":"all","url":"https://example.invalid"}),
+        )
+        .unwrap();
+    assert_eq!(selected, ["A"]);
+    let pool = Pool::default();
+    let allowed = pool.allowed(&settings, &nodes);
+    assert_eq!(
+        allowed.iter().map(|n| &n.name).collect::<Vec<_>>(),
+        ["A", "B"]
+    );
+    Ok(())
+}

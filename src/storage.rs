@@ -203,6 +203,7 @@ pub struct Settings {
     pub resolve_doh: Option<String>,
     pub subscription_hwid: crate::subscription_identity::HwidMode,
     pub fixed_node: Option<String>,
+    pub node_filter: crate::node_filter::NodeFilter,
     pub excluded_nodes: Vec<String>,
     pub node_bypass: BTreeMap<String, String>,
     pub listen_address: IpAddr,
@@ -262,6 +263,7 @@ impl Default for Settings {
             resolve_doh: None,
             subscription_hwid: crate::subscription_identity::HwidMode::default(),
             fixed_node: None,
+            node_filter: Default::default(),
             excluded_nodes: Vec::new(),
             node_bypass: BTreeMap::new(),
             listen_address: Ipv4Addr::LOCALHOST.into(),
@@ -328,6 +330,7 @@ impl Settings {
 
     pub fn allows_node(&self, name: &str) -> bool {
         self.fixed_node.as_deref().is_none_or(|fixed| fixed == name)
+            && self.node_filter.allows(name)
             && !self.excluded_nodes.iter().any(|excluded| excluded == name)
     }
 
@@ -399,6 +402,7 @@ impl Settings {
                     && !model.chars().any(char::is_control)),
             message!(invalid_device_model)
         );
+        self.validate_filters()?;
         crate::subscription::validate_sources(self)?;
         ensure!(
             self.freeze_backoff_seconds
@@ -687,7 +691,7 @@ impl Paths {
         settings: &Settings,
         start: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        settings.validate_for_save()?;
+        self.validate_settings(settings)?;
         let _guard = self.lock_settings()?;
         let path = self.directory.join("settings.json");
         ensure!(
@@ -723,7 +727,7 @@ impl Paths {
         Ok(directory)
     }
     fn write_settings(&self, settings: &Settings) -> Result<()> {
-        settings.validate_for_save()?;
+        self.validate_settings(settings)?;
         self.persist_settings(settings)
     }
 

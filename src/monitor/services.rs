@@ -45,14 +45,17 @@ impl Scan {
         let index = |name: &str| {
             nodes
                 .iter()
-                .position(|n| n.name == name && settings.allows_node(name))
+                .position(|n| n.name == name && settings.allows_service_node(service, name))
         };
         if service.own_route {
             scan.preferred = previous
                 .and_then(|s| s.preferred.as_deref())
                 .and_then(index);
         }
-        let Some(current) = active.and_then(|n| index(&n.name).filter(|&i| nodes[i] == *n)) else {
+        let Some(current) = active
+            .filter(|n| settings.allows_node(&n.name))
+            .and_then(|n| nodes.iter().position(|node| node == n))
+        else {
             return scan;
         };
         if !service.own_route {
@@ -87,9 +90,12 @@ impl Scan {
             }
         }
         for (i, node) in nodes.iter().enumerate() {
-            if settings.allows_node(&node.name) && !scan.candidates.contains(&i) {
+            if settings.allows_service_node(service, &node.name) && !scan.candidates.contains(&i) {
                 scan.reserves.push_back(i);
             }
+        }
+        if scan.reserves.is_empty() && scan.candidates.is_empty() {
+            scan.fallbacks.clear();
         }
         scan.advance();
         scan

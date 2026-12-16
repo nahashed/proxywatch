@@ -1,4 +1,9 @@
 macro_rules! text {
+    (invalid_node_filter) => { "Укажите до 512 непустых шаблонов имён в каждом списке. Длина шаблона до 150 символов, без URL и управляющих символов." };
+    (filter_requires_route) => { "Для фильтра узлов сервиса включите own_route." };
+    (filtered_pin) => { "Закреплённый узел не подходит под фильтр маршрута. Выберите другой узел или снимите закрепление." };
+    (empty_node_filter) => { "Для основного маршрута не осталось узлов. Проверьте node_filter и excluded_nodes." };
+    (empty_service_filter) => { "Для сервиса №{} не осталось узлов. Проверьте node_filter и excluded_nodes." };
     (update_failed) => { "Не удалось получить стабильный выпуск Proxywatch с GitHub" };
     (update_current) => { "Установлена актуальная версия Proxywatch {}." };
     (update_available) => { "Установлена версия Proxywatch {}. Доступна версия {}." };

@@ -452,7 +452,7 @@ impl Interface {
     ) -> Result<bool> {
         use crate::user_service::{Applied, Scope, UserService, foreground_command};
 
-        if let Err(error) = settings.validate_for_save() {
+        if let Err(error) = paths.validate_settings(settings) {
             self.line(&tui!(self.language, invalid_settings, error))?;
             self.pause()?;
             return Ok(false);
@@ -1140,7 +1140,11 @@ impl Interface {
         let Some(choice) = self.select(
             tui!(language, node_selection),
             &[
-                tui!(language, use_all_nodes),
+                if settings.node_filter.empty() {
+                    tui!(language, use_all_nodes)
+                } else {
+                    tui!(language, use_filtered_nodes)
+                },
                 tui!(language, exclude_nodes),
                 tui!(language, fix_node),
             ],
@@ -1171,6 +1175,9 @@ impl Interface {
             if !names.contains(saved) {
                 names.push(saved.clone());
             }
+        }
+        if choice == 2 {
+            names.retain(|name| settings.can_pin_main(name));
         }
         if names.is_empty() {
             self.line(tui!(language, no_subscription_nodes))?;
@@ -1778,7 +1785,9 @@ impl Interface {
             Some(data) => data.nodes.into_iter().map(|node| node.name).collect(),
             None => state.nodes.keys().cloned().collect(),
         };
-        names.retain(|name| name != "auto" && !settings.excluded_nodes.contains(name));
+        names.retain(|name| {
+            name != "auto" && settings.can_pin_main(name) && !settings.excluded_nodes.contains(name)
+        });
         let mut choices = vec![tui!(self.language, auto_route).to_owned()];
         choices.extend(names.iter().map(|name| {
             format!(

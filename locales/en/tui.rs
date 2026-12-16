@@ -132,6 +132,7 @@ macro_rules! tui_en {
     (service_row) => { "Service {} · {} · {}" };
     (service_available) => { "{} · {}" };
     (node_selection) => { "Route selection" };
+    (use_filtered_nodes) => { "Automatic, use all nodes matching the filter" };
     (use_all_nodes) => { "Automatic, use all nodes" };
     (exclude_nodes) => { "Automatic, exclude selected nodes" };
     (fix_node) => { "Use a single fixed node" };

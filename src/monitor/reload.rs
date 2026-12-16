@@ -36,13 +36,25 @@ fn restart_fields(old: &Settings, next: &Settings, binary: &str) -> Vec<&'static
 
 pub(super) enum Rejection {
     Invalid,
+    EmptyFilter(crate::node_filter::EmptyFilter),
     Restart(Vec<&'static str>),
     Failed,
 }
 
 impl Rejection {
+    fn classify(error: anyhow::Error, otherwise: Self) -> Self {
+        match error.downcast::<crate::node_filter::EmptyFilter>() {
+            Ok(filter) => Self::EmptyFilter(filter),
+            Err(_) => otherwise,
+        }
+    }
+
     pub fn response(&self) -> (u16, Value) {
         match self {
+            Self::EmptyFilter(error) => (
+                400,
+                json!({"error":"empty_node_filter","service_index":error.0}),
+            ),
             Self::Invalid => (400, json!({"error":"invalid_settings"})),
             Self::Restart(fields) => (409, json!({"error":"restart_required","fields":fields})),
             Self::Failed => (409, json!({"error":"reload_failed"})),
@@ -51,6 +63,7 @@ impl Rejection {
 
     pub fn report(&self) {
         match self {
+            Self::EmptyFilter(error) => eprintln!("{error}"),
             Self::Invalid => eprintln!("{}", crate::cli_text::text().invalid_settings),
             Self::Restart(fields) => eprintln!("{}", message!(reload_restart, fields.join(", "))),
             Self::Failed => eprintln!("{}", crate::cli_text::text().reload_failed),
@@ -119,10 +132,10 @@ impl Change {
         }
         settings
             .validate_for_save()
-            .map_err(|_| Rejection::Invalid)?;
+            .map_err(|e| Rejection::classify(e, Rejection::Invalid))?;
         settings.xray_binary.clone_from(&old.xray_binary);
         let replacement = Self::prepare_source(paths, old, &settings, pool, active)
-            .map_err(|_| Rejection::Failed)?;
+            .map_err(|e| Rejection::classify(e, Rejection::Failed))?;
         let nodes = replacement
             .as_ref()
             .map_or_else(|| inventory(data), |r| &r.data.nodes);
@@ -134,6 +147,7 @@ impl Change {
         let routed = nodes != inventory(data)
             || old.routing != settings.routing
             || old.services != settings.services
+            || old.node_filter != settings.node_filter
             || old.excluded_nodes != settings.excluded_nodes
             || old.fixed_node != settings.fixed_node
             || old.node_bypass != settings.node_bypass;
@@ -175,6 +189,7 @@ impl Change {
             || old.device_model != next.device_model
             || source_options(old) != source_options(next);
         if !changed
+            && !old.filters_changed(next)
             && old.resolve_doh == next.resolve_doh
             && old.node_bypass == next.node_bypass
             && (next.resolve_doh.is_none()
@@ -200,7 +215,7 @@ impl Change {
             subscription_hwid: next.subscription_hwid.clone(),
             data: data.clone(),
         });
-        crate::single::fragment::filter(next, &mut data);
+        next.prepare_inventory(&mut data)?;
         ensure!(!data.nodes.is_empty(), message!(no_usable_profiles));
         dns.replace(&mut data.nodes);
         if !dns.failed.is_empty() {
@@ -252,6 +267,22 @@ pub(super) fn reconcile(state: &mut State, old: &Settings, settings: &Settings, 
     crate::i18n::set_language(settings.language);
     state.restore_watch(settings);
     state.webhooks.reconcile(settings, at);
+    if old.filters_changed(settings) {
+        state.nodes.retain(|name, _| settings.allows_node(name));
+        state.preferred = state
+            .preferred
+            .take()
+            .filter(|name| settings.allows_node(name));
+        state.services.retain(|name, status| {
+            settings.services.iter().any(|service| {
+                service.name == *name
+                    && status
+                        .active
+                        .as_deref()
+                        .is_none_or(|n| settings.allows_service_node(service, n))
+            })
+        });
+    }
     if old.fixed_node != settings.fixed_node {
         state.preferred = None;
     }

@@ -17,6 +17,7 @@ fn new_service(index: usize, interval_seconds: u64) -> Service {
         interval_seconds,
         own_route: !domains.is_empty(),
         fixed_node: None,
+        node_filter: Default::default(),
         allow_direct: false,
         allow_direct_bypass: false,
         volume_check: None,
@@ -258,6 +259,7 @@ impl Interface {
                         service.own_route = index != 0;
                         if !service.own_route {
                             service.fixed_node = None;
+                            service.node_filter = Default::default();
                         }
                         service.allow_direct = matches!(index, 2 | 4);
                         service.allow_direct_bypass = matches!(index, 3 | 4);

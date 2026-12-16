@@ -19,6 +19,21 @@ printf '%s\n' '{"fixed_node":null,"excluded_nodes":["Example exit"]}' | proxywat
 printf '%s\n' '{"fixed_node":"Preferred exit","excluded_nodes":[]}' | proxywatch configure --stdin --merge
 ```
 
+## Filter nodes by name
+
+Use `node_filter` to narrow a large subscription for the main route. The following example selects names starting with `DE-` or `NL-` except those containing `test`. Replace the patterns with your own.
+
+```sh
+printf '%s\n' '{"node_filter":{"include":["DE-*","NL-*"],"exclude":["*test*"]}}' | pwch configure --stdin --merge
+pwch reload
+```
+
+Patterns match the whole name regardless of case. An asterisk `*` matches any number of characters, including zero. All other characters are literal. Any match in `include` qualifies and an empty list accepts all names. A match in `exclude` always rules out the node. To reset a filter with `--merge`, supply two empty lists.
+
+A service with `own_route: true` inherits the main filter. To select a separate group, add, for example, `"node_filter":{"include":["JP-*"]}` to the service object. A nonempty service filter replaces the main filter. Exact exclusions in `excluded_nodes` and a main pin still apply to every route. A pin must match every affected filter. If the groups do not overlap, keep the main route on `auto`. Both `pwch paths` and `POST /v1/check` probe only main-route nodes.
+
+When saving, Proxywatch checks manual links or a matching cache offline. It checks a new subscription when it first receives the list. If a route has no matches, saving or reloading settings fails. On subscription refresh, Proxywatch keeps the last matching inventory. Without one, forwarding stays blocked. An empty selection never authorizes direct access.
+
 ## Routing and services
 
 Open **Settings → Routing and services**. By default, all client connections use the main proxy. If the shared Xray cannot start, forwarding stops to keep the rules in force. **If the main route has no working nodes, forwarding also stops for direct destinations and services.**

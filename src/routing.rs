@@ -42,6 +42,8 @@ pub struct Service {
     #[serde(default)]
     pub fixed_node: Option<String>,
     #[serde(default)]
+    pub node_filter: crate::node_filter::NodeFilter,
+    #[serde(default)]
     pub allow_direct: bool,
     #[serde(default)]
     pub allow_direct_bypass: bool,

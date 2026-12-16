@@ -195,6 +195,10 @@ impl Pool {
             .iter()
             .filter(|n| {
                 settings.allows_node(&n.name)
+                    || settings.services.iter().any(|service| {
+                        !service.node_filter.empty()
+                            && settings.allows_service_node(service, &n.name)
+                    })
                     || live.contains_key(&n.name) && !settings.excluded_nodes.contains(&n.name)
             })
             .cloned()
