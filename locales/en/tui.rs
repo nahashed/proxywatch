@@ -67,7 +67,7 @@ macro_rules! tui_en {
     (stage_volume) => { "Volume · download did not reach the requested size" };
     (stage_target) => { "Target · only the selected resource failed" };
     (active_sessions) => { "Open connections · {}" };
-    (sessions_question) => { "Open connections on other nodes · {}. What should happen to them?" };
+    (sessions_question) => { "Open connections on other nodes · {}" };
     (keep_sessions) => { "Keep until the drain timeout" };
     (close_sessions) => { "Close immediately" };
     (cancel_route) => { "Cancel selection" };

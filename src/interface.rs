@@ -1932,7 +1932,7 @@ impl Interface {
                 node_traffic(self.language, health.upload_bytes, health.download_bytes)
             {
                 self.line(&line)?;
-                self.line(tui!(self.language, traffic_note))?;
+                self.hint(tui!(self.language, traffic_note))?;
             }
             self.pause()?;
         }
