@@ -250,8 +250,25 @@ fn documented_selection_skips_failed_or_unmeasured_nodes_and_preserves_sessions(
                 actual
                     .borrow_mut()
                     .push((name.clone(), serde_json::from_str::<Value>(&input).unwrap()));
-                if name == "check" {
-                    json!({"result":{"results":rows}}).to_string()
+                if name == "nodes" {
+                    let mut nodes: Vec<_> = rows
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|r| json!({"name":r["node"],"available":true}))
+                        .collect();
+                    nodes.push(json!({"name":"pending","available":true,"retry_at":123}));
+                    nodes.push(json!({"name":"offline","available":false}));
+                    json!({"result":{"nodes":nodes}}).to_string()
+                } else if name == "check" {
+                    let args = serde_json::from_str::<Value>(&input).unwrap();
+                    let probed: Vec<_> = rows
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r["node"] == args["node"])
+                        .collect();
+                    json!({"result":{"results":probed}}).to_string()
                 } else {
                     json!({"result":{"accepted":true}}).to_string()
                 }
@@ -260,17 +277,23 @@ fn documented_selection_skips_failed_or_unmeasured_nodes_and_preserves_sessions(
             let bootstrap: Function =
                 ctx.eval(include_str!("../../src/mcp/codemode/sandbox.js"))?;
             let promise: Promise =
-                bootstrap.call((r#"["check","select_node"]"#, invoke, log, code))?;
+                bootstrap.call((r#"["nodes","check","select_node"]"#, invoke, log, code))?;
             promise.finish::<String>()
         })?;
         let result = serde_json::from_str::<Value>(&reply)?;
         let calls = calls.borrow();
-        assert_eq!(calls[0].0, "check");
-        assert_eq!(calls[0].1["node"], "all");
+        assert_eq!(calls[0].0, "nodes");
+        assert!(
+            calls[1..]
+                .iter()
+                .all(|(_, args)| args["node"] != "pending" && args["node"] != "offline")
+        );
+        assert_eq!(calls[1].0, "check");
+        assert_eq!(calls[1].1["node"], "failed");
         if healthy {
-            assert_eq!(calls.len(), 2);
+            assert_eq!(calls.len(), 7);
             assert_eq!(
-                calls[1],
+                calls[6],
                 (
                     "select_node".into(),
                     json!({"node":"fastest","sessions":"keep"})
@@ -278,7 +301,7 @@ fn documented_selection_skips_failed_or_unmeasured_nodes_and_preserves_sessions(
             );
             assert_eq!(result, json!({"accepted":true,"latency_ms":12}));
         } else {
-            assert_eq!(calls.len(), 1);
+            assert_eq!(calls.len(), 4);
             assert_eq!(result, json!({"accepted":false}));
         }
     }

@@ -115,10 +115,17 @@ curl --unix-socket "$sock" -N http://localhost/v1/events
 
 ```js
 async () => {
-  const { results } = await codemode.check({
-    node: "all",
-    url: "https://example.org/"
-  });
+  const { nodes } = await codemode.nodes({});
+  const candidates = nodes.filter(n => n.available && !n.retry_at);
+  if (candidates.length > 48) return { accepted: false, reason: "narrow_selection" };
+  const results = [];
+  for (const n of candidates) {
+    const probe = await codemode.check({
+      node: n.name,
+      url: "https://example.org/"
+    });
+    results.push(...probe.results);
+  }
   const best = results
     .filter(r => r.available && r.node && Number.isFinite(r.latency_ms))
     .sort((a, b) => a.latency_ms - b.latency_ms)[0];
@@ -131,7 +138,7 @@ async () => {
 }
 ```
 
-Если подходящих узлов нет, маршрут останется прежним. В остальных случаях функция запросит временное переключение. Открытые соединения сохранят прежний маршрут. Проверьте результат через `status`. Для сравнения скорости загрузки вызывайте `paths` отдельно, поскольку замер может занять больше времени, чем допускает [Code Mode](reference.ru.md#code-mode).
+Общая проверка с `node: "all"` может вернуть `node_backoff`, если узел ждёт повторной проверки. Пример проверяет доступные узлы по одному и пропускает ожидающие. Если подходящих узлов нет или их больше 48, маршрут останется прежним. Для большой подписки сузьте выборку до вызова `check`, чтобы уложиться в 50 вызовов инструментов и 30 секунд. В остальных случаях функция запросит временное переключение. Открытые соединения сохранят прежний маршрут. Проверьте результат через `status`. Для сравнения скорости загрузки вызывайте `paths` отдельно, поскольку замер может занять больше времени, чем допускает [Code Mode](reference.ru.md#code-mode).
 
 ## Подключение zashboard и MetaCubeXD
 

@@ -115,10 +115,17 @@ This example requires `--access control` and a running monitor. Review the code 
 
 ```js
 async () => {
-  const { results } = await codemode.check({
-    node: "all",
-    url: "https://example.org/"
-  });
+  const { nodes } = await codemode.nodes({});
+  const candidates = nodes.filter(n => n.available && !n.retry_at);
+  if (candidates.length > 48) return { accepted: false, reason: "narrow_selection" };
+  const results = [];
+  for (const n of candidates) {
+    const probe = await codemode.check({
+      node: n.name,
+      url: "https://example.org/"
+    });
+    results.push(...probe.results);
+  }
   const best = results
     .filter(r => r.available && r.node && Number.isFinite(r.latency_ms))
     .sort((a, b) => a.latency_ms - b.latency_ms)[0];
@@ -131,7 +138,7 @@ async () => {
 }
 ```
 
-If no node qualifies, the function leaves the route unchanged. Otherwise it requests a temporary selection. Existing sessions keep their route. Verify the change with `status`. For a bandwidth comparison use `paths` separately, as a large measurement can exceed the [Code Mode time limit](reference.md#code-mode).
+A check with `node: "all"` can return `node_backoff` while a node waits for a retry. This example probes available nodes individually and skips those waiting for a retry. It leaves the route unchanged if no node qualifies or more than 48 qualify. For large subscriptions, narrow the selection before calling `check` to stay within 50 tool calls and 30 seconds. Otherwise it requests a temporary selection. Existing sessions keep their route. Verify the change with `status`. For a bandwidth comparison use `paths` separately, as a large measurement can exceed the [Code Mode time limit](reference.md#code-mode).
 
 ## Connect zashboard or MetaCubeXD
 
