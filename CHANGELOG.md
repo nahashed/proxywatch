@@ -2,6 +2,15 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.2.0](https://github.com/nahashed/proxywatch/releases/tag/v1.2.0)
+
+- Detect slow downloads with `volume_check.min_kbps` on nodes and services. An independent service can switch paths even when the first response headers arrive quickly.
+- Compare time to first body byte, total time and download speed with `pwch paths URL` or `POST /v1/paths`. Only `--direct` adds direct and configured bypass paths. These expose the server IP to the destination.
+- Check readiness with `pwch status --check`. Compose now includes a health check. Both systemd units report readiness and monitor progress through the watchdog.
+- Merge a JSON file on startup with `run --settings-from FILE` or `PROXYWATCH_SETTINGS_FROM`. The merged settings are saved to the state volume.
+- Use `pwch update --check` to check for releases and `pwch update` to install a verified release. Set `update_check_hours` to enable background checks, menu hints, notifications and webhooks. Background checks are off by default.
+- Import [Prometheus alerts and a Grafana dashboard](https://github.com/nahashed/proxywatch/tree/v1.2.0/deploy/monitoring). Proxywatch also cleans up abandoned Xray socket pairs from older installations.
+
 ## [1.1.0](https://github.com/nahashed/proxywatch/releases/tag/v1.1.0)
 
 - Apply saved settings with `pwch reload`, `POST /v1/reload` or `SIGHUP`. Change routes, services, subscription sources, health checks and notifications while connections on unchanged routes stay open. If any change requires a restart, Proxywatch lists the fields and applies none of the changes.
