@@ -1648,6 +1648,11 @@ impl Interface {
         self.line(&display_text(&settings.instance_name))?;
         self.show_listeners(settings)?;
         self.show_node_selection(settings)?;
+        if settings.update_check_hours.is_some()
+            && let Some(tag) = state.update.available()
+        {
+            self.line(&tui!(self.language, update_available, tag))?;
+        }
         if state.updated_at == 0 {
             self.line(tui!(self.language, no_state))?;
             return Ok(());

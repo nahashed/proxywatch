@@ -567,12 +567,14 @@ struct NotificationSchedule {
     next: Instant,
     panel_next: Instant,
     service_next: Instant,
+    update_next: Instant,
 }
 
 impl NotificationSchedule {
     fn restore(settings: &Settings, state: &mut State, tick: Instant, timestamp: u64) -> Self {
         let enabled = settings.telegram.is_some() || settings.smtp.is_some();
         let seconds = settings.notification_interval_seconds;
+        state.update.reconcile(settings);
         state.pending_services.retain(|event| {
             settings
                 .services
@@ -596,6 +598,7 @@ impl NotificationSchedule {
             mode: settings.notification_mode,
             interval: Duration::from_secs(seconds),
             next: tick + Duration::from_secs(delay(state.notification_attempted_at)),
+            update_next: tick + Duration::from_secs(delay(state.update.attempted_at)),
             service_next: tick + Duration::from_secs(delay(state.service_attempted_at)),
             panel_next: tick + Duration::from_secs(delay(state.subscription_alerts.attempted_at)),
         }
@@ -609,7 +612,13 @@ impl NotificationSchedule {
             .then_some(self.next);
         let panel = (!state.subscription_alerts.pending.is_empty()).then_some(self.panel_next);
         let service = (!state.pending_services.is_empty()).then_some(self.service_next);
-        nodes.into_iter().chain(panel).chain(service).min()
+        let update = state.update.pending.as_ref().map(|_| self.update_next);
+        nodes
+            .into_iter()
+            .chain(panel)
+            .chain(service)
+            .chain(update)
+            .min()
     }
 
     fn deliver_due(
@@ -622,6 +631,19 @@ impl NotificationSchedule {
     ) -> Result<()> {
         if self.deadline(state).is_none_or(|deadline| tick < deadline) {
             return Ok(());
+        }
+        if tick >= self.update_next && state.update.pending.is_some() {
+            state.update.attempted_at = Some(timestamp);
+            self.update_next = tick + self.interval;
+            paths.save_state(state)?;
+            if let Some(event) = &state.update.pending {
+                if send(event).is_ok() {
+                    state.update.pending = None;
+                    paths.save_state(state)?;
+                } else {
+                    eprintln!("{}", message!(delivery_retry));
+                }
+            }
         }
         // Subscription alerts must survive node summary coalescing and service restarts.
         if tick >= self.panel_next && !state.subscription_alerts.pending.is_empty() {
@@ -799,6 +821,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
         started,
         timestamp,
     );
+    let mut updates = crate::update::Checker::default();
     let mut notifications =
         NotificationSchedule::restore(&settings, &mut state, started, timestamp);
     state.status = "starting".into();
@@ -1214,6 +1237,9 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 .as_ref()
                 .filter(|_| state.last_probe == Some(true))
                 .map(|current| &current.engine.client);
+            if updates.poll(&settings, &mut state, now()?) {
+                checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
+            }
             notifications.deliver_due(paths, &mut state, Instant::now(), now()?, |event| {
                 systemd.progress();
                 notifications::deliver(&settings, event, proxy)

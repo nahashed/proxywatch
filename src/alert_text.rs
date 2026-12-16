@@ -30,6 +30,7 @@ pub struct AlertText {
     pub failback: &'static str,
     pub outage: &'static str,
     pub recovery: &'static str,
+    pub update_available: &'static str,
     pub service_route: &'static str,
     pub service: &'static str,
     pub direct: &'static str,

@@ -28,6 +28,7 @@ AlertText {
     failback: "Возврат на приоритетный узел",
     outage: "Все узлы недоступны",
     recovery: "Соединение восстановлено",
+    update_available: "Доступно обновление Proxywatch",
     service_route: "Маршрут сервиса изменился",
     service: "Сервис",
     direct: "напрямую",

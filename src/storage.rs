@@ -188,6 +188,7 @@ impl SubscriptionAlerts {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub update_check_hours: Option<std::num::NonZeroU32>,
     pub api: crate::api::Config,
     pub metrics_listen: Option<String>,
     pub webhooks: Vec<crate::webhooks::Webhook>,
@@ -242,6 +243,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            update_check_hours: None,
             api: Default::default(),
             metrics_listen: None,
             webhooks: Vec::new(),
@@ -513,6 +515,8 @@ pub struct Event {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub failure_stages: BTreeMap<String, FailureStage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub service_direct: bool,
@@ -562,6 +566,7 @@ pub struct ServiceState {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    pub update: crate::update::Watch,
     pub active_sessions: BTreeMap<String, usize>,
     #[serde(skip)]
     pub pacing: crate::relay::PacingStats,

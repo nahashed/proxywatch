@@ -18,6 +18,19 @@ Back up your settings before an upgrade. Versions 0.1.x through 1.0.x are suppor
 
 For the first launch, follow [Quick start](quickstart.md). If Xray owns your ports, see [port handover](ports.md) before stopping a running service.
 
+## Check for updates
+
+Run `pwch update --check` to check GitHub directly for a new stable release without installing it. On Linux, macOS and Termux, `pwch update` downloads `install.sh` only when a newer version exists. Proxywatch checks the script’s SHA-256 digest against GitHub release metadata before running it. A missing or mismatched digest cancels installation. The installer receives the exact version tag and verifies the archive against `SHA256SUMS`. Inside a container, the command prints instructions for updating the image on the host.
+
+The service skips update checks by default. To allow a direct connection to GitHub at startup and then once a day, run the following commands. GitHub sees your server’s outbound IP address.
+
+```sh
+printf '%s\n' '{"update_check_hours":24}' | pwch configure --stdin --merge
+pwch reload
+```
+
+The service remembers the last attempt and the available version across restarts. The menu shows the new version when the service discovers it. Each new release triggers a notification and an `update.available` event for the event stream and configured webhooks. The monitor never installs updates. To disable checks, replace `24` with `null` and reload again.
+
 ## Where the commands are installed
 
 - **Linux** uses `/usr/local/bin`. The installer requests `sudo` when needed and restarts the active packaged systemd service on update.

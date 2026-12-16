@@ -137,6 +137,11 @@ impl Queue {
             item.expires() > now
                 && item.event["type"].as_str().is_some_and(|kind| {
                     EVENTS.contains(&kind)
+                        && (kind != "update.available"
+                            || (settings.update_check_hours.is_some()
+                                && item.event["data"]["version"]
+                                    .as_str()
+                                    .is_some_and(crate::update::newer)))
                         && hooks
                             .iter()
                             .any(|(target, hook)| item.target == *target && hook.accepts(kind))

@@ -28,6 +28,7 @@ AlertText {
     failback: "Returned to the preferred node",
     outage: "All nodes are unavailable",
     recovery: "Connection restored",
+    update_available: "Proxywatch update available",
     service_route: "Service route changed",
     service: "Service",
     direct: "direct",

@@ -29,6 +29,7 @@ const EVENTS: &[&str] = &[
     "subscription.quota",
     "subscription.rejected",
     "subscription.notice",
+    "update.available",
     "proxywatch.started",
     "proxywatch.stopping",
 ];
@@ -131,6 +132,15 @@ pub fn from_history(settings: &Settings, entry: &Event) -> Vec<Value> {
                 kind,
                 json!({"from":from,"to":to,"available":entry.available,"total":entry.total}),
             );
+        }
+        "update_available" => {
+            if let Some(tag) = entry
+                .release
+                .as_deref()
+                .filter(|tag| crate::update::newer(tag))
+            {
+                emit("update.available", json!({"version": tag}));
+            }
         }
         "service_route" => {
             let kind =

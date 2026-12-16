@@ -37,7 +37,7 @@ FROM scratch
 LABEL org.opencontainers.image.source="https://github.com/nahashed/proxywatch" \
       org.opencontainers.image.licenses="AGPL-3.0-only AND MPL-2.0"
 COPY --from=stage /rootfs/ /
-ENV XDG_CONFIG_HOME=/var/lib HOME=/var/lib/proxywatch TMPDIR=/var/lib/proxywatch
+ENV PROXYWATCH_CONTAINER=1 XDG_CONFIG_HOME=/var/lib HOME=/var/lib/proxywatch TMPDIR=/var/lib/proxywatch
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/proxywatch"]
 CMD ["run"]

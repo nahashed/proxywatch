@@ -224,6 +224,7 @@ fn render(state: &State, switches: u64) -> Bytes {
         out,
         "proxywatch_notifications_pending {}",
         state.pending.len()
+            + usize::from(state.update.pending.is_some())
             + state.pending_services.len()
             + state.subscription_alerts.pending.len()
             + state.webhooks.len()

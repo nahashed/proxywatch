@@ -1,4 +1,10 @@
 macro_rules! text {
+    (update_failed) => { "Не удалось получить стабильный выпуск Proxywatch с GitHub" };
+    (update_current) => { "Установлена актуальная версия Proxywatch {}." };
+    (update_available) => { "Установлена версия Proxywatch {}. Доступна версия {}." };
+    (update_digest) => { "Не удалось проверить SHA-256 файла install.sh. Установка отменена." };
+    (update_install) => { "Не удалось завершить установку Proxywatch" };
+    (update_container) => { "Обновите образ на хосте. Если версия закреплена, сначала измените тег. В каталоге проекта Compose выполните docker compose pull proxywatch && docker compose up -d proxywatch." };
     (invalid_activation) => { "Сверьте имена и адреса сокетов systemd с настройками портов HTTP, SOCKS5 и общего порта." };
     (api_address) => { "Для API выберите unix или 127.0.0.1 со свободным портом. Для метрик нужен отдельный порт на 127.0.0.1." };
     (api_token) => { "Для управления по TCP укажите абсолютный путь к файлу с правами 0600 и одним токеном Bearer" };

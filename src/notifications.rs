@@ -75,7 +75,11 @@ impl Alert {
         }
         let mut sections = vec![vec![Line::Heading(summary)], identity];
         let subscription_event = event.kind.starts_with("subscription_");
-        if event.kind == "service_route" {
+        if event.kind == "update_available" {
+            if let Some(tag) = &event.release {
+                sections.push(vec![Line::Text(safe_label(tag, words.unspecified))]);
+            }
+        } else if event.kind == "service_route" {
             let label = |node: Option<&str>, direct: bool, bypass: bool| {
                 if bypass {
                     words.direct_bypass.to_owned()
@@ -246,6 +250,7 @@ pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
         "failback" => words.failback,
         "outage" => words.outage,
         "recovery" => words.recovery,
+        "update_available" => words.update_available,
         "service_route" => words.service_route,
         "subscription_expiring" => words.subscription_expiring,
         "subscription_quota" => words.subscription_quota,

@@ -31,6 +31,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
   "timeout_seconds": 8, "freeze_backoff_seconds": [120, 600],
   "volume_check": null, "diagnostic_urls": [],
   "subscription_alerts": {"expire_days": [7, 3, 1], "traffic_percent": [80, 95]},
+  "update_check_hours": null,
   "notification_interval_seconds": 1800, "notification_mode": "summary",
   "telegram": null, "smtp": null, "webhooks": [],
   "api": {"listen": "unix", "token_file": null}, "metrics_listen": null
@@ -43,6 +44,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 - **Checks.** Active and reserve intervals accept 1–86400 seconds, timeout 1–300, failure threshold 1–100. Refresh and notification intervals accept 1–2592000 seconds. Up to 16 diagnostics accept a URL or `{url, interval_seconds}`. Volume checks take `{url, bytes, interval_seconds}` with defaults of 262144 bytes and 900 seconds. Node and service `volume_check` accept an optional positive integer `min_kbps` (decimal kilobits per second). Service samples use `{url, bytes, min_kbps}` on the service schedule. The default size is 262144 bytes. See [checks](checks.md).
 - **Routes.** Node names are case-sensitive. Each of up to 16 services needs `name`, `check_url` and `interval_seconds`. Optional keys are `domains`, `own_route`, `fixed_node`, `allow_direct` and `allow_direct_bypass`. Independent routes need domains. Both direct permissions default to false. See [DPI bypass](zapret.md).
 - **Experimental Linux TUN.** `tun` takes `{name, gateway, routes}`. Use an unused interface name, one interface CIDR per address family in `gateway` and explicit non-overlapping network CIDRs of the same families in `routes`. Startup requires access to `/dev/net/tun`, `CAP_NET_ADMIN` for Proxywatch and Xray, a common uplink and no route conflicts. Keep a proxy listener enabled.
+- **Proxywatch updates.** `update_check_hours` sets the interval for direct GitHub checks as a positive whole number of hours. The default `null` disables checks. Apply with `pwch reload`. The `update.available` event includes the release tag in `data.version`. See [install or update](install.md).
 - **Notifications.** Choose `summary` or `changes`. Telegram needs `{token, chat_id}` as strings. SMTP needs `{host, port, from, to, username, password}`. Leave both credentials empty for anonymous delivery. Up to 16 webhooks accept `{url, secret, events, route}`. An omitted or empty event list selects all. Delivery defaults to `direct` and can use `proxy`.
 
 ### Reloading settings

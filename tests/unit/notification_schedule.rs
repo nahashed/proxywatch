@@ -264,3 +264,43 @@ fn service_retries_keep_their_deadline_and_ignore_removed_services() -> Result<(
     assert!(paths.load_state()?.pending_services.is_empty());
     Ok(())
 }
+
+#[test]
+fn update_notifications_retry_after_restart_without_becoming_node_summaries() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(temp.path().to_owned()))?;
+    let mut state = State {
+        update: serde_json::from_value(json!({
+            "available":"v99.0.0",
+            "pending":{"kind":"update_available", "release":"v99.0.0", "at":100}
+        }))?,
+        ..Default::default()
+    };
+    let mut config = settings(NotificationMode::Changes);
+    config.update_check_hours = std::num::NonZeroU32::new(1);
+    let tick = Instant::now();
+    let mut schedule = NotificationSchedule::restore(&config, &mut state, tick, 100);
+    schedule.deliver_due(&paths, &mut state, tick, 100, |event| {
+        assert_eq!(event.kind, "update_available");
+        anyhow::bail!("offline")
+    })?;
+    let mut restored = paths.load_state()?;
+    let mut schedule = NotificationSchedule::restore(&config, &mut restored, tick, 1899);
+    assert_eq!(
+        schedule.deadline(&restored),
+        Some(tick + Duration::from_secs(1))
+    );
+    schedule.deliver_due(
+        &paths,
+        &mut restored,
+        tick + Duration::from_secs(1),
+        1900,
+        |event| {
+            assert_eq!(event.release.as_deref(), Some("v99.0.0"));
+            Ok(())
+        },
+    )?;
+    assert!(paths.load_state()?.update.pending.is_none());
+    assert!(schedule.deadline(&restored).is_none());
+    Ok(())
+}

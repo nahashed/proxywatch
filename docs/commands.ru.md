@@ -17,6 +17,8 @@
 | Запустить монитор в текущем терминале | `proxywatch run` |
 | Объединить настройки из файла и запустить монитор | `proxywatch run --settings-from changes.json` |
 | Посмотреть установленную версию | `proxywatch --version` |
+| Проверить наличие новой версии | `pwch update --check` |
+| Установить новую версию | `pwch update` |
 | Прочитать последний сохранённый статус в JSON | `proxywatch status --json` |
 | Проверить доступность по коду выхода | `proxywatch status --check` |
 | Проверить системную службу | `systemctl status proxywatch.service` |

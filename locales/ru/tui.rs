@@ -123,6 +123,7 @@ macro_rules! tui_ru {
     (service_target) => { "URL проверки · {}" };
     (service_interval) => { "Проверка каждые {} с" };
     (service_seconds) => { "Интервал проверки в секундах" };
+    (update_available) => { "Доступна версия Proxywatch {}. Для обновления выполните pwch update." };
     (service_route) => { "Маршрут сервиса" };
     (service_domains) => { "Домены сервиса" };
     (remove_service) => { "Удалить сервис" };

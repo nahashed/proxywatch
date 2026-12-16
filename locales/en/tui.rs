@@ -123,6 +123,7 @@ macro_rules! tui_en {
     (service_target) => { "Check URL · {}" };
     (service_interval) => { "Check every {} s" };
     (service_seconds) => { "Check interval in seconds" };
+    (update_available) => { "Proxywatch {} is available. Run pwch update to upgrade." };
     (service_route) => { "Service route" };
     (service_domains) => { "Service domains" };
     (remove_service) => { "Remove service" };

@@ -26,6 +26,7 @@ mod subscription_identity;
 #[path = "../tests/unit/fixtures.rs"]
 mod test_fixtures;
 mod tun;
+mod update;
 mod user_service;
 mod webhooks;
 mod xray_binary;
@@ -134,9 +135,14 @@ enum Command {
     Reload,
     #[command(about = text().events, help_template = template("events"))]
     Events,
+    #[command(about = text().update, help_template = template("update"))]
+    Update {
+        #[arg(long, help = text().update_check)]
+        check: bool,
+    },
     #[command(about = text().help_command, help_template = template("help"))]
     Help {
-        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "paths", "refresh", "reload", "events", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
+        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "paths", "refresh", "reload", "events", "update", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
         command: Option<String>,
     },
 }
@@ -252,6 +258,7 @@ fn execute(arguments: Arguments) -> Result<ExitCode> {
         Command::Refresh => api::client::refresh(&storage::Paths::resolve(arguments.directory)?),
         Command::Reload => api::client::reload(&storage::Paths::resolve(arguments.directory)?),
         Command::Events => api::client::events(&storage::Paths::resolve(arguments.directory)?),
+        Command::Update { check } => update::run(check),
         Command::Stop => {
             let paths = storage::Paths::resolve(arguments.directory.clone())?;
             println!("{}", stop::request(&paths, arguments.directory.is_some())?);

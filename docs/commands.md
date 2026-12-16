@@ -17,6 +17,8 @@ The main menu lets you start the monitor or stop a running instance after confir
 | Run the monitor in the current terminal | `proxywatch run` |
 | Merge settings from a file and start the monitor | `proxywatch run --settings-from changes.json` |
 | Show the installed version | `proxywatch --version` |
+| Check for a new release | `pwch update --check` |
+| Install a newer release | `pwch update` |
 | Read the last saved status as JSON | `proxywatch status --json` |
 | Check availability by exit code | `proxywatch status --check` |
 | Check the system service | `systemctl status proxywatch.service` |

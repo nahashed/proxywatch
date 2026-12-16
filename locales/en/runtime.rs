@@ -1,4 +1,10 @@
 macro_rules! text {
+    (update_failed) => { "Could not fetch the stable Proxywatch release from GitHub" };
+    (update_current) => { "Proxywatch {} is up to date." };
+    (update_available) => { "Proxywatch {} is installed. Version {} is available." };
+    (update_digest) => { "Could not verify the SHA-256 digest of install.sh. Installation cancelled." };
+    (update_install) => { "Could not run the Proxywatch installer successfully" };
+    (update_container) => { "Update the image on the host. If you pinned the image, change its tag first. In the Compose project run docker compose pull proxywatch && docker compose up -d proxywatch." };
     (invalid_activation) => { "Check systemd socket names and addresses against the configured HTTP, SOCKS5 and shared ports." };
     (api_address) => { "Use unix or 127.0.0.1 with a free port for the API. Metrics require a separate port on 127.0.0.1." };
     (api_token) => { "TCP control requires an absolute path to a 0600 token file containing one Bearer token" };

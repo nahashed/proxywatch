@@ -110,7 +110,7 @@ pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -
         }).collect::<Vec<_>>(),
         "nodes_total": state.nodes.len(),
         "nodes_available": state.nodes.values().filter(|node| node.available == Some(true)).count(),
-        "pending_notifications": state.pending.len() + state.subscription_alerts.pending.len() + state.pending_services.len() + state.webhooks.len(),
+        "pending_notifications": state.pending.len() + usize::from(state.update.pending.is_some()) + state.subscription_alerts.pending.len() + state.pending_services.len() + state.webhooks.len(),
         "subscription": state.subscription.as_ref().map(|meta| json!({
             "title": meta.title, "expire_at": meta.expire_at, "used_bytes": meta.used_bytes,
             "total_bytes": meta.total_bytes, "refill_at": meta.refill_at
