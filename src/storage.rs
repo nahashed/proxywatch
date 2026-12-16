@@ -191,6 +191,7 @@ pub struct Settings {
     pub update_check_hours: Option<std::num::NonZeroU32>,
     pub api: crate::api::Config,
     pub metrics_listen: Option<String>,
+    pub clash_api: Option<crate::api::clash::Config>,
     pub webhooks: Vec<crate::webhooks::Webhook>,
     pub language: crate::i18n::Language,
     pub instance_name: String,
@@ -249,6 +250,7 @@ impl Default for Settings {
             update_check_hours: None,
             api: Default::default(),
             metrics_listen: None,
+            clash_api: None,
             webhooks: Vec::new(),
             language: crate::i18n::Language::default(),
             instance_name: hostname::get()

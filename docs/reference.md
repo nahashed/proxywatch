@@ -36,7 +36,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
   "update_check_hours": null,
   "notification_interval_seconds": 1800, "notification_mode": "summary",
   "telegram": null, "smtp": null, "webhooks": [],
-  "api": {"listen": "unix", "token_file": null}, "metrics_listen": null
+  "api": {"listen": "unix", "token_file": null}, "metrics_listen": null, "clash_api": null
 }
 ```
 
@@ -59,7 +59,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 
 You can change routing, services, node pins and exclusions, subscription sources, check URLs and intervals, `volume_check`, backoff, connection pacing, notifications and webhooks while running. A service can change `allow_direct_bypass` when the exit is already configured.
 
-**Restart required** for changes to `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `tun`, `geo_dir`, `geo_update`, `direct_bypass` or `xray_binary`. See the [CLI example](automation.md) for handling a rejected reload. Adding, removing or changing a dedicated port or renaming its service requires a restart. The `fields` array in a `restart_required` response includes `services`. Reordering services with unchanged port assignments works with `reload`.
+**Restart required** for changes to `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `clash_api`, `tun`, `geo_dir`, `geo_update`, `direct_bypass` or `xray_binary`. See the [CLI example](automation.md) for handling a rejected reload. Adding, removing or changing a dedicated port or renaming its service requires a restart. The `fields` array in a `restart_required` response includes `services`. Reordering services with unchanged port assignments works with `reload`.
 
 ## status --json
 
@@ -152,3 +152,15 @@ Each process accepts lines up to 1 MiB, four simultaneous tool calls and 120 cal
 Each execution gets a fresh QuickJS runtime with a 16 MiB heap limit and a 384 KiB stack limit. It has no direct file, network, process or environment access. Authorized tools can still make requests or save settings. Each execution has 30 seconds and up to 50 tool calls. The serialized response including logs must fit in 64 KiB. The respective errors are `timeout`, `call_limit` and `output_limit`. Requests already sent can still complete. Earlier changes are not rolled back.
 
 The query, code and each tool's serialized arguments are limited to 64 KiB each. An individual nested reply can be up to 1 MiB. See the [example](automation.md#code-mode).
+
+## Clash API
+
+The optional listener implements a [subset of the Mihomo API](https://wiki.metacubex.one/en/api/) for [dashboards](automation.md). Set `clash_api` to `null` (default) or an object with `listen` (IP address and dedicated TCP port, e.g. `127.0.0.1:9090`) and `secret_file` (absolute path to a regular 0600 file with one Bearer token, up to 4096 characters). Restart after changes or key rotation. The listener is independent of API v1 and metrics.
+
+Every request requires `Authorization: Bearer TOKEN`, including on loopback. Browser WebSocket upgrades also accept `?token=TOKEN`. Only CORS preflight (`OPTIONS`) is public. Cookies are unsupported.
+
+- `GET /version`, `/configs` (read-only), `/proxies`, `/group`, `/proxies/{name}` and `/group/{name}` expose version, listener options, groups and recent node checks. URL-encode path segments. `GET /rules` summarizes routes without match values. `GET /providers/proxies` reports available quota and expiry. Combined usage is in `Download`, with `Upload` set to zero.
+- `PUT /proxies/Main` or `/proxies/Service%201` with `{"name":"Node 2"}` selects a node with `sessions: keep` and `persist: false`. Only services with `own_route` can be pinned. HTTP 204 confirms the requested node is active. A conflicting pin returns 409. A 504 `selection_pending` means the monitor accepted the pin but did not confirm activation within eight seconds. Check `/proxies` again.
+- `GET /proxies/{name}/delay` and `/group/{name}/delay` measure eligible nodes through the monitor. Optional `url` defaults to `check_url`. The response deadline `timeout` is in milliseconds (default 5000, range 1–60000). Monitoring restrictions and backoff still apply.
+- `GET` or WebSocket on `/traffic`, `/memory`, `/connections` and `/logs` reports sampled Xray counters, Proxywatch resident memory, totals without connection records, and changes to monitor status. HTTP returns a single object for `/connections` and newline-delimited JSON for other streams. No request destinations or raw logs are exposed. The API cannot edit settings, synchronize dashboard preferences or close sessions.
+- `GET /proxies/Main` includes `balance.mode` (`off` while pinned or paused). The `now` field identifies the primary node. Group delay probes respect the group’s filter. Service-only nodes stay outside the main group. Dedicated service ports appear in `/rules` as `InPort` and cannot share the dashboard port.

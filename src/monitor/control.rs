@@ -28,7 +28,7 @@ pub(super) fn checkpoint(
         state.webhooks.enqueue(settings, event);
     }
     paths.save_state(state)?;
-    server.update(state, inventory(data));
+    server.update(settings, state, inventory(data));
     for event in events {
         server.emit(&event);
     }
@@ -155,8 +155,13 @@ impl Control {
             }
             return Action::None;
         }
-        if cmd.path == "/v1/check" {
-            return match self.prepare_check(settings, state, nodes, &cmd.body) {
+        if matches!(cmd.path.as_str(), "/v1/check" | "/clash/check") {
+            let check = if cmd.path == "/clash/check" {
+                self.dashboard_check(settings, nodes, &cmd)
+            } else {
+                self.prepare_check(settings, state, nodes, &cmd.body)
+            };
+            return match check {
                 Ok((url, remaining)) => {
                     self.check = Some(Check {
                         command: cmd,
@@ -288,6 +293,63 @@ impl Control {
         }
     }
 
+    // Dashboard checks can target service-only profiles. This path is internal
+    // and never accepted by the v1 HTTP router. Recheck the same scope per batch.
+    fn check_allowed(settings: &Settings, command: &Command, name: &str) -> bool {
+        if command.path != "/clash/check" {
+            return settings.allows_node(name);
+        }
+        match command.body["route"].as_str() {
+            Some("/v1/route") => settings.allows_node(name) && settings.can_pin_main(name),
+            Some(path) => settings.services.iter().any(|service| {
+                service.own_route
+                    && path
+                        .strip_prefix("/v1/services/")
+                        .and_then(|p| p.strip_suffix("/route"))
+                        == Some(service.name.as_str())
+                    && settings.allows_service_node(service, name)
+            }),
+            None => {
+                settings.allows_node(name)
+                    || settings.services.iter().any(|service| {
+                        service.own_route && settings.allows_service_node(service, name)
+                    })
+            }
+        }
+    }
+
+    fn dashboard_check(
+        &self,
+        settings: &Settings,
+        nodes: &[Node],
+        command: &Command,
+    ) -> Result<(String, VecDeque<String>), (u16, &'static str)> {
+        if self.paths.is_some() || self.check.is_some() {
+            return Err((409, "busy"));
+        }
+        let url = command.body["url"]
+            .as_str()
+            .filter(|url| valid_url(url))
+            .ok_or((400, "invalid_url"))?;
+        let names = command.body["nodes"]
+            .as_array()
+            .ok_or((400, "invalid_request"))?;
+        let requested: std::collections::BTreeSet<_> =
+            names.iter().filter_map(Value::as_str).collect();
+        let remaining: VecDeque<_> = nodes
+            .iter()
+            .filter(|node| {
+                requested.contains(node.name.as_str())
+                    && Self::check_allowed(settings, command, &node.name)
+            })
+            .map(|node| node.name.clone())
+            .collect();
+        if remaining.is_empty() {
+            return Err((404, "unknown_node"));
+        }
+        Ok((url.to_owned(), remaining))
+    }
+
     fn prepare_check(
         &self,
         settings: &Settings,
@@ -353,9 +415,9 @@ impl Control {
         let batch: Vec<_> = names
             .iter()
             .filter_map(|name| {
-                nodes
-                    .iter()
-                    .find(|n| n.name == *name && settings.allows_node(name))
+                nodes.iter().find(|n| {
+                    n.name == *name && Self::check_allowed(settings, &check.command, name)
+                })
             })
             .collect();
         if batch.iter().any(|n| {

@@ -31,6 +31,8 @@ macro_rules! text {
     (update_install) => { "Не удалось завершить установку Proxywatch" };
     (update_container) => { "Обновите образ на хосте. Если версия закреплена, сначала измените тег. В каталоге проекта Compose выполните docker compose pull proxywatch && docker compose up -d proxywatch." };
     (invalid_activation) => { "Сверьте имена и адреса сокетов systemd с настройками портов HTTP, SOCKS5 и общего порта." };
+    (clash_address) => { "Для Clash API укажите IP-адрес и отдельный ненулевой TCP-порт" };
+    (clash_secret) => { "Для Clash API укажите в secret_file абсолютный путь к обычному файлу с правами 0600 и одним токеном Bearer" };
     (api_address) => { "Для API выберите unix или 127.0.0.1 со свободным портом. Для метрик нужен отдельный порт на 127.0.0.1." };
     (api_token) => { "Для управления по TCP укажите абсолютный путь к файлу с правами 0600 и одним токеном Bearer" };
     (api_unavailable) => { "Закрытый Unix-сокет API недоступен. Proxywatch продолжит работу без API управления." };

@@ -101,6 +101,7 @@ fn unix_api_serves_safe_snapshots_and_closes_cleanly() -> Result<()> {
         json!({"protocol":"http","address":"127.0.0.1","port":4567,"auth_required":true,"temporary":true,"until":100,"password":"canary"}),
     ];
     server.update(
+        &settings,
         &state,
         &[Node {
             name: "Belgium".into(),
@@ -237,7 +238,7 @@ fn tcp_auth_and_metrics_are_isolated() -> Result<()> {
             Err(error) => return Err(error),
         }
     };
-    server.update(&state(), &[]);
+    server.update(&Settings::default(), &state(), &[]);
     for header in [
         "",
         "Authorization: Bearer wrong\r\n",
@@ -253,11 +254,11 @@ fn tcp_auth_and_metrics_are_isolated() -> Result<()> {
     let mut outage = state();
     let node = outage.nodes.get_mut("Belgium").unwrap();
     node.failure_stage = Some(crate::storage::FailureStage::Handshake);
-    server.update(&outage, &[]);
+    server.update(&Settings::default(), &outage, &[]);
     let result = tcp(&metrics, "/metrics", "")?;
     assert!(result.contains(r#"proxywatch_node_failure_stage{node="1",stage="handshake"} 1"#));
     assert!(result.contains(r#"proxywatch_node_failure_stage{node="1",stage="volume"} 0"#));
-    server.update(&state(), &[]);
+    server.update(&Settings::default(), &state(), &[]);
     let result = tcp(&metrics, "/metrics", "")?;
     assert!(result.contains(r#"proxywatch_node_failure_stage{node="1",stage="handshake"} 0"#));
     assert!(result.contains("proxywatch_node_latency_ms{node=\"1\"} 23"));
@@ -385,3 +386,6 @@ fn reload_endpoint_is_private_and_only_valid_during_this_run() -> Result<()> {
     assert!(Config::running(&paths).is_err());
     Ok(())
 }
+
+#[path = "clash.rs"]
+mod clash_tests;

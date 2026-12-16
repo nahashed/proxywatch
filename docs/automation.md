@@ -132,3 +132,26 @@ async () => {
 ```
 
 If no node qualifies, the function leaves the route unchanged. Otherwise it requests a temporary selection. Existing sessions keep their route. Verify the change with `status`. For a bandwidth comparison use `paths` separately, as a large measurement can exceed the [Code Mode time limit](reference.md#code-mode).
+
+## Connect zashboard or MetaCubeXD
+
+The dashboard listener is off by default. Use a trusted local copy of [zashboard](https://github.com/Zephyruso/zashboard) or [MetaCubeXD](https://github.com/MetaCubeX/metacubexd). A dashboard can store your secret in the browser, change routes and request probes through your nodes.
+
+1. Create a separate secret as the account running Proxywatch. This example creates a new file and refuses to overwrite an existing key.
+
+   ```sh
+   (umask 077 && set -C && openssl rand -hex 32 > "$HOME/.proxywatch-clash.key")
+   ```
+
+2. Add the following field to `settings.json`, replacing the example path with the absolute path of that file. Restart Proxywatch.
+
+   ```json
+   {"clash_api":{"listen":"127.0.0.1:9090","secret_file":"/home/nahashed/.proxywatch-clash.key"}}
+   ```
+
+3. In zashboard choose Clash, HTTP, host `127.0.0.1` and port `9090`. In MetaCubeXD enter `http://127.0.0.1:9090` and leave cookies off. Enter the file contents in Password or Secret. For a remote server, keep the listener on loopback and forward its port through SSH. HTTP and WebSocket traffic is unencrypted. Disable URL logging on any intermediary, since browser WebSocket requests carry the token in the query string.
+4. Open Proxies and expand Main or a service with its own route. Select a node to pin new connections there. Existing sessions stay open. The pin lasts until reload or restart. Run `pwch select auto` to restore automatic selection for Main. Services without an independent route follow Main.
+
+Proxywatch assigns `Node 1`, `Node 2` and so on in inventory order and numbers services in configuration order. These labels hide private names. The numbers can change after a restart. With Main pinned, probes only use the permitted node. Use `"clash_api": null` and restart to disable this listener. See the [dashboard API reference](reference.md#clash-api).
+
+With balancing enabled, Main shows the monitor’s primary node. New connections may use other healthy nodes. Selecting a node in Main suspends balancing until you clear the pin. Main only offers nodes compatible with the main filter, all service filters and existing service pins. A service uses its own filter when set. A dedicated HTTP or SOCKS port follows the same selection as its service.

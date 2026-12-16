@@ -32,7 +32,7 @@ impl Bearer {
         let tag = hmac::sign(&key, token.as_bytes());
         Ok(Self { key, tag })
     }
-    fn accepts(&self, request: &Request<Incoming>) -> bool {
+    pub(super) fn accepts(&self, request: &Request<Incoming>) -> bool {
         let mut values = request.headers().get_all(AUTHORIZATION).iter();
         let Some((scheme, value)) = values
             .next()
@@ -41,16 +41,18 @@ impl Bearer {
         else {
             return false;
         };
-        values.next().is_none()
-            && scheme.eq_ignore_ascii_case("Bearer")
-            && hmac::verify(&self.key, value.as_bytes(), self.tag.as_ref()).is_ok()
+        values.next().is_none() && scheme.eq_ignore_ascii_case("Bearer") && self.matches(value)
+    }
+
+    pub(super) fn matches(&self, value: &str) -> bool {
+        hmac::verify(&self.key, value.as_bytes(), self.tag.as_ref()).is_ok()
     }
 }
 
-type Body = UnsyncBoxBody<Bytes, Infallible>;
-type Reply = Response<Body>;
+pub(super) type Body = UnsyncBoxBody<Bytes, Infallible>;
+pub(super) type Reply = Response<Body>;
 
-fn response(code: u16, mime: &'static str, body: Body) -> Reply {
+pub(super) fn response(code: u16, mime: &'static str, body: Body) -> Reply {
     let mut response = Response::new(body);
     *response.status_mut() =
         StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -63,7 +65,7 @@ fn response(code: u16, mime: &'static str, body: Body) -> Reply {
     response
 }
 
-fn json_bytes(code: u16, value: Bytes) -> Reply {
+pub(super) fn json_bytes(code: u16, value: Bytes) -> Reply {
     response(code, "application/json", Full::new(value).boxed_unsync())
 }
 
@@ -157,17 +159,8 @@ async fn command(request: Request<Incoming>, shared: &Shared) -> Reply {
     } else {
         60
     };
-    let (reply, receiver) = oneshot::channel();
-    if shared
-        .commands
-        .try_send(Command { path, body, reply })
-        .is_err()
-    {
-        return error(503, "busy");
-    }
-    let _ = shared.wake.try_send(());
-    match timeout(Duration::from_secs(seconds), receiver).await {
-        Ok(Ok((code, mut body))) => {
+    match dispatch(shared, path, body, Duration::from_secs(seconds)).await {
+        Ok((code, mut body)) => {
             if let Some(object) = body.as_object_mut() {
                 object.insert("schema_version".into(), json!(1));
             } else {
@@ -175,9 +168,29 @@ async fn command(request: Request<Incoming>, shared: &Shared) -> Reply {
             }
             json_bytes(code, Bytes::from(body.to_string()))
         }
-        Ok(Err(_)) => error(503, "unavailable"),
-        Err(_) => error(504, "command_timeout"),
+        Err((code, reason)) => error(code, reason),
     }
+}
+
+pub(super) async fn dispatch(
+    shared: &Shared,
+    path: String,
+    body: Value,
+    limit: Duration,
+) -> Result<(u16, Value), (u16, &'static str)> {
+    let (reply, receiver) = oneshot::channel();
+    if shared
+        .commands
+        .try_send(Command { path, body, reply })
+        .is_err()
+    {
+        return Err((503, "busy"));
+    }
+    let _ = shared.wake.try_send(());
+    timeout(limit, receiver)
+        .await
+        .map_err(|_| (504, "command_timeout"))?
+        .map_err(|_| (503, "unavailable"))
 }
 
 pub(super) async fn respond(

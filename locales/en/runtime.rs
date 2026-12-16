@@ -31,6 +31,8 @@ macro_rules! text {
     (update_install) => { "Could not run the Proxywatch installer successfully" };
     (update_container) => { "Update the image on the host. If you pinned the image, change its tag first. In the Compose project run docker compose pull proxywatch && docker compose up -d proxywatch." };
     (invalid_activation) => { "Check systemd socket names and addresses against the configured HTTP, SOCKS5 and shared ports." };
+    (clash_address) => { "Clash API requires an IP address and a dedicated nonzero TCP port" };
+    (clash_secret) => { "Clash API requires secret_file to point to an absolute path to a regular 0600 file containing one Bearer token" };
     (api_address) => { "Use unix or 127.0.0.1 with a free port for the API. Metrics require a separate port on 127.0.0.1." };
     (api_token) => { "TCP control requires an absolute path to a 0600 token file containing one Bearer token" };
     (api_unavailable) => { "The private Unix API socket is unavailable. Proxywatch will continue without the control API." };

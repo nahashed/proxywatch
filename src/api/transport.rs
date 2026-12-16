@@ -94,17 +94,31 @@ fn bind_unix(paths: &Paths, rt: &Runtime) -> Result<(UnixListener, SocketFile)> 
     Ok((listener, guard))
 }
 
-enum Listener {
-    Unix(tokio::net::UnixListener, SocketFile),
-    Tcp(tokio::net::TcpListener, bool),
+#[derive(Clone, Copy)]
+enum Endpoint {
+    Control,
+    Metrics,
+    Clash,
 }
 
-async fn serve<I>(stream: I, shared: Arc<Shared>, metrics: bool)
+enum Listener {
+    Unix(tokio::net::UnixListener, SocketFile),
+    Tcp(tokio::net::TcpListener, Endpoint),
+}
+
+async fn serve<I>(stream: I, shared: Arc<Shared>, endpoint: Endpoint)
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let service =
-        hyper::service::service_fn(move |request| http::respond(request, shared.clone(), metrics));
+    let service = hyper::service::service_fn(move |request| {
+        let shared = shared.clone();
+        async move {
+            match endpoint {
+                Endpoint::Clash => Ok(super::clash::respond(request, shared).await),
+                _ => http::respond(request, shared, matches!(endpoint, Endpoint::Metrics)).await,
+            }
+        }
+    });
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
         .timer(hyper_util::rt::TokioTimer::new())
@@ -114,6 +128,7 @@ where
         .max_buf_size(16384);
     let _ = builder
         .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades()
         .await;
 }
 
@@ -132,19 +147,19 @@ impl Listener {
                             let shared = shared.clone();
                             tokio::spawn(async move {
                                 let _permit = permit;
-                                serve(stream, shared, false).await;
+                                serve(stream, shared, Endpoint::Control).await;
                             });
                         }
                         continue;
                     }
                 }
-                Self::Tcp(listener, metrics) => {
+                Self::Tcp(listener, endpoint) => {
                     if let Ok((stream, _)) = listener.accept().await {
-                        let metrics = *metrics;
+                        let endpoint = *endpoint;
                         let shared = shared.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            serve(stream, shared, metrics).await;
+                            serve(stream, shared, endpoint).await;
                         });
                         continue;
                     }
@@ -162,7 +177,10 @@ pub(super) struct Worker {
 
 impl Worker {
     pub fn start(paths: &Paths, settings: &Settings, shared: Arc<Shared>) -> Result<Option<Self>> {
-        if settings.api.listen.is_none() && settings.metrics_listen.is_none() {
+        if settings.api.listen.is_none()
+            && settings.metrics_listen.is_none()
+            && settings.clash_api.is_none()
+        {
             return Ok(None);
         }
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -181,21 +199,43 @@ impl Worker {
                 Err(_) => eprintln!("{}", message!(api_unavailable)),
             }
         }
-        for (raw, metrics) in [
+        for (address, endpoint) in [
             (
-                settings.api.listen.as_deref().filter(|s| *s != "unix"),
-                false,
+                settings
+                    .api
+                    .listen
+                    .as_deref()
+                    .filter(|s| *s != "unix")
+                    .map(loopback)
+                    .transpose()?
+                    .map(Into::into),
+                Endpoint::Control,
             ),
-            (settings.metrics_listen.as_deref(), true),
+            (
+                settings
+                    .metrics_listen
+                    .as_deref()
+                    .map(loopback)
+                    .transpose()?
+                    .map(Into::into),
+                Endpoint::Metrics,
+            ),
+            (
+                settings
+                    .clash_api
+                    .as_ref()
+                    .map(|cfg| cfg.address())
+                    .transpose()?,
+                Endpoint::Clash,
+            ),
         ] {
-            if let Some(address) = raw {
-                let listener =
-                    TcpListener::bind(loopback(address)?).context(message!(api_start))?;
+            if let Some(address) = address {
+                let listener = TcpListener::bind(address).context(message!(api_start))?;
                 listener.set_nonblocking(true)?;
                 let _context = rt.enter();
                 listeners.push(Listener::Tcp(
                     tokio::net::TcpListener::from_std(listener)?,
-                    metrics,
+                    endpoint,
                 ));
             }
         }

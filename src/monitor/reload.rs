@@ -24,6 +24,7 @@ fn restart_fields(old: &Settings, next: &Settings, binary: &str) -> Vec<&'static
         udp,
         api,
         metrics_listen,
+        clash_api,
         tun,
         geo_dir,
         geo_update,

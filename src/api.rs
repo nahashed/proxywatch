@@ -31,6 +31,7 @@ pub struct Command {
     pub reply: oneshot::Sender<(u16, Value)>,
 }
 
+pub mod clash;
 pub mod client;
 mod http;
 pub mod paths;
@@ -90,9 +91,11 @@ impl Config {
 }
 
 fn read_token(api: &Config) -> Result<Zeroizing<String>> {
-    let path = api
-        .token_file
-        .as_deref()
+    read_secret(api.token_file.as_deref())
+}
+
+fn read_secret(path: Option<&str>) -> Result<Zeroizing<String>> {
+    let path = path
         .map(Path::new)
         .filter(|path| path.is_absolute())
         .context(message!(api_token))?;
@@ -151,6 +154,18 @@ pub fn validate(settings: &Settings) -> Result<()> {
         .map(loopback)
         .transpose()?;
     ensure!(api.is_none() || api != metrics, message!(api_address));
+    if let Some(config) = &settings.clash_api {
+        let port = config.address()?.port();
+        ensure!(
+            !settings.proxy_ports().any(|bound| bound == port)
+                && [api, metrics]
+                    .into_iter()
+                    .flatten()
+                    .all(|a| a.port() != port),
+            message!(clash_address)
+        );
+        config.secret()?;
+    }
     for address in [api, metrics].into_iter().flatten() {
         ensure!(
             !settings.proxy_ports().any(|port| port == address.port()),
@@ -167,6 +182,7 @@ struct Shared {
     wake: mpsc::SyncSender<()>,
     events: broadcast::Sender<Bytes>,
     auth: Option<http::Bearer>,
+    dashboard: Option<clash::Dashboard>,
 }
 
 pub struct Server {
@@ -197,6 +213,11 @@ impl Server {
             wake,
             events: broadcast::channel(64).0,
             auth,
+            dashboard: settings
+                .clash_api
+                .as_ref()
+                .map(|config| clash::Dashboard::new(config, settings))
+                .transpose()?,
         });
         let worker = transport::Worker::start(paths, settings, shared.clone())?;
         Ok(Self {
@@ -209,7 +230,10 @@ impl Server {
         })
     }
 
-    pub fn update(&self, state: &State, nodes: &[Node]) {
+    pub fn update(&self, settings: &Settings, state: &State, nodes: &[Node]) {
+        if let Some(dashboard) = &self.shared.dashboard {
+            dashboard.update(settings, state, nodes);
+        }
         if self.worker.is_some() {
             self.shared.snapshot.write().unwrap().update(
                 state,

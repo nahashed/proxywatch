@@ -1325,7 +1325,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 snapshot_pending = true;
             }
             state.pacing = relay.sessions.pacing_stats();
-            server.update(&state, inventory(&data));
+            server.update(&settings, &state, inventory(&data));
         }
         // Return to the primary deadlines between diagnostic requests, even if several are overdue.
         if !stop.load(Ordering::Relaxed)

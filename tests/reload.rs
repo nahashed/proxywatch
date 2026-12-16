@@ -711,3 +711,124 @@ fn geo_update_keeps_tunnels_and_marks_data_pending_until_xray_restarts() -> Resu
     assert!(!fs::read_to_string(log)?.contains("private-canary"));
     Ok(())
 }
+
+#[test]
+fn clash_switches_through_the_monitor_and_keeps_an_open_tunnel() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let guard = LAUNCH.lock().unwrap();
+    let (url, _origin) = origin()?;
+    let (_first, first) = edge(&binary)?;
+    let (_second, second) = edge(&binary)?;
+    let (_third, third) = edge(&binary)?;
+    let dedicated = TcpListener::bind("127.0.0.1:0")?;
+    let service_port = dedicated.local_addr()?.port();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let dashboard = TcpListener::bind("127.0.0.1:0")?;
+    let address = dashboard.local_addr()?;
+    let secret = path.join("dashboard.key");
+    fs::write(&secret, "test-canary")?;
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
+    let settings = path.join("settings.json");
+    let initial = json!({
+        "manual_links":[first,second.replace("#local","#other"),third.replace("#local","#service-only")],
+        "balance":{"mode":"round_robin","max_nodes":2},
+        "node_filter":{"exclude":["service-only"]},
+        "services":[{"name":"canary-service","check_url":url,"interval_seconds":1,"own_route":true,
+            "listen":{"http_port":service_port},"node_filter":{"include":["*"]}}],
+        "xray_binary":binary,"http_port":port,"socks_port":null,
+        "interval_seconds":1,"reserve_interval_seconds":1,"timeout_seconds":3,
+        "check_url":url,"control_url":url,
+        "clash_api":{"listen":address.to_string(),"secret_file":secret}
+    });
+    fs::write(&settings, initial.to_string())?;
+    drop((listener, dashboard, dedicated));
+    let _monitor = Process(
+        cli(path, "run")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let api = Client::builder().no_proxy().timeout(WAIT).build()?;
+    let get = |endpoint: &str| -> Result<Value> {
+        let response = api
+            .get(format!("http://{address}/{endpoint}"))
+            .bearer_auth("test-canary")
+            .send()?
+            .error_for_status()?
+            .text()?;
+        ensure!(!response.contains("canary") && !response.contains(UUID));
+        Ok(serde_json::from_str(&response)?)
+    };
+    wait(|| {
+        get("proxies/Main").is_ok_and(|group| group["now"].as_str().is_some_and(|s| !s.is_empty()))
+    })?;
+    drop(guard);
+    let group = get("proxies/Main")?;
+    assert_eq!(group["balance"]["mode"], "round_robin");
+    assert_eq!(group["all"].as_array().unwrap().len(), 2);
+    let service = get("proxies/Service%201")?;
+    assert_eq!(service["all"].as_array().unwrap().len(), 3);
+    let service_only = service["all"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| !group["all"].as_array().unwrap().contains(n))
+        .unwrap();
+    let service_delays = get("group/Service%201/delay?timeout=10000")?;
+    assert_eq!(service_delays.as_object().unwrap().len(), 3);
+    assert!(
+        service_delays[service_only.as_str().unwrap()]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let denied = api
+        .put(format!("http://{address}/proxies/Main"))
+        .bearer_auth("test-canary")
+        .json(&json!({"name":service_only}))
+        .send()?;
+    assert_eq!(denied.status(), 409);
+    let next = group["all"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| **n != group["now"])
+        .unwrap();
+    let delays = get("group/Main/delay?timeout=10000")?;
+    assert_eq!(delays.as_object().unwrap().len(), 2);
+    assert!(delays[next.as_str().unwrap()].as_u64().unwrap() > 0);
+    let (mut client, mut server) = tunnel(port)?;
+    let response = api
+        .put(format!("http://{address}/proxies/Main"))
+        .bearer_auth("test-canary")
+        .json(&json!({"name":next}))
+        .send()?;
+    assert_eq!(response.status(), 204);
+    assert_eq!(get("proxies/Main")?["now"], *next);
+    assert_eq!(get("proxies/Main")?["balance"]["mode"], "off");
+    assert_eq!(get("proxies/Service%201")?["all"], json!([next]));
+    assert!(
+        get("connections")?["connections"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    server.write_all(b"b")?;
+    let mut data = [0];
+    client.read_exact(&mut data)?;
+    assert_eq!(&data, b"b");
+    assert_eq!(fs::read_to_string(&settings)?, initial.to_string());
+    let mut changed = initial;
+    changed["clash_api"] = Value::Null;
+    fs::write(settings, changed.to_string())?;
+    let rejected = cli(path, "reload").output()?;
+    let error: Value = serde_json::from_slice(&rejected.stderr)?;
+    assert_eq!(error["fields"], json!(["clash_api"]));
+    Ok(())
+}
