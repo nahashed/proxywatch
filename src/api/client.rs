@@ -33,11 +33,22 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
     } else {
         paths.load_settings()?.api
     };
+    let response = send(paths, &api, path, body)?;
+    check_response(path, response)
+}
+
+// Use the endpoint pinned by the running monitor even if saved settings
+// are awaiting reload. No CLI prompting or output on the stdio transport.
+pub(crate) fn monitor_request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
+    send(paths, &super::Config::running(paths)?, path, body)
+}
+
+fn send(paths: &Paths, api: &super::Config, path: &str, body: Option<Value>) -> Result<Response> {
     let mut builder = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(5))
-        .timeout(body.as_ref().map(|_| {
+        .timeout((path != "/v1/events").then(|| {
             Duration::from_secs(if path == "/v1/paths" {
                 super::paths::TIMEOUT_SECONDS + 5
             } else {
@@ -52,7 +63,7 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
         }
         Some(address) => (
             format!("http://{}", super::loopback(address)?),
-            Some(super::read_token(&api)?),
+            Some(super::read_token(api)?),
         ),
     };
     let client = builder.build().context(text().api_connect)?;
@@ -64,7 +75,10 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
     if let Some(token) = token {
         request = request.bearer_auth(token.as_str());
     }
-    let response = request.send().context(text().api_connect)?;
+    request.send().context(text().api_connect)
+}
+
+fn check_response(path: &str, response: Response) -> Result<Response> {
     ensure!(
         response.status() != StatusCode::UNAUTHORIZED,
         text().api_auth

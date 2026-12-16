@@ -8,6 +8,7 @@ mod geo;
 mod handover;
 mod i18n;
 mod interface;
+mod mcp;
 mod monitor;
 mod network;
 mod node_filter;
@@ -135,6 +136,11 @@ enum Command {
     Refresh,
     #[command(about = text().reload, help_template = template("reload"))]
     Reload,
+    #[command(about = text().mcp, help_template = template("mcp"))]
+    Mcp {
+        #[arg(long, value_enum, default_value = "control", hide_default_value = true, hide_possible_values = true, value_name = "read|control|admin", help = text().access)]
+        access: mcp::Access,
+    },
     #[command(about = text().events, help_template = template("events"))]
     Events,
     #[command(about = text().update, help_template = template("update"))]
@@ -144,7 +150,7 @@ enum Command {
     },
     #[command(about = text().help_command, help_template = template("help"))]
     Help {
-        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "paths", "refresh", "reload", "events", "update", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
+        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "paths", "refresh", "reload", "events", "update", "mcp", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
         command: Option<String>,
     },
 }
@@ -259,6 +265,7 @@ fn execute(arguments: Arguments) -> Result<ExitCode> {
         ),
         Command::Refresh => api::client::refresh(&storage::Paths::resolve(arguments.directory)?),
         Command::Reload => api::client::reload(&storage::Paths::resolve(arguments.directory)?),
+        Command::Mcp { access } => mcp::run(storage::Paths::resolve(arguments.directory)?, access),
         Command::Events => api::client::events(&storage::Paths::resolve(arguments.directory)?),
         Command::Update { check } => update::run(check),
         Command::Stop => {

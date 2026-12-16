@@ -83,3 +83,22 @@ curl --unix-socket "$sock" -N http://localhost/v1/events
 Set `{"api":{"listen":null}}` to disable the API. For TCP use `{"api":{"listen":"127.0.0.1:19090","token_file":"/etc/proxywatch/api.token"}}`. Supply an absolute path to a regular file with mode `0600` and send `Authorization: Bearer <token>`. Generate a random token with a command such as `openssl rand -hex 32`. For Prometheus set a separate address such as `{"metrics_listen":"127.0.0.1:19091"}`. Local processes can read `GET /metrics` without a token. Labels use numeric indexes.
 
 For the full list of fields, responses and errors, see the [API reference](reference.md).
+
+## MCP
+
+Run the monitor first. In your MCP client, add a stdio server with these settings to let an agent inspect the instance.
+
+```json
+{
+  "command": "proxywatch",
+  "args": ["mcp", "--access", "read"]
+}
+```
+
+Use the same OS account and settings directory as the monitor. For a custom directory, put `--directory` and its absolute path before `mcp`. For a remote instance, use `ssh` as the command and `["-T", "host", "proxywatch", "mcp", "--access", "read"]` as the arguments. Replace `host` with your SSH alias. Keep stdout free of prompts or banners. The server uses the monitor's local API and opens no additional port.
+
+Start with `status` and `nodes`. The `active` field matches the `name` alias in the node list. Aliases stay the same while the underlying node names stay the same. The agent sees local listener addresses and statistics. Credentials, subscription links, provider messages and original node names are omitted.
+
+Removing `--access read` enables `control` by default. Use it only with a trusted client. It can make network requests, switch routes and apply saved settings. Ask it to check a URL you approve using `check` with `node: "all"`, then pass the chosen alias to `select_node`. If the monitor reports active sessions, choose `keep` to leave them running or `close` to disconnect them. For download tests, `paths` with `direct: true` exposes the server's IP address to the destination.
+
+With `--access admin`, the agent can also save selected settings. Review the patch before allowing `settings_merge`, then call `reload` to apply it. See the [MCP reference](reference.md#mcp) for arguments and limits.

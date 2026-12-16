@@ -54,6 +54,8 @@ pub struct CliText {
     pub refresh: &'static str,
     pub update: &'static str,
     pub update_check: &'static str,
+    pub mcp: &'static str,
+    pub access: &'static str,
     pub events: &'static str,
     pub api_disabled: &'static str,
     pub api_connect: &'static str,

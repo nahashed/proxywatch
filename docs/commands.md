@@ -14,6 +14,7 @@ The main menu lets you start the monitor or stop a running instance after confir
 | Request a subscription refresh | `pwch refresh` |
 | [Compare download speeds across nodes](zapret.md) | `pwch paths URL` |
 | Watch live events in JSON Lines format | `pwch events` |
+| [Give an agent read-only access over MCP](automation.md#mcp) | `proxywatch mcp --access read` |
 | Run the monitor in the current terminal | `proxywatch run` |
 | Merge settings from a file and start the monitor | `proxywatch run --settings-from changes.json` |
 | Show the installed version | `proxywatch --version` |

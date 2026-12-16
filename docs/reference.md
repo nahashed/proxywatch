@@ -115,3 +115,28 @@ JSON replies include `schema_version: 1`. Errors include a machine-readable `err
 - 503 `busy`, `unavailable`, 504 `command_timeout`
 
 The [blocked destinations preset](routing.md) sets `routing.default` to `direct`, clears `routing.direct` and sets `routing.proxy` to `["geosite:ru-blocked","geoip:ru-blocked"]` after confirmation.
+
+## MCP
+
+`proxywatch mcp [--access read|control|admin]` uses [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) over stdio. Send one UTF-8 JSON-RPC message per line with the protocol version and client capabilities in `params._meta`. Discovery via `server/discover` is optional. Clients using MCP 2025-11-25 can start with `initialize`. See [client setup](automation.md#mcp).
+
+The access level controls both `tools/list` and `tools/call`. Pass an object as `arguments`. Tools taking no arguments accept `{}`. Results are available as `structuredContent` and JSON text. An unavailable tool returns JSON-RPC error `-32602`. A failed operation returns `isError: true` and an `error` code.
+
+**read** allows the following calls.
+
+- `status`, `nodes` and `endpoints` return monitor health, node measurements and local listeners. Use the `name` alias from `nodes` as the `node` argument. A name hidden by the local API appears as `null`.
+- `history` takes an optional `limit` from 1 to 500, default 20. It reads the latest local events in reverse chronological order and omits free-form messages.
+- `settings_get` reads saved settings. It reports editable fields, listener ports, `proxy_auth_required`, `fixed_node` by alias, `manual_node_count`, `service_count` and `has_subscription`.
+
+**control** is the default and adds these calls.
+
+- `check` takes `{"node":"active","url":"https://example.org/"}`. Use `active`, `all` or a node alias. Read `results[].available` and `results[].latency_ms`.
+- `paths` takes `{"url":"https://example.org/","bytes":262144,"repeat":1,"direct":false}`. Only `url` is required. The limits and results match `POST /v1/paths`. Direct tests reveal the server IP. Both network tools accept HTTP(S) URLs without embedded credentials.
+- `select_node` takes `node` (an alias or `auto`), optional `persist` (default false) and optional `sessions` (`keep` or `close`). If `sessions_choice_required` returns `active_sessions` and `choices`, the route has not changed. Repeat the call with the chosen policy.
+- `refresh`, `pause` and `resume` confirm acceptance. Check `status` for the outcome. `reload` confirms application of saved settings.
+
+**admin** also allows `settings_merge`, for example `{"patch":{"timeout_seconds":5}}`. It uses the same validation and atomic merge as `configure --stdin --merge`. A successful save returns `{"saved":true,"reloaded":false}`. Apply it separately with `reload`.
+
+The patch must contain at least one of `language`, `interval_seconds`, `reserve_interval_seconds`, `timeout_seconds`, `failure_threshold`, `refresh_seconds`, `honor_profile_update_interval`, `drain_seconds`, `freeze_backoff_seconds`, `notification_interval_seconds`, `notification_mode`, `subscription_alerts`, `connection_pacing` or `update_check_hours`. Any other key rejects the whole patch.
+
+Each process accepts lines up to 1 MiB, four simultaneous tool calls and 120 calls per minute. Excess calls return `busy`. Cancellation suppresses the reply. An operation already submitted to the monitor can still finish. Only history and settings tools work without the running monitor's API.

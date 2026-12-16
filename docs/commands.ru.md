@@ -14,6 +14,7 @@
 | Запросить обновление подписки | `pwch refresh` |
 | [Сравнить скорость загрузки через узлы](zapret.ru.md) | `pwch paths URL` |
 | Следить за событиями в JSON Lines | `pwch events` |
+| [Разрешить агенту чтение через MCP](automation.ru.md#mcp) | `proxywatch mcp --access read` |
 | Запустить монитор в текущем терминале | `proxywatch run` |
 | Объединить настройки из файла и запустить монитор | `proxywatch run --settings-from changes.json` |
 | Посмотреть установленную версию | `proxywatch --version` |

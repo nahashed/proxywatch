@@ -117,3 +117,28 @@
 - 503 `busy`, `unavailable`, 504 `command_timeout`
 
 [Профиль для заблокированных ресурсов](routing.ru.md) после подтверждения устанавливает `routing.default` в `direct`, очищает `routing.direct` и задаёт `routing.proxy` значение `["geosite:ru-blocked","geoip:ru-blocked"]`.
+
+## MCP
+
+Команда `proxywatch mcp [--access read|control|admin]` поддерживает [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) через stdio. Передавайте по одному сообщению JSON-RPC в UTF-8 на строку. В `params._meta` укажите версию протокола и возможности клиента. Вызов `server/discover` необязателен. Клиенты MCP 2025-11-25 могут начать с `initialize`. См. [настройку клиента](automation.ru.md#mcp).
+
+Уровень доступа действует при запросе списка `tools/list` и при каждом вызове `tools/call`. Передавайте в `arguments` объект. Для инструментов без параметров подходит `{}`. Результат доступен в `structuredContent` и в виде текста JSON. Для недоступного инструмента сервер вернёт ошибку JSON-RPC `-32602`. При сбое операции в ответе будут `isError: true` и код `error`.
+
+**read** разрешает чтение.
+
+- `status`, `nodes` и `endpoints` возвращают состояние монитора, показатели узлов и адреса локальных прокси. В аргументе `node` используйте псевдоним из поля `name` в ответе `nodes`. Если локальный API скрыл имя, придёт `null`.
+- `history` принимает необязательный параметр `limit` от 1 до 500, по умолчанию 20. Сначала идут последние события из локальной базы. Тексты сообщений в ответ не попадают.
+- `settings_get` читает сохранённые настройки. В ответ входят доступные для изменения поля, порты прокси, `proxy_auth_required`, псевдоним `fixed_node`, `manual_node_count`, `service_count` и `has_subscription`.
+
+**control** действует по умолчанию и добавляет проверки и управление.
+
+- `check` принимает `{"node":"active","url":"https://example.org/"}`. Выберите `active`, `all` или псевдоним узла. В ответе смотрите `results[].available` и `results[].latency_ms`.
+- `paths` принимает `{"url":"https://example.org/","bytes":262144,"repeat":1,"direct":false}`. Обязателен только `url`. Ограничения и поля результата совпадают с `POST /v1/paths`. Прямая проверка раскрывает IP-адрес сервера. Оба инструмента принимают адреса HTTP(S) без встроенных данных для авторизации.
+- `select_node` принимает `node` (псевдоним или `auto`), необязательные `persist` (по умолчанию false) и `sessions` (`keep` или `close`). Ответ `sessions_choice_required` с полями `active_sessions` и `choices` означает, что маршрут остался прежним. Повторите вызов с выбранным параметром.
+- `refresh`, `pause` и `resume` подтверждают приём команды. Результат проверьте через `status`. Инструмент `reload` подтверждает применение сохранённых настроек.
+
+**admin** также разрешает `settings_merge`, например `{"patch":{"timeout_seconds":5}}`. Проверка и атомарное объединение совпадают с `configure --stdin --merge`. При успешной записи сервер вернёт `{"saved":true,"reloaded":false}`. Для применения отдельно вызовите `reload`.
+
+В объекте `patch` укажите хотя бы одно поле из списка `language`, `interval_seconds`, `reserve_interval_seconds`, `timeout_seconds`, `failure_threshold`, `refresh_seconds`, `honor_profile_update_interval`, `drain_seconds`, `freeze_backoff_seconds`, `notification_interval_seconds`, `notification_mode`, `subscription_alerts`, `connection_pacing` или `update_check_hours`. Если в объекте есть другие поля, сервер отклонит все изменения.
+
+На один процесс действуют ограничения до 1 МиБ на строку, до четырёх одновременных вызовов и до 120 вызовов в минуту. При превышении лимита вызовов сервер вернёт `busy`. При отмене сервер пропускает ответ. Уже переданная монитору команда может завершиться. Без API работающего монитора доступны только история и инструменты настроек.
