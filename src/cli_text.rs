@@ -62,6 +62,7 @@ pub struct CliText {
     pub stdin: &'static str,
     pub merge: &'static str,
     pub json: &'static str,
+    pub check: &'static str,
     pub error: &'static str,
     pub arguments: &'static str,
     pub read_input: &'static str,

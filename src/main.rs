@@ -52,7 +52,7 @@ fn template(command: &str) -> String {
     match command {
         "" | "help" => help.push_str(&format!(" [{}]", labels.command_value)),
         "configure" => help.push_str(" --stdin [--merge]"),
-        "status" => help.push_str(" --json"),
+        "status" => help.push_str(" <--json|--check>"),
         "paths" => help.push_str(" <URL> [--bytes N] [--repeat N] [--direct] [--json]"),
         "select" => help.push_str(&format!(
             " <{}|auto> [--persist] [--keep-sessions | --close-sessions]",
@@ -103,8 +103,10 @@ enum Command {
     },
     #[command(about = text().status, help_template = template("status"))]
     Status {
-        #[arg(long, required = true, help = text().json)]
+        #[arg(long, required_unless_present = "check", help = text().json)]
         json: bool,
+        #[arg(long, help = text().check)]
+        check: bool,
     },
     #[command(about = text().select, help_template = template("select"))]
     Select {
@@ -174,7 +176,7 @@ fn main() -> ExitCode {
         error.exit()
     });
     match execute(arguments) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             if error.is::<api::client::SessionConflict>()
                 || error.is::<api::client::RestartRequired>()
@@ -188,7 +190,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn execute(arguments: Arguments) -> Result<()> {
+fn execute(arguments: Arguments) -> Result<ExitCode> {
     let command = arguments.command.unwrap_or(Command::Tui);
     let writable_paths = || -> Result<storage::Paths> {
         let paths = storage::Paths::resolve(arguments.directory.clone())?;
@@ -201,10 +203,17 @@ fn execute(arguments: Arguments) -> Result<()> {
             activate_system_service(&paths, arguments.directory.is_some())
         }
         Command::Help { command } => print_help(command.as_deref()),
-        Command::Status { .. } => automation::status(
-            &storage::Paths::resolve(arguments.directory)?,
-            std::io::stdout().lock(),
-        ),
+        Command::Status { json, check } => {
+            let available = automation::status(
+                &storage::Paths::resolve(arguments.directory)?,
+                json.then(|| std::io::stdout().lock()),
+            )?;
+            return Ok(if check && !available {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
         Command::Configure { merge, .. } => {
             automation::configure(&writable_paths()?, std::io::stdin().lock(), merge)
         }
@@ -244,7 +253,8 @@ fn execute(arguments: Arguments) -> Result<()> {
         }
         Command::Run => monitor::run(&writable_paths()?),
         Command::Tui => interface::run(&writable_paths()?, arguments.directory.is_some()),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 // The installer also reaches this entry point when a previous version saved settings

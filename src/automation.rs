@@ -42,15 +42,20 @@ fn apply_patch(current: &mut Value, patch: Value) {
     }
 }
 
-pub fn status(paths: &Paths, mut output: impl Write) -> Result<()> {
+pub fn status(paths: &Paths, output: Option<impl Write>) -> Result<bool> {
     let state = paths
         .read_snapshot()
         .map_err(|_| anyhow!(text().read_state))?;
     let running = crate::stop::running(paths).map_err(|_| anyhow!(text().read_state))?;
-    let summary = summary(&state, paths.has_settings(), running);
-    serde_json::to_writer(&mut output, &summary).map_err(|_| anyhow!(text().write_status))?;
-    writeln!(output).map_err(|_| anyhow!(text().write_status))?;
-    Ok(())
+    if let Some(mut output) = output {
+        let summary = summary(&state, paths.has_settings(), running);
+        serde_json::to_writer(&mut output, &summary).map_err(|_| anyhow!(text().write_status))?;
+        writeln!(output).map_err(|_| anyhow!(text().write_status))?;
+    }
+    Ok(matches!(
+        crate::stop::snapshot_status(&state.status, running),
+        "healthy" | "degraded"
+    ))
 }
 
 pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -> Value {

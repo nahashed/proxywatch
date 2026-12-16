@@ -236,3 +236,21 @@ UnitFileState=enabled
     assert!(fixture.discover(true).is_none());
     Ok(())
 }
+
+#[test]
+fn accepts_unmodified_legacy_units_after_a_binary_only_upgrade() -> std::io::Result<()> {
+    let fixture = Fixture::new()?;
+    for fragment in [&fixture.user, &fixture.system] {
+        let current = fs::read_to_string(fragment)?;
+        let legacy = current.replace(
+            "Type=notify\nTimeoutStartSec=10min\nWatchdogSec=20min",
+            "Type=simple",
+        );
+        assert_ne!(legacy, current);
+        fs::write(fragment, legacy)?;
+    }
+    assert_eq!(fixture.discover(true).unwrap().scope(), Scope::System);
+    let _bus = fixture.manager()?;
+    assert_eq!(fixture.discover(true).unwrap().scope(), Scope::User);
+    Ok(())
+}

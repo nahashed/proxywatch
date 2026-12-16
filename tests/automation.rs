@@ -197,6 +197,17 @@ fn status_requires_a_live_monitor_lock_to_report_activity() -> Result<()> {
         assert!(output.status.success() && output.stderr.is_empty());
         let value: Value = serde_json::from_slice(&output.stdout)?;
         assert_eq!(value["schema_version"], 1);
+        let expected = if matches!(value["status"].as_str(), Some("healthy" | "degraded")) {
+            0
+        } else {
+            1
+        };
+        let check = cli(path, &["status", "--check"], &[])?;
+        assert_eq!(check.status.code(), Some(expected));
+        assert!(check.stdout.is_empty() && check.stderr.is_empty());
+        let both = cli(path, &["status", "--json", "--check"], &[])?;
+        assert_eq!(both.status.code(), Some(expected));
+        assert_eq!(both.stdout, output.stdout);
         Ok(value["status"].clone())
     };
     for status in [

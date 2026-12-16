@@ -53,6 +53,8 @@ You can change routing, services, node pins and exclusions, subscription sources
 
 ## status --json
 
+With `status --check`, the CLI exits silently with code 0 for `healthy` or `degraded` and 1 for any other status. Read errors also return 1. Use `status --json --check` to print the same snapshot with these exit codes. Without `--check`, reading the snapshot successfully returns 0 regardless of status.
+
 The CLI reads the latest saved snapshot even when the daemon is offline. If the monitor no longer holds the service lock, a previously live status becomes `stopped`. The other fields describe the last snapshot. Exit codes are 0 for success, 1 for runtime or validation errors and 2 for invalid command syntax. An unconfigured directory returns this object.
 
 ```json

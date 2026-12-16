@@ -31,6 +31,10 @@ With the API disabled, send `SIGHUP` to the Proxywatch monitor process. Check it
 
 `status --json` returns the latest saved snapshot, including node counts, the last update as a Unix timestamp, and pending alerts. JSON keys, values, and exit codes are independent of the interface language. Exit codes are `0` for success, `1` for a configuration or runtime error, and `2` for invalid command syntax.
 
+Use `proxywatch status --check` in scripts. It runs without a network request or API connection and returns 0 for `healthy` or `degraded`, 1 for any other state or a read error. Add `--json` to print the snapshot as well.
+
+The Compose health check runs this command every 30 seconds. The packaged systemd units use `Type=notify`. Readiness means the listeners are open and the first snapshot has been saved. The monitor sends watchdog messages as it makes progress, including during an upstream outage. The 20-minute watchdog timeout allows for several consecutive network timeouts in one probe.
+
 The `services` array reports `index`, `available`, `direct`, `direct_bypass` and `checked_at` (Unix seconds). The two direct flags identify the active exit. Both are false on a tunnel or during an outage. Indices start at 1 in the same name order as the status screen. The JSON omits service names and URLs.
 
 The `node_traffic` array lists available counters as `index`, `upload_bytes` and `download_bytes`. It omits node names. The index starts at 1 and follows the name order in **Nodes**. It can change when the list changes. The array is empty when counters are unavailable.

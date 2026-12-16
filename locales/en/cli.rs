@@ -59,6 +59,7 @@ CliText {
     directory: "Directory for settings and history",
     stdin: "Read settings from standard input",
     merge: "Update only the supplied fields in the existing settings",
+    check: "Exit with code 0 for healthy or degraded, 1 otherwise",
     json: "Print status as JSON",
     error: "Error",
     arguments: "Invalid arguments. Use --help.",

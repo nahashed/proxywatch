@@ -5,7 +5,9 @@ StartLimitIntervalSec=120s
 StartLimitBurst=3
 
 [Service]
-Type=simple
+Type=notify
+TimeoutStartSec=10min
+WatchdogSec=20min
 ExecStart=/usr/local/bin/proxywatch --directory /root/.config/proxywatch run
 Restart=on-failure
 RestartSec=5s

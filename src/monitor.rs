@@ -7,6 +7,7 @@ mod reload;
 mod services;
 mod sessions;
 mod subscription_watch;
+mod systemd;
 use crate::runtime_text::message;
 use crate::{
     notifications,
@@ -810,6 +811,7 @@ pub fn run(paths: &Paths) -> Result<()> {
         json!({}),
     ));
     checkpoint(paths, &server, &settings, &mut state, &data, events)?;
+    let mut systemd = systemd::Notifier::ready();
     let mut probes = ProbeDeadlines {
         active: started,
         reserves: started,
@@ -848,6 +850,7 @@ pub fn run(paths: &Paths) -> Result<()> {
         }};
     }
     while !stop.load(Ordering::Relaxed) {
+        systemd.progress();
         for _ in 0..16 {
             let action = if crate::stop::take_reload() {
                 Action::Reload(None)
@@ -968,6 +971,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 Action::None => {}
             }
         }
+        systemd.progress();
         if !bootstrap && Instant::now() >= refresh {
             let mut delay = settings.refresh_seconds;
             let fresh = reload::fetch(&settings, &pool, active.as_ref().map(|a| &a.node)).and_then(
@@ -1038,6 +1042,7 @@ pub fn run(paths: &Paths) -> Result<()> {
             }
             refresh = Instant::now() + Duration::from_secs(delay);
         }
+        systemd.progress();
         bootstrap = false;
         if let Some(subscription) = &mut data
             && let Some(previous) = dns.refresh(&mut subscription.nodes)
@@ -1076,6 +1081,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                     }
                 }
             }
+            systemd.progress();
             let mut api_failure = false;
             let paused = controls.paused_settings(&settings);
             let checked = Round {
@@ -1091,6 +1097,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 &mut active,
                 |engine| engine.check(&settings, &volumes),
                 |batch| {
+                    systemd.progress();
                     single.map_or_else(Vec::new, |process| {
                         sessions::measure(batch, &settings, process, Some(&volumes))
                     })
@@ -1125,6 +1132,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 restart!();
             }
             let full = checked?;
+            systemd.progress();
             if active.is_none() {
                 relay.set(None)?;
             }
@@ -1203,6 +1211,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 .filter(|_| state.last_probe == Some(true))
                 .map(|current| &current.engine.client);
             notifications.deliver_due(paths, &mut state, Instant::now(), now()?, |event| {
+                systemd.progress();
                 notifications::deliver(&settings, event, proxy)
             })?;
             let timestamp = now()?;
@@ -1210,6 +1219,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 state.webhooks.deliver_one(&settings, proxy, timestamp);
                 paths.save_state(&mut state)?;
             }
+            systemd.progress();
             controls.measure_paths(&settings, &pool, inventory(&data), &state, &notifier);
             controls.probe(&settings, &pool, inventory(&data), &state);
             // Coalesce client churn so a busy proxy cannot turn every accept into a SQLite write.
@@ -1265,13 +1275,14 @@ pub fn run(paths: &Paths) -> Result<()> {
             }
             match sleep.recv_timeout(
                 next.saturating_duration_since(Instant::now())
-                    .min(Duration::from_secs(1)),
+                    .min(systemd.max_sleep()),
             ) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
     }
+    systemd.stopping();
     relay.set(None)?;
     drop(draining);
     state.active_sessions.clear();

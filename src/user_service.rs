@@ -127,9 +127,9 @@ impl Installation<'_> {
             enabled: matches!(enabled, "enabled" | "enabled-runtime"),
             activation: false,
         };
-        let expected: &[u8] = match scope {
-            Scope::User => include_bytes!("../deploy/proxywatch.service"),
-            Scope::System => include_bytes!("../deploy/system/proxywatch.service"),
+        let expected = match scope {
+            Scope::User => include_str!("../deploy/proxywatch.service"),
+            Scope::System => include_str!("../deploy/system/proxywatch.service"),
         };
         if info.status.success()
             && property("LoadState=") == Some("loaded")
@@ -137,7 +137,15 @@ impl Installation<'_> {
             && property("NeedDaemonReload=") == Some("no")
             && property("FragmentPath=").map(Path::new) == Some(fragment)
             && fs::symlink_metadata(fragment).is_ok_and(|metadata| metadata.is_file())
-            && fs::read(fragment).is_ok_and(|bytes| bytes == expected)
+            && fs::read_to_string(fragment).is_ok_and(|unit| {
+                // Binary-only upgrades can still have the exact 1.1 service definition.
+                unit == expected
+                    || unit
+                        == expected.replace(
+                            "Type=notify\nTimeoutStartSec=10min\nWatchdogSec=20min",
+                            "Type=simple",
+                        )
+            })
             && (state.active || matches!(active, "inactive" | "failed"))
             && (state.enabled || enabled == "disabled")
         {

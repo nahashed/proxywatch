@@ -7,6 +7,12 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/proxywatch", "status", "--check"]
+      interval: 30s
+      timeout: 5s
+      start_period: 1m
+      retries: 3
     volumes:
       - state:/var/lib/proxywatch
 

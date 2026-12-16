@@ -17,6 +17,7 @@
 | Запустить монитор в текущем терминале | `proxywatch run` |
 | Посмотреть установленную версию | `proxywatch --version` |
 | Прочитать последний сохранённый статус в JSON | `proxywatch status --json` |
+| Проверить доступность по коду выхода | `proxywatch status --check` |
 | Проверить системную службу | `systemctl status proxywatch.service` |
 | Проверить пользовательскую службу | `systemctl --user status proxywatch.service` |
 
