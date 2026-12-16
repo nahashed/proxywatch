@@ -38,10 +38,12 @@ macro_rules! tui {
 }
 
 mod actions;
+mod browser;
 mod overview;
 mod routing_menu;
 
 use actions::Action;
+use browser::NodeBrowser;
 
 pub fn choose_sessions(count: u64) -> Result<Option<crate::api::client::Sessions>> {
     use crate::api::client::Sessions;
@@ -372,17 +374,15 @@ impl Interface {
                 tui!(self.language, settings),
                 &[
                     tui!(self.language, save),
-                    tui!(self.language, subscription),
-                    tui!(self.language, local_ports),
-                    tui!(self.language, checks),
-                    tui!(self.language, notifications),
-                    tui!(self.language, xray_path),
-                    tui!(self.language, identity),
-                    tui!(self.language, language_choice),
-                    tui!(self.language, node_selection),
-                    tui!(self.language, proxy_access),
-                    tui!(self.language, engine_options),
+                    tui!(self.language, sources),
+                    tui!(self.language, inputs_group),
                     tui!(self.language, routing_menu),
+                    tui!(self.language, checks),
+                    tui!(self.language, dpi_group),
+                    tui!(self.language, tunnels),
+                    tui!(self.language, notifications),
+                    tui!(self.language, agents_group),
+                    tui!(self.language, instance_group),
                     tui!(self.language, discard),
                 ],
                 0,
@@ -393,44 +393,48 @@ impl Interface {
                     }
                 }
                 Some(1) => self.subscription(&mut settings)?,
-                Some(2) => {
-                    self.ports(&mut settings, true)?;
-                }
-                Some(3) => {
+                Some(2) => self.input_settings(&mut settings)?,
+                Some(3) => match self.select(
+                    tui!(self.language, routing_menu),
+                    &[
+                        tui!(self.language, node_selection),
+                        tui!(self.language, service_rules),
+                        tui!(self.language, back),
+                    ],
+                    0,
+                )? {
+                    Some(0) => self.node_selection(paths, &mut settings)?,
+                    Some(1) => self.routing_menu(&mut settings)?,
+                    _ => {}
+                },
+                Some(4) => {
                     self.checks(&mut settings)?;
                 }
-                Some(4) => self.notifications(&mut settings)?,
-                Some(5) => {
-                    settings.xray_binary = self.text(
-                        tui!(self.language, xray_binary),
-                        &settings.xray_binary,
-                        false,
-                    )?
-                }
-                Some(6) => self.identity(&mut settings)?,
-                Some(7) => {
-                    if let Some(language) = self.choose_language()? {
-                        self.set_language(language);
-                        settings.language = language;
-                    }
-                }
-                Some(8) => self.node_selection(paths, &mut settings)?,
-                Some(9) => {
-                    let address = Input::<String>::with_theme(&self.theme)
-                        .with_prompt(tui!(self.language, listen_address))
-                        .default(settings.listen_address.to_string())
-                        .validate_with(|s: &String| {
-                            s.trim()
-                                .parse::<IpAddr>()
-                                .map(|_| ())
-                                .map_err(|_| tui!(self.language, invalid_address))
-                        })
-                        .interact_text_on(&self.terminal)?;
-                    let auth = settings.proxy_auth.is_some();
-                    self.access(&mut settings, address.trim().parse()?, auth)?;
-                }
-                Some(10) => self.engine_options(&mut settings)?,
-                Some(11) => self.routing_menu(&mut settings)?,
+                Some(5) => self.settings_guide(
+                    tui!(self.language, dpi_group),
+                    &tui!(
+                        self.language,
+                        dpi_setting,
+                        enabled(self.language, settings.direct_bypass.is_some())
+                    ),
+                    "zapret",
+                )?,
+                Some(6) => self.settings_guide(
+                    tui!(self.language, tunnels),
+                    &format!("TUN · {}", enabled(self.language, settings.tun.is_some())),
+                    "tun",
+                )?,
+                Some(7) => self.notifications(&mut settings)?,
+                Some(8) => self.settings_guide(
+                    tui!(self.language, agents_group),
+                    &format!(
+                        "API · {}\nPrometheus · {}",
+                        enabled(self.language, settings.api.listen.is_some()),
+                        enabled(self.language, settings.metrics_listen.is_some())
+                    ),
+                    "automation",
+                )?,
+                Some(9) => self.instance_settings(&mut settings)?,
                 _ => return Ok(false),
             }
         }
@@ -1183,7 +1187,9 @@ impl Interface {
                 .iter()
                 .position(|name| Some(name) == settings.fixed_node.as_ref())
                 .unwrap_or(0);
-            if let Some(i) = self.select(tui!(language, fixed_prompt), &names, default)? {
+            if let Some(i) =
+                NodeBrowser::at(default).choose(self, tui!(language, fixed_prompt), &names)?
+            {
                 settings.excluded_nodes.retain(|name| name != &names[i]);
                 settings.fixed_node = Some(names[i].clone());
             }
@@ -1802,12 +1808,15 @@ impl Interface {
                 self.sessions_label(state, name)
             )
         }));
-        choices.push(tui!(self.language, back).to_owned());
         let default = names
             .iter()
             .position(|name| settings.fixed_node.as_ref() == Some(name))
             .map_or(0, |i| i + 1);
-        let node = match self.select(tui!(self.language, select_and_save), &choices, default)? {
+        let node = match NodeBrowser::at(default).choose(
+            self,
+            tui!(self.language, select_and_save),
+            &choices,
+        )? {
             Some(0) => "auto",
             Some(i) if i <= names.len() => &names[i - 1],
             _ => return Ok(()),
@@ -1829,7 +1838,7 @@ impl Interface {
             self.line(tui!(self.language, no_probes))?;
             return self.pause();
         }
-        let mut choices: Vec<_> = entries
+        let choices: Vec<_> = entries
             .iter()
             .enumerate()
             .map(|(index, (name, health))| {
@@ -1846,19 +1855,14 @@ impl Interface {
                 )
             })
             .collect();
-        choices.push(tui!(self.language, back).into());
-        let mut selected = 0;
+        let mut browser = NodeBrowser::default();
         loop {
             self.screen(tui!(self.language, nodes))?;
             self.line(tui!(self.language, node_legend))?;
-            let Some(index) = self.select(tui!(self.language, choose_node), &choices, selected)?
+            let Some(index) = browser.choose(self, tui!(self.language, choose_node), &choices)?
             else {
                 return Ok(());
             };
-            if index == entries.len() {
-                return Ok(());
-            }
-            selected = index;
             let (name, health) = entries[index];
             self.screen(&display_text(name))?;
             let status = match health.available {
