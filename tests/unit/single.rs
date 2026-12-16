@@ -6,6 +6,9 @@ use std::{
     path::Path,
 };
 
+#[path = "balance.rs"]
+mod balance_tests;
+
 const LOCAL: &str = "127.0.0.1";
 const UUID: &str = "f3d31fdb-ca94-454d-bc34-246680795e2a";
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -345,6 +348,7 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
     drop(engine);
     assert!(!Path::new(&path).exists());
     relay.set(None)?;
+    balance_tests::check_balance(&paths, &settings, &nodes, &listeners, &relay, front)?;
     check_routing(&paths, &mut settings, &nodes, &listeners, &relay, front)?;
     Ok(())
 }
@@ -680,10 +684,9 @@ fn node_bypass_validates_settings_and_preserves_aliases() -> Result<()> {
     assert!(!config["routing"].to_string().contains("dial-node-"));
     let standard = tag(&a).unwrap();
     assert!(plan.registry[&standard].dialers.is_empty());
-    assert_eq!(
-        plan.registry[&format!("{standard}-fragment")].dialers.len(),
-        1
-    );
+    let split_tag = plan::fragment_tag(&standard);
+    assert!(!split_tag.starts_with(&standard));
+    assert_eq!(plan.registry[&split_tag].dialers.len(), 1);
     let mut chained = a.clone();
     chained.outbound = json!([b.outbound, a.outbound]);
     chained.outbound[1]["settings"]["vnext"][0]["address"] = json!("::1");

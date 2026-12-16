@@ -34,6 +34,23 @@ A service with `own_route: true` inherits the main filter. To select a separate 
 
 When saving, Proxywatch checks manual links or a matching cache offline. It checks a new subscription when it first receives the list. If a route has no matches, saving or reloading settings fails. On subscription refresh, Proxywatch keeps the last matching inventory. Without one, forwarding stays blocked. An empty selection never authorizes direct access.
 
+## Experimental connection balancing
+
+**Requests from the same application can leave through different public IP addresses.** Leave balancing off for applications that require a stable address, or pin their independent service route to a single node.
+
+Enable round-robin selection for the two fastest healthy nodes on the main route.
+
+```sh
+printf '%s\n' '{"balance":{"mode":"round_robin","max_nodes":2}}' | proxywatch configure --stdin --merge
+pwch reload
+```
+
+Use `random` for a random choice on each new connection or `off` to return to one primary. A change in pool membership leaves existing connections on their original nodes. Requests sharing a connection use the same exit. A main pin or pause suspends balancing. Independent services retain their own routes. Direct and block rules still apply.
+
+Proxywatch ranks eligible nodes by their latest successful latency and checks pool members on the active schedule. Other reserves keep their normal schedule. After a failed check the node leaves the pool immediately, even before the usual failover threshold. If no eligible node passed its latest check, new main proxy connections are blocked. During a pool change, new service connections can briefly be blocked while Xray restores their routes.
+
+The active node in status is still the primary for failover and diagnostics. Connection pacing applies at admission using the primary's profile. See `GET /v1/nodes` for live session and traffic counters per node.
+
 ## Routing and services
 
 Open **Settings → Routing and services**. By default, all client connections use the main proxy. If the shared Xray cannot start, forwarding stops to keep the rules in force. **If the main route has no working nodes, forwarding also stops for direct destinations and services.**

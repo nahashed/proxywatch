@@ -160,6 +160,7 @@ impl Change {
                 && old.node_bypass.get(&node.name) == settings.node_bypass.get(&node.name)
         });
         let routed = nodes != inventory(data)
+            || old.balance != settings.balance
             || old.routing != settings.routing
             || old.services != settings.services
             || old.node_filter != settings.node_filter

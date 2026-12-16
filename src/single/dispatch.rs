@@ -92,7 +92,15 @@ impl Single {
     }
 
     pub(super) fn restore_rules(&self) -> Result<()> {
-        self.replace_rules(&self.dispatch.routing(&self.registry))?;
+        let mut routing = self.dispatch.routing(&self.registry);
+        if let Some(pool) = &self.balanced {
+            pool.apply(&mut routing)?;
+        }
+        self.replace_rules(&routing)?;
+        self.restore_overrides()
+    }
+
+    pub(super) fn restore_overrides(&self) -> Result<()> {
         for (name, tag) in self.selected.lock().unwrap().iter() {
             self.api.call("bo", &["-b", name, tag], None)?;
         }

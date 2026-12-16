@@ -252,6 +252,7 @@ struct Round<'a> {
     unresolved: &'a std::collections::BTreeSet<String>,
     settings: &'a Settings,
     scan_reserves: bool,
+    balanced: Vec<&'a str>,
     threshold: u32,
     stop: &'a AtomicBool,
 }
@@ -344,7 +345,10 @@ impl Round<'_> {
             checked.as_ref() != Some(&node.name)
                 && match health.retry_at {
                     Some(deadline) => at >= deadline,
-                    None => full || health.available == Some(true) && health.failures > 0,
+                    None => {
+                        full || self.balanced.contains(&node.name.as_str())
+                            || health.available == Some(true) && health.failures > 0
+                    }
                 }
         });
         let mut remaining = ordered.as_slice();
@@ -1127,6 +1131,15 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 active = None;
             }
             inventory_changed = false;
+            let paused = controls.paused_settings(&settings);
+            let effective = paused.as_ref().unwrap_or(&settings);
+            if let Some(process) = pool.single.as_mut()
+                && process
+                    .suspend_balance(effective, nodes, active.as_ref().map(|a| &a.node))
+                    .is_err()
+            {
+                restart!();
+            }
             let single = pool.single.as_ref();
             if single.is_none() {
                 // Keep the inventory and retry deadlines without reporting
@@ -1140,11 +1153,11 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             }
             systemd.progress();
             let mut api_failure = false;
-            let paused = controls.paused_settings(&settings);
             let checked = Round {
+                balanced: single.map(|p| p.balanced_nodes()).unwrap_or_default(),
                 unresolved: &dns.failed,
                 nodes,
-                settings: paused.as_ref().unwrap_or(&settings),
+                settings: effective,
                 scan_reserves: tick >= probes.reserves,
                 threshold: settings.failure_threshold,
                 stop: &stop,
@@ -1192,6 +1205,12 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 restart!();
             }
             let full = checked?;
+            if let Some(process) = pool.single.as_mut()
+                && process.balance(effective, nodes, &state).is_err()
+            {
+                restart!();
+            }
+            let single = pool.single.as_ref();
             systemd.progress();
             if active.is_none() {
                 relay.set(None)?;
@@ -1458,6 +1477,7 @@ mod tests {
         let mut active: Option<Current<()>> = None;
         for tick in 1..=2 {
             Round {
+                balanced: vec![],
                 nodes: &[],
                 unresolved: &["edge".to_owned()].into(),
                 settings: &Settings::default(),
@@ -1492,6 +1512,7 @@ mod tests {
         routes: Vec<Option<String>>,
         retired: Vec<String>,
         probes: Vec<String>,
+        balanced: Vec<String>,
         batches: Vec<usize>,
         tick: u64,
     }
@@ -1510,6 +1531,7 @@ mod tests {
             self.probes.clear();
             self.batches.clear();
             Round {
+                balanced: self.balanced.iter().map(String::as_str).collect(),
                 unresolved: &Default::default(),
                 nodes: &inventory,
                 settings: &self.settings,
@@ -1547,6 +1569,18 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn balance_members_are_checked_between_reserve_rounds() {
+        let mut scenario = Scenario::default();
+        let nodes = [("a", Some(3)), ("b", Some(5)), ("c", Some(9))];
+        scenario.check(&nodes, true);
+        scenario.balanced = vec!["a".into(), "b".into()];
+        scenario.check(&nodes, false);
+        assert_eq!(scenario.probes, ["b"]);
+        assert_eq!(scenario.state.nodes["a"].checked_at, 2);
+        assert_eq!(scenario.state.nodes["c"].checked_at, 1);
     }
 
     #[test]

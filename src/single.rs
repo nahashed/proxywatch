@@ -1,4 +1,5 @@
 mod api;
+pub(crate) mod balance;
 mod dispatch;
 pub(crate) mod fragment;
 mod legacy;
@@ -40,6 +41,7 @@ pub struct Single {
     api: Api,
     registry: Registry,
     dispatch: Dispatch,
+    balanced: Option<balance::Members>,
     route: Route,
     pub(crate) service_ports: BTreeMap<u16, SocketAddr>,
     selected: Mutex<BTreeMap<String, String>>,
@@ -81,6 +83,7 @@ impl Single {
             registry: plan.registry,
             service_ports: plan.service_ports,
             dispatch: plan.dispatch,
+            balanced: None,
             bypass: plan.bypass,
             route,
             selected: Mutex::new(BTreeMap::new()),
@@ -133,6 +136,15 @@ impl Single {
     // discard this process on error, never use its old registry to retry.
     pub fn sync(&mut self, settings: &Settings, nodes: &[Node]) -> Result<()> {
         let mut plan = Plan::prepare(settings, nodes, &self.registry)?;
+        // Revoke the old selector before removing handlers, including an
+        // alias kept temporarily for a draining connection.
+        if self
+            .balanced
+            .as_ref()
+            .is_some_and(|pool| !pool.covered_by(&plan.registry, settings))
+        {
+            self.select(None)?;
+        }
         let obsolete: Vec<_> = self
             .registry
             .keys()
@@ -261,6 +273,7 @@ impl Single {
             }
             return Err(error);
         }
+        self.balanced = None;
         let selected = self.selected.get_mut().unwrap();
         selected.clear();
         if let (Some(tag), Some(node)) = (target, active) {
@@ -328,7 +341,7 @@ impl Single {
         let (tag, hash) = identity(node)?;
         // Public tags identify profiles. Only the private registration differs
         // between two aliases with different node_bypass settings.
-        [format!("{tag}-fragment"), tag]
+        [plan::fragment_tag(&tag), tag]
             .into_iter()
             .find(|candidate| {
                 registry.get(candidate).is_some_and(|probe| {

@@ -264,6 +264,35 @@ fn reload_is_atomic_and_keeps_an_unaffected_tunnel_open() -> Result<()> {
     assert_eq!(cache["data"]["nodes"].as_array().unwrap().len(), 2);
     assert!(reachable());
 
+    // Enable balancing on the running monitor. The original local tunnel
+    // stays open throughout both rule replacements and the later pin.
+    let mut balanced = added.clone();
+    balanced["balance"] = json!({"mode":"round_robin","max_nodes":2});
+    balanced["excluded_nodes"] = json!([]);
+    fs::write(&settings, balanced.to_string())?;
+    assert_eq!(reload(200)?["reloaded"], true);
+    let nodes = || api.get("http://localhost/v1/nodes").send()?.json::<Value>();
+    wait(|| nodes().is_ok_and(|n| n["nodes"][1]["available"] == true))?;
+    let open = (0..4).map(|_| tunnel(port)).collect::<Result<Vec<_>>>()?;
+    let counts = |a, b| {
+        nodes().is_ok_and(|n| {
+            n["nodes"][0]["active_sessions"] == a && n["nodes"][1]["active_sessions"] == b
+        })
+    };
+    wait(|| counts(3, 2))?;
+    let choose = |body: Value| api.post("http://localhost/v1/route").json(&body).send();
+    let busy = choose(json!({"node":"local"}))?;
+    assert_eq!(busy.status(), 409);
+    assert_eq!(busy.json::<Value>()?["active_sessions"], 2);
+    assert_eq!(
+        choose(json!({"node":"local","sessions":"keep"}))?.status(),
+        202
+    );
+    wait(|| nodes().is_ok_and(|n| n["nodes"][1]["available"].is_null()))?;
+    let pinned = (0..2).map(|_| tunnel(port)).collect::<Result<Vec<_>>>()?;
+    wait(|| counts(5, 2))?;
+    drop((pinned, open));
+
     fs::write(&settings, changed.to_string())?;
     assert_eq!(reload(200)?["reloaded"], true);
     wait(|| status().is_ok_and(|s| s["services"][0]["available"] == true))?;

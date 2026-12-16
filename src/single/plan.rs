@@ -34,6 +34,12 @@ pub(super) fn identity(node: &Node) -> Result<(String, Digest)> {
     Ok((format!("node-{short:08x}"), hash))
 }
 
+// Xray balancer selectors match prefixes. A plain tag must never select
+// another registration of the same profile with fragmentation enabled.
+pub(super) fn fragment_tag(tag: &str) -> String {
+    format!("node-fragment-{tag}")
+}
+
 pub(super) fn tagged_outbound(
     hop: &Value,
     tag: &str,
@@ -91,7 +97,7 @@ impl Plan {
             let (mut tag, fingerprint) = identity(node)?;
             let fragment = settings.node_bypass.contains_key(&node.name);
             if fragment {
-                tag.push_str("-fragment");
+                tag = fragment_tag(&tag);
             }
             if let Some(probe) = plan.registry.get_mut(&tag) {
                 ensure!(
