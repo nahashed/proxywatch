@@ -128,7 +128,7 @@ pub fn external_bind_issues(
 }
 
 #[cfg(target_os = "linux")]
-fn lock_owner_pid(paths: &Paths) -> Option<u32> {
+pub(crate) fn lock_owner_pid(paths: &Paths) -> Option<u32> {
     // Linux exposes the PID holding this installation's flock, including a foreground monitor.
     let metadata = fs::metadata(paths.directory().join("daemon.lock")).ok()?;
     let locks = fs::read_to_string("/proc/locks").ok()?;
@@ -152,7 +152,7 @@ fn lock_owner_pid(paths: &Paths) -> Option<u32> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn lock_owner_pid(_: &Paths) -> Option<u32> {
+pub(crate) fn lock_owner_pid(_: &Paths) -> Option<u32> {
     None
 }
 

@@ -40,6 +40,12 @@ In the node list or route picker, choose **Search nodes** and enter part of a na
 
 Reopen `proxywatch` to change settings, view skipped subscription entries, or inspect events. The default data directory is `~/.config/proxywatch` (or `$XDG_CONFIG_HOME/proxywatch`). Use `--directory PATH` for a separate instance.
 
+**Save and apply** writes the file and requests a reload from the running monitor. Save a main node pin separately so you can choose what happens to [active connections](routing.md).
+
+If a [field requires a restart](reference.md#reloading-settings), the menu lists the field names. A verified systemd service can restart after confirmation. Restarting closes active connections. Choose **No** or press Esc to keep the file for the next start. For a manual run or a container, restart it the same way you started it.
+
+If the monitor is offline, the settings are saved for startup. If the API does not confirm the reload, check the monitor before trying again. To cancel an edit before saving, choose **Exit without saving** and confirm. Open **JSON settings** for a read-only summary of additional options and paths to their guides. Select a row to see the link to its guide. The summary hides addresses, keys and node names.
+
 Use `pwch reload` after editing `settings.json`. Use `pwch refresh` when only the provider’s node list has changed. A reload restores the pins saved in the file. Use `pwch select "Node name" --persist` to keep a manual choice.
 
 See the [1.x settings and API v1 reference](reference.md) for defaults, compatibility guarantees and examples of machine-readable responses.

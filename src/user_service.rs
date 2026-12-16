@@ -430,6 +430,18 @@ impl<'a> UserService<'a> {
             .filter(|output| output.status.success())
     }
 
+    pub(crate) fn restart(&self, expected_pid: u32) -> Applied {
+        if self.active()
+            && self.pid() == Some(expected_pid)
+            && self.control(&["try-restart", UNIT]).is_some()
+            && self.control(&["is-active", "--quiet", UNIT]).is_some()
+        {
+            Applied::Restarted
+        } else {
+            Applied::Failed
+        }
+    }
+
     pub fn apply(&self, first_setup: bool) -> Applied {
         let Some(state) = self.state() else {
             return Applied::Failed;
@@ -446,7 +458,9 @@ impl<'a> UserService<'a> {
         } else if recovering {
             (&["start", UNIT][..], Applied::Started)
         } else if state.active {
-            (&["try-restart", UNIT][..], Applied::Restarted)
+            // A monitor started between the offline save and this check.
+            // Only restart a confirmed instance through restart().
+            return Applied::Failed;
         } else {
             return Applied::Inactive;
         };

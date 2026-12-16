@@ -378,4 +378,22 @@ macro_rules! tui_en {
     (language_choice) => { "Language / Язык" };
     (english) => { "English" };
     (russian) => { "Русский" };
+    (save_apply) => { "Save and apply" };
+    (confirm_discard) => { "Discard unsaved changes?" };
+    (applying) => { "Saved. Applying settings to the monitor…" };
+    (applied_saved) => { "The monitor applied the saved settings." };
+    (apply_unconfirmed) => { "The file is saved. Check the monitor and API, then retry pwch reload." };
+    (restart_fields) => { "The monitor still uses its previous settings.\nThese fields require a restart: {}" };
+    (restart_warning) => { "Restarting closes active connections." };
+    (restart_confirm) => { "Restart the Proxywatch {} service now?" };
+    (restart_changed) => { "The settings, ports or process changed. Review them before restarting." };
+    (restart_deferred) => { "The saved settings will take effect at the next start." };
+    (restart_manual) => { "Restart the monitor using the tool that started it.\nFor a manual run, stop it and run the same command again." };
+    (json_options) => { "JSON settings" };
+    (json_help) => { "Edit settings.json to change these options. Sensitive values are hidden.\nService counts show how many services use each option." };
+    (json_details) => { "Select a row to see the full summary and guide path" };
+    (json_default) => { "default" };
+    (json_custom) => { "custom" };
+    (json_volume) => { "{} B every {} s" };
+    (json_pacing) => { "{} per {} ms" };
 }

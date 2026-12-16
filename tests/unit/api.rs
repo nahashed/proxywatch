@@ -342,6 +342,17 @@ fn reload_uses_the_live_endpoint_and_rejects_inline_changes() -> Result<()> {
     assert!(invalid.starts_with("HTTP/1.1 400") && !invalid.contains("canary"));
     assert!(server.try_command().is_none());
 
+    // The TUI uses the same endpoint without emitting CLI JSON.
+    thread::scope(|scope| -> Result<()> {
+        let request = scope.spawn(|| client::reload_saved(&paths));
+        reader.recv_timeout(LIMIT)?;
+        let command = server.try_command().unwrap();
+        assert_eq!(command.path, "/v1/reload");
+        assert_eq!(command.body, json!({}));
+        command.reply.send((200, json!({"reloaded":true}))).unwrap();
+        request.join().unwrap()
+    })?;
+
     fs::write(root.path().join("settings.json"), b"{invalid canary")?;
     let request = thread::spawn(move || client::reload(&paths));
     reader.recv_timeout(LIMIT)?;

@@ -129,7 +129,16 @@ fn prefers_existing_system_enablement_then_user_and_refuses_two_claims() -> std:
     assert_eq!(service.scope(), Scope::User);
     assert!(matches!(service.apply(true), Applied::Started));
     fixture.state("user", "active", "disabled", "")?;
-    assert!(matches!(service.apply(false), Applied::Restarted));
+    assert!(matches!(service.apply(false), Applied::Failed));
+    assert!(matches!(service.restart(41), Applied::Failed));
+    assert!(!fs::read_to_string(fixture.tmp.path().join("calls"))?.contains("try-restart"));
+    assert!(matches!(service.restart(42), Applied::Restarted));
+    assert_eq!(
+        fs::read_to_string(fixture.tmp.path().join("calls"))?
+            .matches("user try-restart proxywatch.service")
+            .count(),
+        1
+    );
     fixture.state("system", "inactive", "enabled", "")?;
     assert!(fixture.discover(true).is_none());
     assert!(matches!(service.apply(false), Applied::Failed));

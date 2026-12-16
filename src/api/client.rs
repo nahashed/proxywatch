@@ -193,6 +193,12 @@ pub fn refresh(paths: &Paths) -> Result<()> {
 #[derive(Debug)]
 pub struct RestartRequired(Vec<String>);
 
+impl RestartRequired {
+    pub(crate) fn fields(&self) -> &[String] {
+        &self.0
+    }
+}
+
 impl std::fmt::Display for RestartRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         json!({"error":"restart_required","fields":self.0}).fmt(f)
@@ -236,9 +242,14 @@ fn reload_error(status: StatusCode, value: &Value) -> anyhow::Error {
     }
 }
 
-pub fn reload(paths: &Paths) -> Result<()> {
+pub(crate) fn reload_saved(paths: &Paths) -> Result<()> {
     let value = post(paths, "/v1/reload", json!({}))?;
     ensure!(value["reloaded"] == true, text().api_response);
+    Ok(())
+}
+
+pub fn reload(paths: &Paths) -> Result<()> {
+    reload_saved(paths)?;
     write_json(
         &mut io::stdout().lock(),
         &json!({"schema_version":1,"reloaded":true}),
@@ -276,6 +287,27 @@ fn read_events(input: impl Read, mut output: impl Write) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_fields_are_schema_names_only() {
+        let reject = |fields: Value| {
+            reload_error(
+                StatusCode::CONFLICT,
+                &json!({"error":"restart_required", "fields":fields}),
+            )
+        };
+        let valid = reject(json!(["api", "http_port"]));
+        assert_eq!(
+            valid.downcast_ref::<RestartRequired>().unwrap().fields(),
+            ["api", "http_port"]
+        );
+        for fields in [json!([]), json!(["http_port", "canary"]), json!([null])] {
+            let error = reject(fields);
+            assert!(!error.is::<RestartRequired>());
+            assert!(!error.to_string().contains("canary"));
+        }
+    }
+
     #[test]
     fn events_write_json_lines_and_skip_heartbeats() -> Result<()> {
         let input=b": connected\n\ndata: {\"type\": \"node.down\"}\n\n: keep-alive\n\ndata: {\"type\":\"node.up\"}\n\n";

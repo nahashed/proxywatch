@@ -38,6 +38,7 @@ macro_rules! tui {
 }
 
 mod actions;
+mod apply;
 mod browser;
 mod overview;
 mod routing_menu;
@@ -373,7 +374,11 @@ impl Interface {
             match self.select(
                 tui!(self.language, settings),
                 &[
-                    tui!(self.language, save),
+                    if previous.is_some() {
+                        tui!(self.language, save_apply)
+                    } else {
+                        tui!(self.language, save)
+                    },
                     tui!(self.language, sources),
                     tui!(self.language, inputs_group),
                     tui!(self.language, routing_menu),
@@ -383,6 +388,7 @@ impl Interface {
                     tui!(self.language, notifications),
                     tui!(self.language, agents_group),
                     tui!(self.language, instance_group),
+                    tui!(self.language, json_options),
                     tui!(self.language, discard),
                 ],
                 0,
@@ -421,21 +427,31 @@ impl Interface {
                 )?,
                 Some(6) => self.settings_guide(
                     tui!(self.language, tunnels),
-                    &format!("TUN · {}", enabled(self.language, settings.tun.is_some())),
+                    &format!(
+                        "TUN · {}\nKill switch · {}",
+                        enabled(self.language, settings.tun.is_some()),
+                        enabled(
+                            self.language,
+                            settings.tun.as_ref().is_some_and(|tun| tun.kill_switch)
+                        )
+                    ),
                     "tun",
                 )?,
                 Some(7) => self.notifications(&mut settings)?,
                 Some(8) => self.settings_guide(
                     tui!(self.language, agents_group),
                     &format!(
-                        "API · {}\nPrometheus · {}",
+                        "API · {}\nClash API · {}\nPrometheus · {}",
                         enabled(self.language, settings.api.listen.is_some()),
+                        enabled(self.language, settings.clash_api.is_some()),
                         enabled(self.language, settings.metrics_listen.is_some())
                     ),
                     "automation",
                 )?,
                 Some(9) => self.instance_settings(&mut settings)?,
-                _ => return Ok(false),
+                Some(10) => self.json_options(&settings)?,
+                _ if self.confirm_discard(&settings, previous)? => return Ok(false),
+                _ => continue,
             }
         }
     }
@@ -487,7 +503,11 @@ impl Interface {
             PortAction::Applied => return Ok(true),
         }
         let first_setup = previous.is_none();
-        let xray_ready = self.resolve_xray(settings)?;
+        // Resolving an unchanged command against the TUI's PATH can turn
+        // an otherwise reloadable edit into an xray_binary change.
+        let xray_ready = (previous.is_some_and(|old| old.xray_binary == settings.xray_binary)
+            && crate::stop::running(paths)?)
+            || self.resolve_xray(settings)?;
         if !xray_ready && service.is_some() {
             self.pause()?;
             return Ok(false);
@@ -512,9 +532,20 @@ impl Interface {
         } else {
             paths.try_first_settings(settings, || Ok(()))?;
         }
+        let restart = if !first_setup && crate::stop::running(paths)? {
+            let Some(pid) = self.apply_saved(paths, settings, service.as_ref())? else {
+                return Ok(true);
+            };
+            Some(pid)
+        } else {
+            None
+        };
         let outcome = if let Some(service) = service {
             let scope = service.scope();
-            let mut applied = service.apply(first_setup);
+            let mut applied = match restart {
+                Some(pid) => service.restart(pid),
+                None => service.apply(first_setup),
+            };
             let can_enable = || {
                 service.inactive_disabled()
                     && paths.lock().is_ok()

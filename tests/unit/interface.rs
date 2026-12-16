@@ -205,3 +205,55 @@ fn node_counters_display_zero_and_hide_missing_directions() {
         );
     }
 }
+
+#[test]
+fn json_settings_show_safe_values_and_localized_guides() -> Result<()> {
+    let settings: Settings = serde_json::from_value(serde_json::json!({
+        "api": {"listen":"canary","token_file":"canary"},
+        "clash_api":{"listen":"canary","secret_file":"canary"},
+        "metrics_listen":"canary","resolve_doh":"canary","control_url":"canary",
+        "webhooks":[{"url":"canary","secret":"canary"}],
+        "manual_links":["wg://canary","wireguard://canary"],"node_bypass":{"canary":"fragment"},
+        "balance":{"mode":"round_robin","max_nodes":4},
+        "node_filter":{"include":["canary"],"exclude":["canary"]},
+        "services":[{"name":"canary","check_url":"canary","interval_seconds":30,
+                     "fixed_node":"canary","volume_check":{"url":"canary"}}],
+        "volume_check":{"url":"canary","bytes":4096,"interval_seconds":60,"min_kbps":8192},
+        "connection_pacing":{"max_new":5,"window_ms":500},
+        "tun":{"kill_switch":true,"name":"canary","gateway":["canary"],"routes":["canary"]}
+    }))?;
+    for lang in [Language::En, Language::Ru] {
+        let rows = apply::json_rows(lang, &settings);
+        let summary = rows
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for key in ["clash_api", "tun.kill_switch"] {
+            assert!(summary.contains(&format!("{key} · {}", enabled(lang, true))));
+        }
+        assert!(!summary.contains("canary"));
+        for value in [
+            "api · TCP",
+            "balance · round_robin (4)",
+            "node_filter · include 1, exclude 1",
+            "services[].fixed_node · 1",
+            "services[].volume_check · 1",
+            "webhooks · 1",
+            "volume_check · 4096",
+            "volume_check.min_kbps · 8192",
+            "manual_links (WireGuard) · 2",
+            "connection_pacing · 5",
+        ] {
+            assert!(summary.contains(value), "{value}");
+        }
+        for (row, page) in rows {
+            assert_eq!(menu_line(&row, 80), row);
+            assert!(row.contains(&format!("docs/{page}.")));
+            let guide = row.rsplit_once(" · ").unwrap().1;
+            assert_eq!(guide.ends_with(".ru.md"), lang == Language::Ru);
+            assert!(std::path::Path::new(guide).is_file(), "{guide}");
+        }
+    }
+    Ok(())
+}
