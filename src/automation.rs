@@ -1,34 +1,65 @@
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+use zeroize::Zeroizing;
 
 use crate::cli_text::text;
 use crate::storage::{Paths, Settings};
 
-pub fn configure(paths: &Paths, mut input: impl Read, merge: bool) -> Result<()> {
-    let mut bytes = zeroize::Zeroizing::new(Vec::new());
-    input
-        .read_to_end(&mut bytes)
-        .map_err(|_| anyhow!(text().read_input))?;
+fn read_json(mut input: impl Read, error: &'static str) -> Result<Zeroizing<Vec<u8>>> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    input.read_to_end(&mut bytes).map_err(|_| anyhow!(error))?;
     ensure!(
         bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'),
         text().expected_object
     );
-    // Serde diagnostics can contain the input value, including credentials.
-    let invalid = |_| anyhow!(text().invalid_settings);
+    Ok(bytes)
+}
+
+// Serde diagnostics can contain the input value, including credentials.
+fn invalid(_: serde_json::Error) -> anyhow::Error {
+    anyhow!(text().invalid_settings)
+}
+
+fn parse_patch(bytes: &[u8]) -> Result<Value> {
+    // Mapping rejects duplicate keys recursively. Accept JSON syntax only.
+    let object: serde_yaml_ng::Mapping = serde_json::from_slice(bytes).map_err(invalid)?;
+    serde_json::to_value(object).map_err(invalid)
+}
+
+fn merged(settings: Settings, patch: Value) -> Result<Settings> {
+    let mut current = serde_json::to_value(settings).map_err(invalid)?;
+    apply_patch(&mut current, patch);
+    serde_json::from_value(current).map_err(invalid)
+}
+
+pub fn configure(paths: &Paths, input: impl Read, merge: bool) -> Result<()> {
+    let bytes = read_json(input, text().read_input)?;
     if merge {
-        // Mapping rejects duplicate keys recursively. The parser still accepts JSON syntax only.
-        let object: serde_yaml_ng::Mapping = serde_json::from_slice(&bytes).map_err(invalid)?;
-        let patch = serde_json::to_value(object).map_err(invalid)?;
-        paths.update_settings(|| {
-            let mut current = serde_json::to_value(paths.load_settings()?).map_err(invalid)?;
-            apply_patch(&mut current, patch);
-            serde_json::from_value(current).map_err(invalid)
-        })
+        let patch = parse_patch(&bytes)?;
+        paths.update_settings(|| merged(paths.load_settings()?, patch))
     } else {
         let settings: Settings = serde_json::from_slice(&bytes).map_err(invalid)?;
         paths.save_settings(&settings)
     }
+}
+
+pub fn settings_from(paths: &Paths, source: &Path) -> Result<Settings> {
+    // Only accept regular files. A FIFO without a writer must not block startup.
+    let error = text().read_settings_file;
+    let input = File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(source)
+        .map_err(|_| anyhow!(error))?;
+    ensure!(input.metadata().is_ok_and(|meta| meta.is_file()), error);
+    let patch = parse_patch(&read_json(input, error)?)?;
+    paths.startup_settings(|current| merged(current, patch))
 }
 
 fn apply_patch(current: &mut Value, patch: Value) {

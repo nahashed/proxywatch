@@ -15,6 +15,7 @@ The main menu lets you start the monitor or stop a running instance after confir
 | [Compare download speeds across nodes](zapret.md) | `pwch paths URL` |
 | Watch live events in JSON Lines format | `pwch events` |
 | Run the monitor in the current terminal | `proxywatch run` |
+| Merge settings from a file and start the monitor | `proxywatch run --settings-from changes.json` |
 | Show the installed version | `proxywatch --version` |
 | Read the last saved status as JSON | `proxywatch status --json` |
 | Check availability by exit code | `proxywatch status --check` |

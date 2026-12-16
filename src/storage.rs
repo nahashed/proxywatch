@@ -654,6 +654,19 @@ impl Paths {
         let _guard = self.lock_settings()?;
         self.write_settings(&update()?)
     }
+    pub fn startup_settings(
+        &self,
+        merge: impl FnOnce(Settings) -> Result<Settings>,
+    ) -> Result<Settings> {
+        // A handover can hold this directory lock while waiting for systemd readiness.
+        // Fail that start rather than deadlocking or replacing its verified draft.
+        let directory = File::open(&self.directory).context(message!(open_directory))?;
+        FileExt::try_lock_exclusive(&directory).context(message!(save_settings))?;
+        let current = self.read::<Settings>("settings.json")?.unwrap_or_default();
+        let settings = merge(current)?;
+        self.write_settings(&settings)?;
+        Ok(settings)
+    }
     pub fn try_first_settings(
         &self,
         settings: &Settings,

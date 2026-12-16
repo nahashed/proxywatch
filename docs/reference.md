@@ -8,6 +8,8 @@ The documented settings, JSON status fields and HTTP v1 operations are stable wi
 
 `proxywatch configure --stdin` reads one JSON object and replaces the saved configuration after validation. Unknown settings are errors. With `--merge`, nested objects merge recursively, arrays replace entire arrays and `null` clears nullable fields. Run `pwch reload` to apply saved changes. Protect this file like a password.
 
+On each `run`, `--settings-from FILE` takes precedence over `PROXYWATCH_SETTINGS_FROM`. Proxywatch reads one JSON object from the specified file, applies the same merge rules, validates the result and atomically saves it to `settings.json` (mode `0600`), including any credentials. Without a saved configuration, the input must supply enough fields for a valid first start. A missing or invalid input file aborts startup and leaves the saved settings unchanged. Other commands, including `reload`, ignore the environment variable.
+
 This is the saved configuration for three explicit inputs, `instance_name`, `subscription_url` and `xray_binary`. All other fields show defaults. The name normally comes from the hostname, with `Proxywatch` as fallback. The executable defaults to an installed Xray or `xray` on PATH. Supply a real subscription URL or leave it empty and supply `manual_links`.
 
 ```json

@@ -12,6 +12,25 @@ proxywatch status --json
 
 A minimal settings file is `{"subscription_url":"https://example.invalid/subscription"}`. The first command writes a complete configuration and fills omitted fields with defaults. Use `--merge` to change selected fields in an existing configuration. Nested objects are merged and arrays are replaced. Proxywatch validates the input before saving.
 
+## Load a JSON file at startup
+
+Run `proxywatch run --settings-from changes.json` to apply the file on each start. The command uses the same merge rules as `configure --stdin --merge`. If the state directory is empty, include a subscription or manual links in the file.
+
+For Docker, mount a readable JSON secret and set `PROXYWATCH_SETTINGS_FROM` to its path inside the container. For example, add the following entries to the [Compose file](https://github.com/nahashed/proxywatch/blob/main/deploy/compose.yaml).
+
+```yaml
+services:
+  proxywatch:
+    environment:
+      PROXYWATCH_SETTINGS_FROM: /run/secrets/settings
+    secrets: [settings]
+secrets:
+  settings:
+    file: ${HOME}/proxywatch.json
+```
+
+**Protect the state volume.** Proxywatch saves the merged settings, including credentials, in `settings.json`. Removing a field from the secret leaves its saved value in place. To rotate credentials, update the secret and recreate the container. The `reload` command only reads the saved settings.
+
 ## Apply settings without a restart
 
 To check the active node every minute, save the change and ask the running monitor to read `settings.json`.

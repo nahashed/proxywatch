@@ -15,6 +15,7 @@
 | [Сравнить скорость загрузки через узлы](zapret.ru.md) | `pwch paths URL` |
 | Следить за событиями в JSON Lines | `pwch events` |
 | Запустить монитор в текущем терминале | `proxywatch run` |
+| Объединить настройки из файла и запустить монитор | `proxywatch run --settings-from changes.json` |
 | Посмотреть установленную версию | `proxywatch --version` |
 | Прочитать последний сохранённый статус в JSON | `proxywatch status --json` |
 | Проверить доступность по коду выхода | `proxywatch status --check` |

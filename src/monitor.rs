@@ -682,12 +682,16 @@ fn reset_freezes(state: &mut State, previous: &[Node], nodes: &[Node]) {
     }
 }
 
-pub fn run(paths: &Paths) -> Result<()> {
+pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()> {
     crate::relay::prepare_activation()?;
     let lock = paths.lock()?;
     crate::single::recover(paths).context(message!(xray_control))?;
     lock.set_len(0)?;
-    let mut settings = paths.load_settings()?;
+    let mut settings = match settings_from {
+        Some(source) => crate::automation::settings_from(paths, source)?,
+        None => paths.load_settings()?,
+    };
+    crate::i18n::set_language(settings.language);
     if let Some(tun) = &settings.tun {
         // Reject unsafe routes before fetching subscriptions or opening listeners.
         tun.inbound()?;

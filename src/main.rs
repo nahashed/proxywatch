@@ -76,6 +76,8 @@ fn template(command: &str) -> String {
 struct Arguments {
     #[arg(long, global = true, value_name = text().directory_value, help = text().directory)]
     directory: Option<PathBuf>,
+    #[arg(long, global = true, value_name = text().file_value, help = text().settings_from)]
+    settings_from: Option<PathBuf>,
     #[arg(short = 'h', long, global = true, action = ArgAction::Help, help = text().help)]
     help: Option<bool>,
     #[arg(short = 'V', long, action = ArgAction::Version, help = text().version)]
@@ -175,6 +177,10 @@ fn main() -> ExitCode {
         }
         error.exit()
     });
+    if arguments.settings_from.is_some() && !matches!(arguments.command, Some(Command::Run)) {
+        eprintln!("{}", text().arguments);
+        return ExitCode::from(2);
+    }
     match execute(arguments) {
         Ok(code) => code,
         Err(error) => {
@@ -251,7 +257,12 @@ fn execute(arguments: Arguments) -> Result<ExitCode> {
             println!("{}", stop::request(&paths, arguments.directory.is_some())?);
             Ok(())
         }
-        Command::Run => monitor::run(&writable_paths()?),
+        Command::Run => {
+            let source = arguments
+                .settings_from
+                .or_else(|| std::env::var_os("PROXYWATCH_SETTINGS_FROM").map(PathBuf::from));
+            monitor::run(&writable_paths()?, source.as_deref())
+        }
         Command::Tui => interface::run(&writable_paths()?, arguments.directory.is_some()),
     }?;
     Ok(ExitCode::SUCCESS)
