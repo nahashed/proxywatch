@@ -70,7 +70,7 @@ HTML
         printf -- '- [%s](%s.md)\n' "$heading" "$chapter" >> "$book/src/SUMMARY.md"
         # Replace the offline language links and keep chapter URLs parallel.
         navigation "$chapter" > "$book/src/$chapter.md"
-        sed '1,2d; s/\.ru\.md)/.md)/g' "$source" >> "$book/src/$chapter.md"
+        sed '1,2d; s/\.ru\.md\([)#]\)/.md\1/g' "$source" >> "$book/src/$chapter.md"
     done
     navigation index > "$book/src/404.md"
     printf '<h1>%s</h1>\n\n[%s](index.md)\n' "$missing" "$title" >> "$book/src/404.md"
