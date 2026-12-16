@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.5.0](https://github.com/nahashed/proxywatch/releases/tag/v1.5.0)
+
+- Use SOCKS5 or HTTP CONNECT proxies in node links and subscriptions. Credentials on the connection to these proxies travel without transport encryption.
+- Import a WireGuard profile with `pwch configure --wireguard FILE`. Proxywatch also accepts WireGuard links and Mihomo entries. Xray runs the tunnel in user space.
+- On Linux, try an existing tunnel interface as a node with `interface://` in `manual_links`. This option requires Xray 26.11.9 or newer. Start the tunnel separately and check the DNS path before use.
+- Enable `tun.kill_switch` to keep the configured networks blocked after a crash. A normal stop removes the protection. It defaults to off and starts again only when Proxywatch starts after a reboot.
+
 ## [1.4.0](https://github.com/nahashed/proxywatch/releases/tag/v1.4.0)
 
 - Connect an MCP client over stdio with `pwch mcp`. Choose `--access read` for inspection, `control` for route and monitor actions, or `admin` to edit selected settings. The default is `control`.
