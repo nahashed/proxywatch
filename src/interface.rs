@@ -40,6 +40,7 @@ macro_rules! tui {
 mod actions;
 mod apply;
 mod browser;
+mod dpi;
 mod overview;
 mod routing_menu;
 
@@ -416,15 +417,7 @@ impl Interface {
                 Some(4) => {
                     self.checks(&mut settings)?;
                 }
-                Some(5) => self.settings_guide(
-                    tui!(self.language, dpi_group),
-                    &tui!(
-                        self.language,
-                        dpi_setting,
-                        enabled(self.language, settings.direct_bypass.is_some())
-                    ),
-                    "zapret",
-                )?,
+                Some(5) => self.dpi_overview(paths, &settings)?,
                 Some(6) => self.settings_guide(
                     tui!(self.language, tunnels),
                     &format!(

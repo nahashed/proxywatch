@@ -2,6 +2,8 @@ English | [Русский](zapret.ru.md) | [Quick start](quickstart.md)
 
 # Experimental direct routes with Xray and zapret
 
+Open **Settings → DPI bypass → Compare paths** to measure the running configuration. Unsaved changes do not affect the test. Select direct paths only if the target may see your server IP.
+
 Use this option when your server can reach a destination from its own IP, but filtering interferes with the TLS handshake. **The destination sees the server’s IP.** An IP block or a destination’s regional restriction still applies.
 
 Proxywatch checks the service through eligible tunnels first. If they all fail, it tries ordinary direct access only with `allow_direct: true`, then the configured `direct_bypass` only with `allow_direct_bypass: true`. A service pinned to a node stays on that node or becomes unavailable. All forwarding stops when the main route has no working nodes.

@@ -41,6 +41,12 @@ macro_rules! tui_en {
     (inputs_group) => { "Local listeners and access" };
     (tunnels) => { "Tunnels" };
     (dpi_group) => { "DPI bypass" };
+    (dpi_off) => { "off" };
+    (dpi_fragment) => { "fragment · Xray splits the TLS handshake. No extra program needed." };
+    (dpi_socks) => { "socks · Requires a local SOCKS5 listener such as tpws." };
+    (dpi_mark) => { "mark · Linux only. Requires nfqws2 and packet marking rules." };
+    (dpi_notice) => { "Direct tests reveal your server IP. Only the running settings are tested." };
+    (dpi_test) => { "Compare paths" };
     (dpi_setting) => { "Direct bypass · {}" };
     (agents_group) => { "Agents and dashboards" };
     (service_rules) => { "Services and rules" };

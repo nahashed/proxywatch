@@ -36,6 +36,8 @@ Closing the menu leaves a separately running monitor active.
 
 In **Settings**, choose **Sources and subscriptions** to change where nodes come from. **Local listeners and access** groups ports and authentication. Under **Routing and services**, select **Route selection** for node preferences or **Services and rules** to add a service. Checks, DPI bypass, tunnels, notifications and tools for agents and dashboards have their own sections. To change the language, open **Installation, language and Xray**.
 
+In [**DPI bypass**](zapret.md), compare the requirements for each method. **Compare paths** uses the running monitor. The default measures only proxy nodes. A direct connection requires separate confirmation and reveals the server IP to the destination.
+
 In the node list or route picker, choose **Search nodes** and enter part of a name. Search ignores case. Browse the matching pages or use **Clear search** to restore the full list.
 
 Reopen `proxywatch` to change settings, view skipped subscription entries, or inspect events. The default data directory is `~/.config/proxywatch` (or `$XDG_CONFIG_HOME/proxywatch`). Use `--directory PATH` for a separate instance.
