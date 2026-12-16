@@ -38,11 +38,11 @@ pub fn permanent(name: &str) -> Result<()> {
         fs::create_dir_all(Path::new(BOOT_LINK).parent().unwrap())?;
         symlink(UNIT, BOOT_LINK)?;
     } else if name == "system-permanent-failed" {
-        run(&["systemctl", "enable", "--now", PROXY])?;
+        run(&["systemctl", "--no-block", "enable", "--now", PROXY])?;
         wait_start_limit()?;
         ensure!(!status(&["systemctl", "start", PROXY])?.success());
     } else {
-        run(&["systemctl", "start", PROXY])?;
+        run(&["systemctl", "--no-block", "start", PROXY])?;
         wait_restart()?;
         ensure!(enabled(PROXY, false)? == "disabled");
     }

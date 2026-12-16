@@ -61,7 +61,7 @@ pub(super) fn saved_conflict(
         Ok(())
     };
     if name == "saved-new-ports" {
-        run(&["systemctl", "enable", "--now", PROXY])?;
+        run(&["systemctl", "--no-block", "enable", "--now", PROXY])?;
         wait_start_limit()?;
         let (http, socks) = (11809, 11808);
         let mut wizard = Wizard::new(false)?;
@@ -91,7 +91,7 @@ pub(super) fn saved_conflict(
     }
     let mut clients = Vec::new();
     if name == "saved-busy" {
-        run(&["systemctl", "start", PROXY])?;
+        run(&["systemctl", "--no-block", "start", PROXY])?;
         wait_restart()?;
         clients.push(socks_client()?);
         clients.push(socks_client()?);
