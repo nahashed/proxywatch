@@ -27,7 +27,7 @@ fn protocol(node: &Node) -> &'static str {
         Some("vmess") => "Vmess",
         Some("trojan") => "Trojan",
         Some("shadowsocks") => "Shadowsocks",
-        Some("hysteria2") => "Hysteria2",
+        Some("hysteria" | "hysteria2") => "Hysteria2",
         Some("socks") => "Socks5",
         Some("http") => "Http",
         _ => "Xray",
@@ -122,8 +122,9 @@ impl View {
                 }
                 None => json!([]),
             };
-            let entry = json!({"name":alias, "type":protocol(node), "alive":alive,
-                "udp":settings.udp,"history":history,"extra":{},"provider-name":"Proxywatch"});
+            let kind = protocol(node);
+            let entry = json!({"name":alias, "type":kind, "alive":alive,
+                "udp":settings.udp && kind != "Http","history":history,"extra":{},"provider-name":"Proxywatch"});
             self.proxies.insert(alias.clone(), entry.clone());
             self.names.insert(alias.clone(), node.name.clone());
             self.aliases.insert(node.name.clone(), alias.clone());

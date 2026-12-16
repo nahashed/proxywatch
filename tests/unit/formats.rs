@@ -203,3 +203,112 @@ fn invalid_chains_cannot_inject_dialers_or_weaken_tls() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn proxy_links_support_optional_auth_typed_endpoints_and_encoded_lists() -> Result<()> {
+    let links = [
+        "socks5://proxy.invalid:1080",
+        "http://[2001:db8::2]:8080/",
+        "SOCKS5://a%40b:s%3A%40%2F%25%23+@proxy.invalid:1080#Test%20A",
+        "http://a%40b:s%3A%40%2F%25%23+@[2001:db8::2]:8080#Test%20B",
+    ];
+    let settings = Settings {
+        manual_links: links.iter().map(|l| l.to_string()).collect(),
+        ..Default::default()
+    };
+    let manual = manual_nodes(&settings)?;
+    let body = links.join("\n");
+    for contents in [&body, &STANDARD.encode(&body)] {
+        for format in [Format::Auto, Format::Links] {
+            let result = parse_body(contents.as_bytes(), format)?;
+            assert!(result.nodes == manual);
+            assert_eq!(result.skipped.len(), 4);
+            assert!(result.skipped.iter().all(|item|matches!(item,SkippedNode::Warning{warning,..} if warning.en.contains("SOCKS5") && warning.ru.contains("HTTP"))));
+        }
+    }
+    assert!(manual[0].name.starts_with("SOCKS5-") && !manual[0].name.contains("proxy.invalid"));
+    assert!(manual[1].name.starts_with("HTTP-") && !manual[1].name.contains("2001:"));
+    assert_eq!(
+        manual[0].name,
+        link_node("socks5://other:auth@proxy.invalid:1080")?.name
+    );
+    assert_eq!(manual[2].name, "Test A");
+    assert_eq!(manual[3].name, "Test B");
+    for (i, node) in manual.iter().enumerate() {
+        assert_eq!(
+            node.outbound["protocol"],
+            if i % 2 == 0 { "socks" } else { "http" }
+        );
+        let server = &node.outbound["settings"]["servers"][0];
+        if i < 2 {
+            assert!(server.get("users").is_none());
+        } else {
+            assert_eq!(server["users"], json!([{"user":"a@b","pass":"s:@/%#+"}]));
+        }
+        crate::test_fixtures::xray_accepts(&crate::config::private_config(
+            node,
+            Some(18080),
+            None,
+        )?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn proxy_links_reject_ambiguous_urls_downgrades_and_partial_auth_without_disclosure() -> Result<()>
+{
+    for bad in [
+        "http://proxy.invalid",
+        "http://proxy.invalid:80/subscription",
+        "http://proxy.invalid:80?token=canary",
+        "http://canary@proxy.invalid:80",
+        "http://canary:@proxy.invalid:80",
+        "http://:canary@proxy.invalid:80",
+        "http://a%3Ab:canary@proxy.invalid:8080",
+        "http://a:canary%0d%0a@proxy.invalid:80",
+        "http://a:canary@b@proxy.invalid:80",
+        "socks5://proxy.invalid:0",
+        "socks5://proxy.invalid:+80",
+        "socks5://proxy.invalid:65536",
+        "socks5://[::1]:1080?security=tls",
+        "socks5://a:%zz@proxy.invalid:80",
+        "socks5://a:canary@proxy.invalid:1080#%0a",
+        "socks5://a:canary@proxy.invalid:1080#http%3A%2F%2Fcanary",
+        &format!("socks5://{}:canary@proxy.invalid:1080", "é".repeat(128)),
+        &format!("socks5://user:{}@proxy.invalid:1080", "a".repeat(256)),
+    ] {
+        let result = parse_body(bad.as_bytes(), Format::Links)?;
+        assert!(result.nodes.is_empty());
+        let reason = serde_json::to_string(&result.skipped)?;
+        assert!(!reason.contains("canary") && !reason.contains("proxy.invalid"));
+        assert!(
+            manual_nodes(&Settings {
+                manual_links: vec![bad.into()],
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
+    for kind in ["socks5", "http"] {
+        let base = json!({"name":"Test","type":kind,"server":"proxy.invalid","port":1234,"username":"name","password":"canary"});
+        let node = convert(&base)?;
+        for key in [
+            "tls",
+            "headers",
+            "dialer-proxy",
+            "network",
+            "unknown-canary",
+        ] {
+            let mut changed = base.clone();
+            changed[key] = json!(true);
+            assert!(convert(&changed).is_err());
+        }
+        let mut changed = node.clone();
+        changed.outbound["streamSettings"] = json!({"security":"tls"});
+        assert!(changed.validated_hops().is_err());
+        changed = node.clone();
+        changed.outbound["settings"]["servers"][0]["users"][0]["pass"] = json!("");
+        assert!(changed.validated_hops().is_err());
+    }
+    Ok(())
+}

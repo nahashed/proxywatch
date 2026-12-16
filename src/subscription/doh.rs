@@ -82,7 +82,7 @@ fn lookup(client: &Client, url: &Url, host: &str, deadline: Instant) -> Option<E
 fn address_path(outbound: &Value) -> Option<&'static str> {
     match outbound["protocol"].as_str()? {
         "vless" | "vmess" => Some("/settings/vnext/0/address"),
-        "trojan" | "shadowsocks" => Some("/settings/servers/0/address"),
+        "trojan" | "shadowsocks" | "socks" | "http" => Some("/settings/servers/0/address"),
         "hysteria" => Some("/settings/address"),
         _ => None,
     }

@@ -311,3 +311,29 @@ fn clash_limits_each_selector_to_compatible_filters_and_pins() -> Result<()> {
     assert_eq!(read(&address, "/proxies/Main")?["all"], json!(["Node 2"]));
     Ok(())
 }
+
+#[test]
+fn clash_hides_proxy_credentials_and_respects_the_inventory_filter() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (server, mut settings, address, _) = launch(dir.path())?;
+    settings.udp = true;
+    settings.manual_links = vec![
+        "socks5://fixture:canary@127.0.0.1:50001#canary-a".into(),
+        "http://fixture:canary@127.0.0.1:50002#canary-b".into(),
+        "http://fixture:canary@127.0.0.1:50003#canary-hidden".into(),
+    ];
+    settings.node_filter.exclude = vec!["*-hidden".into()];
+    let nodes = crate::subscription::manual_nodes(&settings)?;
+    server.update(&settings, &State::default(), &nodes);
+    let provider = read(&address, "/providers/proxies")?;
+    let entries = provider["providers"]["Proxywatch"]["proxies"]
+        .as_array()
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["type"], "Socks5");
+    assert_eq!(entries[0]["udp"], true);
+    assert_eq!(entries[1]["type"], "Http");
+    assert_eq!(entries[1]["udp"], false);
+    assert!(!provider.to_string().contains("127.0.0.1"));
+    Ok(())
+}

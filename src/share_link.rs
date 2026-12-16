@@ -334,6 +334,48 @@ fn legacy_vmess(data: &str, remark: &str) -> NodeResult<Value> {
     Ok(node)
 }
 
+fn proxy_link(protocol: &str, link: &str, remark: &str) -> NodeResult<Value> {
+    use ring::digest::{SHA256, digest};
+    // An ordinary HTTP URL with a path or query is not a proxy endpoint.
+    let authority = link.strip_suffix('/').unwrap_or(link);
+    require!(
+        !authority.contains(['/', '?', '\\']) && !authority.chars().any(char::is_whitespace),
+        invalid_share_link
+    );
+    let (auth, address) = match authority.split_once('@') {
+        Some((auth, address)) => (Some(auth), address),
+        None => (None, authority),
+    };
+    require!(
+        address
+            .rsplit_once(':')
+            .is_some_and(|(_, p)| p.bytes().all(|c| c.is_ascii_digit())),
+        invalid_node_port
+    );
+    let (server, port, _) = endpoint(address, false)?;
+    let mut node = json!({"type":protocol,"server":server,"port":port,"name":remark});
+    if remark.is_empty() {
+        // Unlike a server address or credentials, this stable label can be displayed.
+        let key = format!("{}:{port}", server.to_ascii_lowercase());
+        let hash = digest(&SHA256, key.as_bytes());
+        let suffix = u64::from_be_bytes(hash.as_ref()[..8].try_into().unwrap());
+        node["name"] = json!(format!("{}-{suffix:016x}", protocol.to_ascii_uppercase()));
+    }
+    if let Some(auth) = auth {
+        // Decode after splitting to keep encoded delimiters inside the correct field.
+        let (username, password) = auth
+            .split_once(':')
+            .ok_or_else(|| node_error!(invalid_share_link))?;
+        require!(
+            !username.is_empty() && !password.is_empty(),
+            invalid_share_link
+        );
+        node["username"] = json!(decode(username)?);
+        node["password"] = json!(decode(password)?);
+    }
+    Ok(node)
+}
+
 pub fn parse(line: &str) -> NodeResult<Value> {
     let (scheme, link) = line
         .trim()
@@ -342,11 +384,14 @@ pub fn parse(line: &str) -> NodeResult<Value> {
     let scheme = scheme.to_ascii_lowercase();
     let protocol = match scheme.as_str() {
         "hy2" => "hysteria2",
-        p @ ("hysteria2" | "ss" | "trojan" | "vmess" | "vless") => p,
+        p @ ("hysteria2" | "ss" | "trojan" | "vmess" | "vless" | "http" | "socks5") => p,
         _ => return Err(node_error!(unsupported_proxy_type)),
     };
     let (link, fragment) = link.split_once('#').unwrap_or((link, ""));
     let remark = decode(fragment.split('?').next().unwrap_or_default())?;
+    if matches!(protocol, "http" | "socks5") {
+        return proxy_link(protocol, link, &remark);
+    }
     let (link, query) = link.split_once('?').unwrap_or((link, ""));
     let options = Params::parse(query)?;
     options.check()?;

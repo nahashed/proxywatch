@@ -130,7 +130,7 @@ fn tcp_reachable(node: &Node, timeout: Duration) -> Option<bool> {
         .unwrap_or(&node.outbound);
     let key = match out["protocol"].as_str()? {
         "vless" | "vmess" => "vnext",
-        "trojan" | "shadowsocks" => "servers",
+        "trojan" | "shadowsocks" | "socks" | "http" => "servers",
         _ => return None,
     };
     let endpoint = &out["settings"][key][0];
@@ -280,5 +280,9 @@ mod tests {
         assert_eq!(tcp_reachable(&node, timeout), None);
         node.outbound = json!([node.outbound,{"protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":port}]}}]);
         assert_eq!(tcp_reachable(&node, timeout), Some(true));
+        for protocol in ["http", "socks"] {
+            node.outbound = json!({"protocol":protocol,"settings":{"servers":[{"address":"127.0.0.1","port":port}]}});
+            assert_eq!(tcp_reachable(&node, timeout), Some(true));
+        }
     }
 }

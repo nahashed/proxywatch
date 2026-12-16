@@ -480,6 +480,29 @@ fn convert(value: &Value) -> NodeResult<Node> {
     validate_fields(fields)?;
     let protocol = text(fields, "type")?;
     let outbound = match protocol {
+        "http" | "socks5" => {
+            // Reject unsupported transport and authentication options instead of
+            // silently downgrading a TLS proxy or dropping custom auth headers.
+            require!(
+                fields.keys().all(|key| matches!(
+                    key.as_str(),
+                    "name" | "type" | "server" | "port" | "username" | "password" | "udp" | "tls"
+                ) || mihomo_fields::DISABLED_ONLY.contains(&key.as_str()))
+                    && fields.get("tls").is_none_or(|v| v == false),
+                plain_proxy_options
+            );
+            let mut endpoint = json!({"address":server, "port":port});
+            if fields.contains_key("username") || fields.contains_key("password") {
+                endpoint["users"] =
+                    json!([{"user":text(fields,"username")?,"pass":text(fields,"password")?}]);
+            }
+            let kind = if protocol == "socks5" {
+                "socks"
+            } else {
+                "http"
+            };
+            json!({"protocol":kind,"settings":{"servers":[endpoint]}})
+        }
         "hysteria2" | "hy2" => hysteria(fields, server, port)?,
         "ss" => {
             let method = text(fields, "cipher")?;
@@ -542,6 +565,7 @@ fn warnings(value: &Value) -> Vec<NodeError> {
     };
     let protocol = value["type"].as_str().unwrap_or_default();
     let allowed: &[&str] = match protocol {
+        "http" | "socks5" => &["username", "password"],
         "vless" => &["uuid", "flow", "encryption"],
         "vmess" => &["uuid", "cipher", "alterId"],
         "trojan" => &["password"],

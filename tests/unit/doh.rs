@@ -84,6 +84,12 @@ fn rewriting_preserves_names_and_requires_every_hop() -> Result<()> {
             },
         );
     }
+    for protocol in ["http", "socks"] {
+        let mut proxy =
+            json!({"protocol":protocol,"settings":{"servers":[{"address":"a.test","port":1080}]}});
+        assert!(rewrite(&mut proxy, &resolver.entries).is_some());
+        assert_eq!(proxy["settings"]["servers"][0]["address"], "192.0.2.1");
+    }
     let original = Node {
         name: "chain".into(),
         outbound: json!([

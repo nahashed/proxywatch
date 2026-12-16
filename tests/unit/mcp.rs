@@ -114,6 +114,8 @@ fn settings_are_redacted_and_merge_rejects_credentials_without_modifying_the_fil
         "subscription_url":"https://example.invalid/private-canary",
         "subscription_user_agent":"private-canary",
         "fixed_node":"private-canary",
+        "node_filter":{"include":["private-canary"]},
+        "manual_links":["socks5://fixture:private-canary@127.0.0.1:50001#private-canary"],
         "proxy_auth":{"username":"fixture","password":"private-canary"},
         "webhooks":[{"url":"https://example.invalid/private-canary","secret":"private-canary"}],
         "instance_description":"private-canary"
@@ -130,6 +132,9 @@ fn settings_are_redacted_and_merge_rejects_credentials_without_modifying_the_fil
         json!({"webhooks":[],"timeout_seconds":5}),
         json!({"xray_binary":"private-canary"}),
         json!({"api":{"token_file":"private-canary"}}),
+        json!({"manual_links":[]}),
+        json!({"node_filter":{"include":["*"]}}),
+        json!({"clash_api":null}),
         json!({"connection_pacing":{"secret":"private-canary"}}),
         json!({"timeout_seconds":"private-canary"}),
     ] {
@@ -153,6 +158,10 @@ fn settings_are_redacted_and_merge_rejects_credentials_without_modifying_the_fil
     assert_eq!(reply, json!({"saved":true,"reloaded":false}));
     let current = paths.load_settings()?;
     assert_eq!(current.timeout_seconds, 5);
+    assert!(
+        current.manual_links == settings.manual_links
+            && current.node_filter == settings.node_filter
+    );
     assert!(current.proxy_auth == settings.proxy_auth && current.webhooks == settings.webhooks);
     Ok(())
 }

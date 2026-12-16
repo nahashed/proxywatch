@@ -2,14 +2,14 @@ English | [Русский](subscriptions.ru.md) | [Quick start](quickstart.md)
 
 # Subscriptions and node links
 
-Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), and Hysteria2. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
+Import VLESS, VMess AEAD, Trojan, Shadowsocks (AEAD and 2022), Hysteria2, SOCKS5 and HTTP. Links from Remnawave, Marzban, and 3x-ui (X-UI) work when the panel serves a supported format.
 
 In **Settings → Subscription and node links**, you can add nodes one at a time, with or without a subscription. Give each node a unique name. The menu hides the links as you enter them. Keep your settings file and subscription cache private.
 
 Proxywatch detects the format automatically. The menu and `configure --stdin` support the following options.
 
 - `subscription_format` accepts `auto`, `mihomo` (YAML with a `proxies` array), `xray-json`, or `links` (plain text or Base64, one link per line).
-- `manual_links` adds an array of `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, or `hy2://` links. Leave `subscription_url` empty to use only manual nodes.
+- `manual_links` adds an array of `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, `hy2://`, `socks5://` or `http://` links. Leave `subscription_url` empty to use only manual nodes.
 - `fallback_subscription_urls` lists up to eight backup URLs. If the primary source fails or returns no usable nodes, Proxywatch tries the backups in order. If all sources fail, it retains the last working list for the same settings.
 - `subscription_user_agent` sets the User-Agent header. Use `null` to restore the default. For Remnawave Xray JSON, use a URL such as `https://example.invalid/<shortUuid>/json` or a subscription response rule based on User-Agent. With HWID enabled, use trusted HTTPS URLs only. Each origin gets its own automatic ID. A manual ID goes to every configured source.
 
@@ -20,6 +20,23 @@ A profile with certificate verification disabled (`skip-cert-verify: true` or `a
 For an Xray object or array, Proxywatch selects one proxy per profile. It also imports up to seven additional proxies linked by `streamSettings.sockopt.dialerProxy` in the same profile. Proxywatch validates every hop and skips the entire chain if a tag is missing, ambiguous or cyclic, or a hop disables certificate checks. Proxywatch ignores the provider’s listeners, DNS and routing rules.
 
 Supported transports include RAW/TCP, WebSocket, HTTPUpgrade, gRPC, and XHTTP with compatible TLS or REALITY settings. VLESS Encryption can also protect the connection without TLS or REALITY. Hysteria2 supports Salamander and port hopping.
+
+## SOCKS5 and HTTP upstream proxies
+
+Add a link to `manual_links` or supply it in a plain or Base64 subscription. An HTTP link **inside the list** denotes an HTTP CONNECT proxy. The separate `subscription_url` field still identifies the list to download. Proxywatch checks these nodes and switches between them like other nodes.
+
+```json
+{
+  "manual_links": [
+    "socks5://proxy.example.invalid:1080#Local%20SOCKS",
+    "http://nahashed:example%40password@proxy.example.invalid:8080#Office"
+  ]
+}
+```
+
+Specify a port and put IPv6 addresses in brackets. Omit the entire `username:password@` section for anonymous access. Percent-encode special characters in each field, for example `%40` for `@` and `%23` for `#`. SOCKS5 limits each credential to 255 bytes. HTTP usernames cannot contain a colon. Paths, query parameters and TLS to the proxy are unsupported. Use a public label after `#`. Without a label, Proxywatch generates a stable name from the protocol and a short hash of the host and port.
+
+**Use a trusted local or protected connection.** These protocols send proxy credentials without encryption, even when the destination uses HTTPS. The proxy must support TCP connections to your check URL and intended destinations. HTTP CONNECT does not carry UDP. Proxywatch also accepts simple Mihomo entries with `type: socks5` or `type: http` and optional `username` and `password`. It rejects entries requesting TLS or custom headers to avoid losing those protections.
 
 ## Device identification
 

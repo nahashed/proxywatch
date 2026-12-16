@@ -12,6 +12,7 @@ mod transports;
 // Inspect only normalized client settings. A certificate pin is independent
 // of the TLS client fingerprint, and QUIC does not use this Xray option.
 pub fn warnings(outbound: &Value) -> Vec<crate::runtime_text::NodeError> {
+    let mut plain_proxy = false;
     let mut randomized = false;
     let mut missing = false;
     let mut inspect = |stream: &Value| {
@@ -35,6 +36,7 @@ pub fn warnings(outbound: &Value) -> Vec<crate::runtime_text::NodeError> {
         .map(Vec::as_slice)
         .unwrap_or(std::slice::from_ref(outbound))
     {
+        plain_proxy |= matches!(hop["protocol"].as_str(), Some("socks" | "http"));
         let stream = &hop["streamSettings"];
         inspect(stream);
         let xhttp = &stream["xhttpSettings"];
@@ -43,6 +45,9 @@ pub fn warnings(outbound: &Value) -> Vec<crate::runtime_text::NodeError> {
         }
     }
     let mut warnings = Vec::new();
+    if plain_proxy {
+        warnings.push(node_error!(plain_proxy_warning));
+    }
     if randomized {
         warnings.push(node_error!(randomized_fingerprint));
     }
@@ -58,6 +63,31 @@ pub fn validate_outbound(value: &Value) -> NodeResult<()> {
     let stream = &value["streamSettings"];
     let settings = &value["settings"];
     let (server, encrypted) = match protocol {
+        "socks" | "http" => {
+            require!(
+                !outbound.contains_key("streamSettings"),
+                plain_proxy_options
+            );
+            fields(settings, &["servers"])?;
+            let server = single(&settings["servers"])?;
+            let options = fields(server, &["address", "port", "users"])?;
+            endpoint(server)?;
+            if let Some(users) = options.get("users") {
+                let account = fields(single(users)?, &["user", "pass"])?;
+                let user = string(account, "user")?;
+                let pass = string(account, "pass")?;
+                // RFC 1929 uses one-octet lengths. HTTP Basic separates fields with a colon.
+                require!(
+                    if protocol == "socks" {
+                        user.len() <= 255 && pass.len() <= 255
+                    } else {
+                        !user.contains(':')
+                    },
+                    invalid_proxy_credentials
+                );
+            }
+            return Ok(());
+        }
         "hysteria" => return validate_hysteria(settings, stream),
         "vless" | "vmess" => {
             fields(settings, &["vnext"])?;

@@ -832,3 +832,6 @@ fn clash_switches_through_the_monitor_and_keeps_an_open_tunnel() -> Result<()> {
     assert_eq!(error["fields"], json!(["clash_api"]));
     Ok(())
 }
+
+#[path = "support/proxy_nodes.rs"]
+mod proxy_nodes;

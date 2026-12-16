@@ -79,6 +79,9 @@ macro_rules! text {
     (too_many_sources) => { "Use at most eight fallback URLs" };
     (subscription_format) => { "Expected Mihomo YAML, Xray JSON or a list of proxy links" };
     (chained_proxy) => { "Use single mode and a valid chain of up to eight proxy outbounds" };
+    (plain_proxy_warning) => { "SOCKS5 and HTTP do not encrypt proxy credentials. Use a trusted local or protected connection." };
+    (plain_proxy_options) => { "This SOCKS5 or HTTP proxy requires unsupported options. Only plain TCP and optional username and password are supported." };
+    (invalid_proxy_credentials) => { "Invalid proxy credentials. SOCKS5 fields are limited to 255 bytes each. HTTP usernames cannot contain a colon." };
     (invalid_share_link) => { "Invalid proxy link" };
     (vmess_aead_only) => { "VMess requires AEAD with alterId set to zero" };
     (save_settings) => { "Could not save the Proxywatch settings" };
