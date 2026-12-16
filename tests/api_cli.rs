@@ -64,6 +64,25 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
             "POST /v1/route",
             json!({"node":"conflict","persist":false}),
         ),
+        (
+            &[
+                "paths",
+                "http://example.invalid/canary",
+                "--bytes",
+                "512",
+                "--repeat",
+                "2",
+                "--direct",
+                "--json",
+            ][..],
+            "POST /v1/paths",
+            json!({"url":"http://example.invalid/canary","bytes":512,"repeat":2,"direct":true}),
+        ),
+        (
+            &["paths", "http://example.invalid/canary"][..],
+            "POST /v1/paths",
+            json!({"url":"http://example.invalid/canary","bytes":262144,"repeat":1,"direct":false}),
+        ),
         (&["refresh"][..], "POST /v1/refresh", json!({})),
         (&["events"][..], "GET /v1/events", Value::Null),
     ] {
@@ -106,7 +125,12 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
         reader.read_exact(&mut body)?;
         if expected.starts_with("POST") {
             assert_eq!(serde_json::from_slice::<Value>(&body)?, payload);
-            let (status, reply) = if payload["node"] == "busy" {
+            let (status, reply) = if expected == "POST /v1/paths" {
+                (
+                    "200 OK",
+                    r#"{"schema_version":1,"results":[{"path":"node","index":3,"attempt":1,"ttfb_ms":10,"total_ms":50,"bytes":512,"kilobytes_per_second":10.24,"result":"ok","detail":"canary"}]}"#,
+                )
+            } else if payload["node"] == "busy" {
                 (
                     "409 Conflict",
                     r#"{"schema_version":1,"error":"sessions_choice_required","active_sessions":7,"choices":["keep","close"],"detail":"canary"}"#,
@@ -159,6 +183,18 @@ fn control_commands_and_live_events_use_the_saved_socket() -> Result<()> {
         }
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
+        if expected == "POST /v1/paths" {
+            let content = std::str::from_utf8(&output.stdout)?;
+            assert!(!content.contains("canary"));
+            if !args.contains(&"--json") {
+                assert!(
+                    content.contains("Node 3")
+                        && content.contains("10.24")
+                        && content.contains("Success")
+                );
+                continue;
+            }
+        }
         if expected.starts_with("POST") {
             assert_eq!(
                 serde_json::from_slice::<Value>(&output.stdout)?["schema_version"],
@@ -178,11 +214,19 @@ fn help_and_failures_are_localized_without_echoing_input() -> Result<()> {
             dir.path().join("settings.json"),
             serde_json::to_vec(&config)?,
         )?;
-        for topic in ["select", "refresh", "events"] {
+        for topic in ["select", "refresh", "events", "paths"] {
             let output = cli(dir.path(), &["help", topic]).output()?;
             assert!(output.status.success());
             let stdout = String::from_utf8(output.stdout)?;
             assert!(stdout.contains(topic));
+            if topic == "paths" {
+                assert!(stdout.contains("--direct") && stdout.contains("--json"));
+                assert!(stdout.contains(if locale == "ru" {
+                    "IP сервера"
+                } else {
+                    "server IP"
+                }));
+            }
             if topic == "select" {
                 assert!(stdout.contains(word) && stdout.contains("--persist"));
                 assert!(stdout.contains("--keep-sessions") && stdout.contains("--close-sessions"));

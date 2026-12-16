@@ -102,9 +102,8 @@ fn events(shared: &Shared) -> Reply {
 
 fn command_path(raw: &str) -> Option<String> {
     match raw {
-        "/v1/route" | "/v1/refresh" | "/v1/reload" | "/v1/check" | "/v1/pause" | "/v1/resume" => {
-            Some(raw.into())
-        }
+        "/v1/route" | "/v1/refresh" | "/v1/reload" | "/v1/check" | "/v1/paths" | "/v1/pause"
+        | "/v1/resume" => Some(raw.into()),
         _ => {
             let name = raw.strip_prefix("/v1/services/")?.strip_suffix("/route")?;
             if name.contains('/')
@@ -153,6 +152,11 @@ async fn command(request: Request<Incoming>, shared: &Shared) -> Reply {
     if path == "/v1/reload" && body != json!({}) {
         return error(400, "invalid_request");
     }
+    let seconds = if path == "/v1/paths" {
+        super::paths::TIMEOUT_SECONDS
+    } else {
+        60
+    };
     let (reply, receiver) = oneshot::channel();
     if shared
         .commands
@@ -162,7 +166,7 @@ async fn command(request: Request<Incoming>, shared: &Shared) -> Reply {
         return error(503, "busy");
     }
     let _ = shared.wake.try_send(());
-    match timeout(Duration::from_secs(60), receiver).await {
+    match timeout(Duration::from_secs(seconds), receiver).await {
         Ok(Ok((code, mut body))) => {
             if let Some(object) = body.as_object_mut() {
                 object.insert("schema_version".into(), json!(1));

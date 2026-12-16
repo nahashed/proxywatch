@@ -88,6 +88,18 @@ sudo nft list table inet proxywatch_zapret
 
 Check the counter after a marked request. For production, arrange for the rule and listener to start before Proxywatch on each boot. To undo this example, disable the exit, restart Proxywatch, remove only the example table with `sudo nft delete table inet proxywatch_zapret`, then stop the dedicated listener.
 
+## Compare download paths
+
+Start the monitor and set `URL` to an HTTP or HTTPS file URL without credentials. Run `pwch paths "$URL"` to test eligible nodes only. This respects main route pins and exclusions, leaves route selection unchanged and keeps the destination out of Proxywatch history. Command lines may appear in shell history.
+
+**With `--direct`, the destination sees the server IP.** The following command adds plain direct access and the configured `direct_bypass` mode. To compare different bypass modes, change the configuration as described above and repeat the command.
+
+```sh
+pwch paths "$URL" --bytes 287931 --repeat 3 --direct
+```
+
+Each row represents one attempt. Node numbers match `GET /v1/nodes` at the start of the run. Transfers run one at a time. Time to the first body byte and total time both start at the request. The speed in kB/s is the number of bytes received divided by the total elapsed milliseconds. The download stops at the byte limit or the end of the file. Redirects, empty responses and failed transfers have no speed. Add `--json` for scripts. See the [API reference](reference.md) for limits and result codes.
+
 ## What happened on two Linux servers?
 
 We downloaded the same 287,931-byte public archive from Telegram three times per path on each of two Debian LXC containers. We used Proxywatch 1.0.1 and Xray 26.11.9. With a working REALITY tunnel, Telegram stayed on that tunnel even when we enabled `allow_direct_bypass`. To measure the individual fallback paths we sent requests through their isolated probe listeners.

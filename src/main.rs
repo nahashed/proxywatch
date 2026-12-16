@@ -53,6 +53,7 @@ fn template(command: &str) -> String {
         "" | "help" => help.push_str(&format!(" [{}]", labels.command_value)),
         "configure" => help.push_str(" --stdin [--merge]"),
         "status" => help.push_str(" --json"),
+        "paths" => help.push_str(" <URL> [--bytes N] [--repeat N] [--direct] [--json]"),
         "select" => help.push_str(&format!(
             " <{}|auto> [--persist] [--keep-sessions | --close-sessions]",
             labels.node_value
@@ -62,7 +63,7 @@ fn template(command: &str) -> String {
     help.push_str("\n\n");
     match command {
         "" => help.push_str(&format!("{}:\n{{subcommands}}\n\n", labels.commands)),
-        "help" | "select" => help.push_str("{positionals}\n\n"),
+        "help" | "select" | "paths" => help.push_str("{positionals}\n\n"),
         _ => {}
     }
     help.push_str(&format!("{}:\n{{options}}", labels.options));
@@ -116,6 +117,13 @@ enum Command {
         #[arg(long, help = text().close_sessions)]
         close_sessions: bool,
     },
+    #[command(about = text().paths, help_template = template("paths"))]
+    Paths {
+        #[command(flatten)]
+        options: api::paths::Request,
+        #[arg(long, help = text().paths_json)]
+        json: bool,
+    },
     #[command(about = text().refresh, help_template = template("refresh"))]
     Refresh,
     #[command(about = text().reload, help_template = template("reload"))]
@@ -124,7 +132,7 @@ enum Command {
     Events,
     #[command(about = text().help_command, help_template = template("help"))]
     Help {
-        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "refresh", "reload", "events", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
+        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "paths", "refresh", "reload", "events", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
         command: Option<String>,
     },
 }
@@ -221,6 +229,11 @@ fn execute(arguments: Arguments) -> Result<()> {
                 sessions,
             )
         }
+        Command::Paths { options, json } => api::client::measure_paths(
+            &storage::Paths::resolve(arguments.directory)?,
+            options,
+            json,
+        ),
         Command::Refresh => api::client::refresh(&storage::Paths::resolve(arguments.directory)?),
         Command::Reload => api::client::reload(&storage::Paths::resolve(arguments.directory)?),
         Command::Events => api::client::events(&storage::Paths::resolve(arguments.directory)?),

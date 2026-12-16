@@ -33,6 +33,7 @@ pub struct Command {
 
 pub mod client;
 mod http;
+pub mod paths;
 mod snapshot;
 mod transport;
 

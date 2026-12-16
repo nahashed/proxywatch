@@ -41,7 +41,7 @@ If the provider returns a message such as “Subscription expired” in place of
 
 ## Local API and events
 
-The `select`, `refresh`, `reload` and `events` commands talk to a running monitor. The API defaults to an owner-only `api.sock` with mode `0600` in the settings directory. If the socket is unavailable, the monitor prints a warning and keeps running. The `status --json` command reads SQLite even with the API disabled.
+The `select`, `paths`, `refresh`, `reload` and `events` commands talk to a running monitor. The API defaults to an owner-only `api.sock` with mode `0600` in the settings directory. If the socket is unavailable, the monitor prints a warning and keeps running. The `status --json` command reads SQLite even with the API disabled.
 
 ```sh
 sock="${XDG_CONFIG_HOME:-$HOME/.config}/proxywatch/api.sock"
@@ -54,7 +54,8 @@ curl --unix-socket "$sock" -N http://localhost/v1/events
 - `POST /v1/reload` takes an empty body or `{}`. HTTP 200 confirms the settings were applied.
 - `POST /v1/route` accepts `{"node":"auto","persist":true}`. Replace `auto` with an exact node name to pin it. By default the selection lasts until the next settings reload or restart. Use `--persist` in the CLI to save it. For a service with an independent route, use `POST /v1/services/{name}/route` with a URL-encoded name. If its pinned node goes down, the service waits for recovery.
 - `POST /v1/pause` temporarily pins the current main route, `/v1/resume` resumes automatic switching and `/v1/refresh` requests a subscription refresh. A `202` response confirms acceptance. Check the status or events for the result.
-- `POST /v1/check` accepts `{"url":"https://example.org/","node":"active"}`. Choose `active`, `all` or an allowed node name. The `results` array reports availability and latency. Commands have a 16 KiB body limit and a 60-second response timeout.
+- `POST /v1/check` accepts `{"url":"https://example.org/","node":"active"}`. Choose `active`, `all` or an allowed node name. The `results` array reports availability and latency. Commands have a 16 KiB body limit and a 60-second response timeout except for the longer `paths` timeout.
+- `POST /v1/paths` and `pwch paths URL --json` [compare download speeds](zapret.md) through eligible nodes. The command times out after 15 minutes.
 
 Set `{"api":{"listen":null}}` to disable the API. For TCP use `{"api":{"listen":"127.0.0.1:19090","token_file":"/etc/proxywatch/api.token"}}`. Supply an absolute path to a regular file with mode `0600` and send `Authorization: Bearer <token>`. Generate a random token with a command such as `openssl rand -hex 32`. For Prometheus set a separate address such as `{"metrics_listen":"127.0.0.1:19091"}`. Local processes can read `GET /metrics` without a token. Labels use numeric indexes.
 

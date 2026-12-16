@@ -63,6 +63,7 @@ pub(super) struct Control {
     sessions: crate::relay::Sessions,
     pause: Option<(String, Option<String>)>,
     check: Option<Check>,
+    paths: Option<super::paths::Scan>,
 }
 
 pub(super) enum Action {
@@ -86,6 +87,16 @@ fn assign(settings: &mut Settings, service: Option<&str>, node: Option<String>) 
     Some(())
 }
 
+pub(super) fn valid_url(raw: &str) -> bool {
+    !raw.chars().any(char::is_control)
+        && reqwest::Url::parse(raw).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+}
+
 fn allowed(settings: &Settings, nodes: &[Node], name: &str) -> bool {
     nodes.iter().any(|n| n.name == name) && !settings.excluded_nodes.iter().any(|n| n == name)
 }
@@ -103,6 +114,9 @@ impl Control {
         }) {
             self.pause = None;
             state.paused = false;
+        }
+        if let Some(scan) = self.paths.take() {
+            scan.cancel();
         }
         if let Some(check) = self.check.take() {
             let _ = check
@@ -132,6 +146,14 @@ impl Control {
         }
         if cmd.path == "/v1/reload" {
             return Action::Reload(Some(cmd));
+        }
+        if cmd.path == "/v1/paths" {
+            if self.paths.is_some() || self.check.is_some() {
+                let _ = cmd.reply.send((409, json!({"error":"busy"})));
+            } else {
+                self.paths = super::paths::Scan::prepare(cmd, settings, state, nodes);
+            }
+            return Action::None;
         }
         if cmd.path == "/v1/check" {
             return match self.prepare_check(settings, state, nodes, &cmd.body) {
@@ -270,19 +292,12 @@ impl Control {
         nodes: &[Node],
         body: &Value,
     ) -> Result<(String, VecDeque<String>), (u16, &'static str)> {
-        if self.check.is_some() {
+        if self.paths.is_some() || self.check.is_some() {
             return Err((409, "busy"));
         }
         let req: CheckRequest =
             serde_json::from_value(body.clone()).map_err(|_| (400, "invalid_request"))?;
-        if req.url.chars().any(char::is_control)
-            || !reqwest::Url::parse(&req.url).is_ok_and(|url| {
-                matches!(url.scheme(), "http" | "https")
-                    && url.has_host()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
-        {
+        if !valid_url(&req.url) {
             return Err((400, "invalid_url"));
         }
         let selected = match req.node.as_str() {
@@ -299,6 +314,19 @@ impl Control {
             return Err((404, "unknown_node"));
         }
         Ok((req.url, remaining))
+    }
+
+    pub fn measure_paths(
+        &mut self,
+        settings: &Settings,
+        pool: &Pool,
+        nodes: &[Node],
+        state: &State,
+        wake: &std::sync::mpsc::SyncSender<()>,
+    ) {
+        if let Some(scan) = self.paths.take() {
+            self.paths = scan.poll(settings, state, nodes, pool, wake);
+        }
     }
 
     pub fn pending(&self) -> bool {

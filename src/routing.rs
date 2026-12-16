@@ -69,6 +69,23 @@ fn valid_geo(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+pub(crate) const PRIVATE_NETWORKS: &[&str] = &[
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+    "::/128",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+    "ff00::/8",
+];
+
 fn valid_network(value: &str) -> bool {
     let (ip, mask) = value
         .split_once('/')
@@ -320,11 +337,7 @@ pub(crate) fn configure(
         if !explicit.is_empty() {
             limits.push(json!({"action":"allow","ip":explicit}));
         }
-        limits.push(json!({"action":"block","ip":[
-            "0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16",
-            "172.16.0.0/12","192.168.0.0/16","224.0.0.0/4","240.0.0.0/4",
-            "::/128","::1/128","fc00::/7","fe80::/10","ff00::/8"
-        ]}));
+        limits.push(json!({"action":"block","ip":PRIVATE_NETWORKS}));
         if let Some(exit) = &settings.direct_bypass {
             exit.configure(&limits, rules, outbounds);
         }

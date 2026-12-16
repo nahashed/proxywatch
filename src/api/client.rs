@@ -37,7 +37,13 @@ fn request(paths: &Paths, path: &str, body: Option<Value>) -> Result<Response> {
         .no_proxy()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(5))
-        .timeout(body.as_ref().map(|_| Duration::from_secs(65)));
+        .timeout(body.as_ref().map(|_| {
+            Duration::from_secs(if path == "/v1/paths" {
+                super::paths::TIMEOUT_SECONDS + 5
+            } else {
+                65
+            })
+        }));
     let (origin, token) = match api.listen.as_deref() {
         None => bail!(text().api_disabled),
         Some("unix") => {
@@ -143,6 +149,23 @@ pub fn route(
 pub fn select(paths: &Paths, node: &str, persist: bool, sessions: Option<Sessions>) -> Result<()> {
     let value = route(paths, node, persist, sessions)?.context(text().selection_cancelled)?;
     write_json(&mut io::stdout().lock(), &value)
+}
+
+pub fn measure_paths(paths: &Paths, options: super::paths::Request, json: bool) -> Result<()> {
+    ensure!(options.valid_limits(), text().arguments);
+    let response = request(paths, "/v1/paths", Some(json!(options)))?;
+    let report: super::paths::Report =
+        serde_json::from_reader(response.take(16 * 1024 * 1024)).context(text().api_response)?;
+    ensure!(
+        report.schema_version == 1 && !report.results.is_empty(),
+        text().api_response
+    );
+    let mut output = io::stdout().lock();
+    if json {
+        write_json(&mut output, &json!(report))
+    } else {
+        report.table(&mut output).context(text().write_paths)
+    }
 }
 
 pub fn refresh(paths: &Paths) -> Result<()> {

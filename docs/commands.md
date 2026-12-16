@@ -12,6 +12,7 @@ The main menu lets you start the monitor or stop a running instance after confir
 | Restore automatic selection and save it | `pwch select auto --persist` |
 | Apply saved settings to the running monitor | `pwch reload` |
 | Request a subscription refresh | `pwch refresh` |
+| [Compare download speeds across nodes](zapret.md) | `pwch paths URL` |
 | Watch live events in JSON Lines format | `pwch events` |
 | Run the monitor in the current terminal | `proxywatch run` |
 | Show the installed version | `proxywatch --version` |

@@ -83,12 +83,13 @@ The default socket is `api.sock` in the settings directory (0600). Set `api.list
 
 ### Commands and errors
 
-Use a JSON object up to 16 KiB without query parameters. An empty body means `{}`. Commands other than `check` and `reload` return HTTP 202 with `accepted: true`. Verify the outcome with status or events.
+Use a JSON object up to 16 KiB without query parameters. An empty body means `{}`. Commands other than `check`, `paths` and `reload` return HTTP 202 with `accepted: true`. Verify the outcome with status or events.
 
 - `POST /v1/reload` takes only `{}` or an empty body. HTTP 200 returns `reloaded: true`. Invalid settings return 400 `invalid_settings`. HTTP 409 `restart_required` lists the changed fields that require a restart in `fields`. HTTP 409 `reload_failed` means the monitor could not apply the configuration, for example because the new source was unavailable.
 - `POST /v1/refresh`, `POST /v1/pause` and `POST /v1/resume` take `{}` to refresh sources, hold the current main node or resume selection.
 - `POST /v1/route` and `POST /v1/services/{name}/route` accept `{"node":"Example","persist":false,"sessions":"keep"}`. Percent-encode the UTF-8 service name. Use `auto` to clear a pin. Persistence defaults to false. Choose `keep` or `close` for affected connections. Omitting the choice when required returns 409 with `sessions_choice_required`, `active_sessions` and `choices`, leaving the route unchanged.
 - `POST /v1/check` accepts `{"node":"active","url":"https://example.org/"}`. Use `active`, `all` or an eligible node name. HTTP 200 returns `results` with `node`, `available` and nullable `latency_ms`.
+- `POST /v1/paths` accepts `{"url":"https://example.org/","bytes":262144,"repeat":1,"direct":false}`. Only `url` is required. Other fields show defaults. Limit each attempt to 1–67108864 bytes and repeat 1–10 times. Only `direct: true` adds direct paths and exposes the server IP. Each attempt uses `timeout_seconds`. The whole command has a 15-minute deadline. HTTP 200 returns `results` with `path` (`node`, `direct`, `fragment`, `socks`, `mark`), `index` from `/v1/nodes` or `null`, `attempt`, `bytes`, `ttfb_ms`, `total_ms`, `kilobytes_per_second` (kB/s) and `result` (`ok`, `failed`, `timeout`, `backoff`, `unavailable`). Missing measurements are `null`. See the [CLI example](zapret.md).
 
 JSON replies include `schema_version: 1`. Errors include a machine-readable `error` code.
 

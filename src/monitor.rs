@@ -1,4 +1,5 @@
 mod control;
+mod paths;
 use crate::webhooks;
 use control::{Action, checkpoint, inventory};
 use serde_json::json;
@@ -1209,6 +1210,7 @@ pub fn run(paths: &Paths) -> Result<()> {
                 state.webhooks.deliver_one(&settings, proxy, timestamp);
                 paths.save_state(&mut state)?;
             }
+            controls.measure_paths(&settings, &pool, inventory(&data), &state, &notifier);
             controls.probe(&settings, &pool, inventory(&data), &state);
             // Coalesce client churn so a busy proxy cannot turn every accept into a SQLite write.
             if Instant::now() >= next_snapshot {
