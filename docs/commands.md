@@ -2,9 +2,14 @@ English | [Русский](commands.ru.md) | [Quick start](quickstart.md)
 
 # Everyday commands
 
-The main menu lets you start the monitor or stop a running instance after confirmation. Closing the menu leaves a separately running monitor active.
+The first screen shows the current route and proxy addresses. When the monitor is stopped, the addresses come from the saved settings. Set `NO_COLOR=1` to disable color. Use the arrow keys and Enter to choose an action in one list.
 
-Choose **Refresh status** to reread the monitor state. **Details** shows listener options, diagnostics, services, subscription notices and skipped entries. When the monitor is stopped, the first screen shows the configured proxy addresses. Set `NO_COLOR=1` to disable color.
+- **Now** · **Refresh status** rereads local state. With the monitor and local API running, you can also select a node, request a subscription refresh if configured, or measure paths. Enter a public HTTP or HTTPS test URL. Input is hidden. Each path downloads up to 256 KiB. Only nodes are tested by default. A direct test exposes your server’s IP address and requires confirmation. It also includes the configured DPI bypass, if any.
+- **View** · Inspect nodes, service routes and event history. **Details** shows listener options, diagnostics, subscription notices and skipped entries.
+- **Settings** · Configure Proxywatch or resolve a port conflict.
+- **Service** · Start or stop Proxywatch, or update the installed version. Stopping and updating require confirmation. The updater connects directly to GitHub and may restart the service.
+
+Closing the menu leaves a separately running monitor active.
 
 | Task | Command |
 | --- | --- |

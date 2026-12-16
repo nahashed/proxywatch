@@ -37,8 +37,11 @@ macro_rules! tui {
     };
 }
 
+mod actions;
 mod overview;
 mod routing_menu;
+
+use actions::Action;
 
 pub fn choose_sessions(count: u64) -> Result<Option<crate::api::client::Sessions>> {
     use crate::api::client::Sessions;
@@ -100,41 +103,26 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
                 .is_some_and(|s| !s.stopped() || s.waiting_for_activation());
         let issues = crate::handover::external_bind_issues(paths, &settings, explicit_directory);
         ui.overview(paths, &settings, &state, monitor_running, &issues)?;
-        let mut actions = vec![
-            tui!(ui.language, refresh),
-            tui!(ui.language, nodes),
-            tui!(ui.language, history),
-            tui!(ui.language, settings),
-        ];
-        if !issues.is_empty() {
-            actions.push(tui!(ui.language, resolve_ports));
-        }
-        let route_index = actions.len();
-        if running && settings.api.listen.is_some() {
-            actions.push(tui!(ui.language, select_route));
-        }
-        let control_index = actions.len();
-        if running {
-            actions.push(tui!(ui.language, stop_monitor));
-        } else if issues.is_empty() {
-            actions.push(if service.is_some() {
-                tui!(ui.language, start_service)
-            } else {
-                tui!(ui.language, start_terminal)
-            });
-        }
-        let details_index = actions.len();
-        actions.push(tui!(ui.language, details));
-        let close_index = actions.len();
-        actions.push(tui!(ui.language, close));
-        match ui.select(tui!(ui.language, action), &actions, 0)? {
-            Some(0) => (),
-            Some(1) => ui.nodes(&state)?,
-            Some(2) => ui.history(&settings, &state)?,
-            Some(3) => {
+        let actions = actions::menu(
+            &settings,
+            monitor_running,
+            running,
+            service.is_some(),
+            !issues.is_empty(),
+        );
+        match ui.action(&actions)? {
+            Some(Action::Status) => (),
+            Some(Action::Route) => ui.select_route(paths, &settings, &state)?,
+            Some(Action::Refresh) => ui.refresh_subscription(paths)?,
+            Some(Action::Measure) => ui.measure_paths(paths)?,
+            Some(Action::Nodes) => ui.nodes(&state)?,
+            Some(Action::Services) => ui.services(&settings, &state, monitor_running)?,
+            Some(Action::History) => ui.history(&settings, &state)?,
+            Some(Action::Details) => ui.details(&settings, &state, monitor_running)?,
+            Some(Action::Configure) => {
                 ui.edit(paths, settings.clone(), Some(&settings))?;
             }
-            Some(4) if !issues.is_empty() => {
+            Some(Action::Conflict) => {
                 let mut draft = settings.clone();
                 match ui.resolve_port_conflict(paths, &mut draft, Some(&settings), true)? {
                     PortAction::Edit => {
@@ -149,31 +137,30 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
                     PortAction::Back | PortAction::Applied => (),
                 }
             }
-            Some(index) if index == route_index && index != control_index => {
-                ui.select_route(paths, &settings, &state)?;
-            }
-            Some(index) if index == details_index => {
-                ui.details(&settings, &state, monitor_running)?
-            }
-            Some(index) if index == control_index && index != close_index => {
-                if running {
-                    if ui.confirm(tui!(ui.language, confirm_stop), false)? {
-                        match crate::stop::request(paths, explicit_directory) {
-                            Ok(message) => ui.line(message)?,
-                            Err(error) => ui.line(&error.to_string())?,
-                        }
-                        ui.pause()?;
+            Some(Action::Stop) => {
+                if ui.confirm(tui!(ui.language, confirm_stop), false)? {
+                    match crate::stop::request(paths, explicit_directory) {
+                        Ok(message) => ui.line(message)?,
+                        Err(error) => ui.line(&error.to_string())?,
                     }
-                } else if let Some(service) = service {
-                    if !service.start() {
-                        ui.line(tui!(ui.language, start_failed))?;
-                        ui.pause()?;
-                    }
-                } else if ui.confirm(tui!(ui.language, run_in_terminal), true)? {
+                    ui.pause()?;
+                }
+            }
+            Some(Action::StartService) => {
+                if let Some(service) = service
+                    && !service.start()
+                {
+                    ui.line(tui!(ui.language, start_failed))?;
+                    ui.pause()?;
+                }
+            }
+            Some(Action::StartTerminal) => {
+                if ui.confirm(tui!(ui.language, run_in_terminal), true)? {
                     run_in_terminal(paths, explicit_directory)?;
                 }
             }
-            _ => return Ok(()),
+            Some(Action::Update) => ui.update_version()?,
+            Some(Action::Close) | None => return Ok(()),
         }
     }
 }
@@ -1749,14 +1736,6 @@ impl Interface {
                 diagnostic_result,
                 target_label(self.language, target),
                 probe_label(self.language, *passed)
-            ))?;
-        }
-        for (index, (name, service)) in state.services.iter().enumerate() {
-            self.line(&routing_menu::service_status(
-                self.language,
-                index + 1,
-                name,
-                service,
             ))?;
         }
         if let Some(subscription) = &state.subscription {

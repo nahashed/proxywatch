@@ -34,7 +34,7 @@ Choose the transfer to test the new subscription through a temporary proxy while
 
 For a trial, choose a temporary handover. Both services keep their existing boot settings. In foreground mode, Ctrl+C returns the ports to Xray.
 
-For a permanent handover, open `proxywatch` (or `pwch`) as root and open **Resolve port conflict** and choose the handover option. When the installed system service is eligible, select **Permanently, start Proxywatch at boot**. If another systemd unit can start Xray, the wizard explains why permanent handover is unavailable. Once traffic passes on the original ports, setup enables `proxywatch.service` and disables autostart for `xray.service`. If Xray already reclaimed the ports after a reboot, use the same menu with your saved settings. A persistent startup failure is rate-limited by systemd. To return ownership to Xray after a permanent handover, stop and disable the system Proxywatch service, then enable and start `xray.service`.
+For a permanent handover, open `proxywatch` (or `pwch`) as root. Select **Settings · Resolve port conflict** and choose the handover option. When the installed system service is eligible, select **Permanently, start Proxywatch at boot**. If another systemd unit can start Xray, the wizard explains why permanent handover is unavailable. Once traffic passes on the original ports, setup enables `proxywatch.service` and disables autostart for `xray.service`. If Xray already reclaimed the ports after a reboot, use the same menu with your saved settings. A persistent startup failure is rate-limited by systemd. To return ownership to Xray after a permanent handover, stop and disable the system Proxywatch service, then enable and start `xray.service`.
 
 ## Optional systemd socket activation
 

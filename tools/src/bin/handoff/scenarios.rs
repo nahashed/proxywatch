@@ -106,7 +106,7 @@ fn verify_system_setup(name: &str) -> Result<()> {
     if name == "system-saved" {
         save_settings("Existing root setup", None)?;
         let mut wizard = Wizard::new(false)?;
-        wizard.choose("Close menu", "jjj\r")?;
+        wizard.choose_main("Configure Proxywatch")?;
         wizard.choose("Exit without saving", "\r")?;
         wizard.wait("Enable and start the Proxywatch system service")?;
         let listener = listen(SOCKS_PORT)?;
@@ -124,7 +124,7 @@ fn verify_system_setup(name: &str) -> Result<()> {
         if name == "system-first-save" {
             wizard.first_save()?;
         } else {
-            wizard.choose("Close menu", "jjj\r")?;
+            wizard.choose_main("Configure Proxywatch")?;
             wizard.choose("Exit without saving", "\r")?;
             wizard.choose("Enable and start the Proxywatch system service", "\r")?;
         }

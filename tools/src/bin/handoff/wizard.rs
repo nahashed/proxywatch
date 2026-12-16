@@ -126,8 +126,22 @@ impl Wizard {
         self.send(keys)
     }
 
+    // Live API actions vary with the monitor and configuration. Count the
+    // visible rows after the initial selection, not a fixed number of keys.
+    pub fn choose_main(&mut self, label: &str) -> Result<()> {
+        self.wait("Now · Refresh status")?;
+        let start = self.consumed;
+        self.wait("Close menu")?;
+        let rows = String::from_utf8_lossy(&self.transcript[start..self.consumed]);
+        let offset = rows
+            .lines()
+            .position(|line| line.contains(label))
+            .with_context(|| format!("Missing menu action {label:?}"))?;
+        self.send(&format!("{}\r", "j".repeat(offset)))
+    }
+
     pub fn open_saved_conflict(&mut self) -> Result<()> {
-        self.choose("Resolve port conflict", "jjjj\r")?;
+        self.choose_main("Resolve port conflict")?;
         self.wait("Local ports are in use")
     }
 
