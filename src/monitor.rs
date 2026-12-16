@@ -792,6 +792,13 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
         })
     });
     state.restore_watch(&settings);
+    #[cfg(target_os = "linux")]
+    let tun_guard = settings
+        .tun
+        .as_ref()
+        .filter(|t| t.kill_switch)
+        .map(|tun| crate::tun::guard::Guard::install(paths.directory(), tun))
+        .transpose()?;
     let mut data = cached_subscription(paths, &settings)?;
     if data.is_none() {
         state.subscription_notices.clear();
@@ -1399,6 +1406,12 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             timestamp,
         );
         paths.save_state(&mut state)?;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(guard) = tun_guard {
+        // Keep the fallback in force until Xray has released the TUN device.
+        drop(pool);
+        guard.clear()?;
     }
     Ok(())
 }

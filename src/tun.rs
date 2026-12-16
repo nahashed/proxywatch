@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+pub(crate) mod guard;
+
 use crate::runtime_text::message;
 use anyhow::{Context, Result, ensure};
 use ipnet::IpNet;
@@ -10,6 +13,8 @@ pub struct Tun {
     pub name: String,
     pub gateway: Vec<String>,
     pub routes: Vec<String>,
+    #[serde(default)]
+    pub kill_switch: bool,
 }
 
 fn overlaps(a: IpNet, b: IpNet) -> bool {
@@ -259,9 +264,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn kill_switch_is_opt_in_and_requires_a_boolean() {
+        let mut raw = serde_json::json!({"name":"pwtun0","gateway":["172.19.0.1/30"],"routes":["198.51.100.0/24"]});
+        let legacy: Tun = serde_json::from_value(raw.clone()).unwrap();
+        assert!(!legacy.kill_switch);
+        raw["kill_switch"] = serde_json::json!(true);
+        let guarded: Tun = serde_json::from_value(raw.clone()).unwrap();
+        assert!(guarded.kill_switch);
+        assert_ne!(guarded, legacy);
+        raw["kill_switch"] = serde_json::json!("true");
+        assert!(serde_json::from_value::<Tun>(raw).is_err());
+    }
+
+    #[test]
     fn requires_distinct_explicit_networks_and_matching_gateways() {
         let valid = Tun {
             name: "pwtun0".into(),
+            kill_switch: false,
             gateway: vec!["172.19.0.1/30".into()],
             routes: vec!["198.51.100.0/24".into()],
         };

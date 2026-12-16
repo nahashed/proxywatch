@@ -51,6 +51,8 @@ macro_rules! text {
     (interface_core) => { "Interface nodes require Xray 26.11.9 or later. Earlier builds can use the default route if an interface disappears." };
     (tun_config) => { "Choose a TUN interface name of 1 to 15 letters, digits, hyphens or underscores. Use one gateway CIDR per address family and explicit, non-overlapping network routes. Keep default, loopback and link-local routes outside TUN." };
     (tun_access) => { "TUN requires Linux, CAP_NET_ADMIN and read/write access to /dev/net/tun" };
+    (tun_guard_install) => { "Could not install or verify the TUN kill switch routes. Check network permissions and conflicting routes." };
+    (tun_guard_remove) => { "Could not remove all TUN kill switch routes. Check the main routing table." };
     (tun_conflict) => { "The TUN interface name or network conflicts with an existing interface, route or gateway" };
     (tun_uplink) => { "TUN requires a usable default route through one network interface shared by all selected address families" };
     (mark_requires_linux) => { "Packet marking requires Linux with CAP_NET_ADMIN for Proxywatch and its Xray child." };

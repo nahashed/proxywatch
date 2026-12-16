@@ -135,6 +135,7 @@ fn settings_are_redacted_and_merge_rejects_credentials_without_modifying_the_fil
         json!({"manual_links":[]}),
         json!({"node_filter":{"include":["*"]}}),
         json!({"clash_api":null}),
+        json!({"tun":{"kill_switch":false}}),
         json!({"connection_pacing":{"secret":"private-canary"}}),
         json!({"timeout_seconds":"private-canary"}),
     ] {
