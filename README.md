@@ -22,7 +22,9 @@ Point the app at **one local HTTP or SOCKS5 port**. Proxywatch checks the servic
 2. Open `proxywatch` if setup did not start. Add an Xray JSON or Mihomo YAML subscription, or paste node links. Select a service to check, save and start the monitor. Use at least two nodes for failover.
 3. Set the app’s proxy to the address shown in the menu. The defaults are `http://127.0.0.1:10809` and `socks5h://127.0.0.1:10808`. [Test the connection](https://nahashed.github.io/proxywatch/guide/quickstart.html).
 
-The installer checks SHA-256 and finds or installs a compatible Xray. [Install on OpenWrt or use Docker Compose](https://nahashed.github.io/proxywatch/guide/install.html). The same image is available as `ghcr.io/nahashed/proxywatch` and [`docker.io/nahashed/proxywatch`](https://hub.docker.com/r/nahashed/proxywatch).
+The installer checks SHA-256 and finds or installs a compatible Xray.
+
+OpenWrt 24.10 and 25.12 support x86_64, ARM64 and ARMv7 hard-float. [Install on OpenWrt or use Docker Compose](https://nahashed.github.io/proxywatch/guide/install.html). The same image is available as `ghcr.io/nahashed/proxywatch` and [`docker.io/nahashed/proxywatch`](https://hub.docker.com/r/nahashed/proxywatch).
 
 ## What can I do with it?
 

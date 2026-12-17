@@ -22,7 +22,9 @@
 2. Если мастер не открылся, запустите `proxywatch`. Добавьте подписку Xray JSON или Mihomo YAML либо вставьте ссылки на узлы. Выберите сервис для проверки, сохраните настройки и запустите монитор. Для переключения нужно хотя бы два узла.
 3. Укажите в приложении адрес прокси из меню. По умолчанию доступны `http://127.0.0.1:10809` и `socks5h://127.0.0.1:10808`. [Проверьте подключение](https://nahashed.github.io/proxywatch/ru/guide/quickstart.html).
 
-Установщик проверяет SHA-256 и подбирает совместимый Xray. [Инструкции для OpenWrt и Docker Compose](https://nahashed.github.io/proxywatch/ru/guide/install.html). Один и тот же образ доступен по адресам `ghcr.io/nahashed/proxywatch` и [`docker.io/nahashed/proxywatch`](https://hub.docker.com/r/nahashed/proxywatch).
+Установщик проверяет SHA-256 и подбирает совместимый Xray.
+
+Для OpenWrt 24.10 и 25.12 доступны сборки x86_64, ARM64 и ARMv7 hard-float. [Инструкции для OpenWrt и Docker Compose](https://nahashed.github.io/proxywatch/ru/guide/install.html). Один и тот же образ доступен по адресам `ghcr.io/nahashed/proxywatch` и [`docker.io/nahashed/proxywatch`](https://hub.docker.com/r/nahashed/proxywatch).
 
 ## Что ещё можно сделать
 

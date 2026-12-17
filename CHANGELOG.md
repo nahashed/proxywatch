@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.7.0](https://github.com/nahashed/proxywatch/releases/tag/v1.7.0)
+
+- Run Proxywatch under procd on OpenWrt 24.10 and 25.12 on x86_64, ARM64 and ARMv7 hard-float. The x86_64 Linux archive now ships the init script too.
+- Follow the OpenWrt guide to choose a compatible Xray, keep binaries and history on external storage and preserve settings during firmware upgrades.
+- Reproduce boot, service recovery, WAN loss and LAN authentication tests in QEMU. CI checks procd on each push.
+
 ## [1.6.0](https://github.com/nahashed/proxywatch/releases/tag/v1.6.0)
 
 - See the current route, health check and local listeners first. Open Details for the full status. The menu respects `NO_COLOR`.
@@ -76,7 +82,7 @@
 
 - Install Proxywatch on Linux ARMv7 hard-float with the same command used on ARM64 and x86_64. The installer verifies the matching Xray archive and preserves existing settings.
 - Run Proxywatch and Xray in one unprivileged container. The Compose example keeps data in a volume and publishes no ports.
-- Manage the service through procd on OpenWrt ARM64 and ARMv7 (experimental).
+- Manage the service through procd on OpenWrt ARM64 and ARMv7.
 - GitHub Actions now builds six archives, verifies licenses and checksums, tests port handoff with systemd and prepares a draft release for each version tag.
 
 ## [0.8.0](https://github.com/nahashed/proxywatch/releases/tag/v0.8.0)
