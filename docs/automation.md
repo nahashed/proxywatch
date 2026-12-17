@@ -111,6 +111,16 @@ An agent can combine several Proxywatch tools in one JavaScript function. By def
 
 For a read-only client, set `args` to `["mcp", "--access", "read", "--codemode"]`. Try `search` with `{"query":"history"}` to see the argument schema. Then call `execute` with `{"code":"async () => (await codemode.history({limit:5})).events"}`.
 
+### Troubleshoot an execution
+
+If `error` is `execution_failed`, check `code` and `logs`. For example, `async () => { console.log("start"); await codemode.history({limit:0}); }` returns the following response.
+
+```json
+{"error":"execution_failed","code":"invalid_arguments","tool":"history","logs":["start"]}
+```
+
+Use `search` to check the arguments for `history`. For `unknown_tool`, check the spelling and your access level. For `javascript_exception`, inspect the function and the optional `message` field.
+
 ### Choose the lowest latency while keeping connections open
 
 This example requires `--access control` and a running monitor. Review the code before approving it. Replace the example URL with a target you agree to check through all eligible nodes. Pass the entire function as the `code` string in a single `execute` call.

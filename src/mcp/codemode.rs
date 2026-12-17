@@ -81,6 +81,54 @@ struct Budget {
     size: usize,
     logs: Vec<String>,
     error: Option<&'static str>,
+    failure: Option<Value>,
+}
+
+// The script controls thrown values, including property names. Only echo short
+// plain-text diagnostics, never a stack, arbitrary object, URL or credential.
+fn diagnostic(tool: &str, code: &str, message: &str) -> Value {
+    let mut fields = json!({"code":code});
+    if code == "javascript_exception" {
+        if !message.trim().is_empty()
+            && message.len() <= 256
+            && message
+                .chars()
+                .all(|c| c.is_alphabetic() || " ,!?.".contains(c))
+            && message
+                .split_whitespace()
+                .all(|word| word.chars().count() <= 24)
+            && !sensitive(message)
+        {
+            fields["message"] = json!(message);
+        }
+    } else if !tool.is_empty()
+        && tool.len() <= 40
+        && tool.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !sensitive(tool)
+    {
+        fields["tool"] = json!(tool);
+    }
+    fields
+}
+
+fn sensitive(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "credential",
+        "bearer",
+        "authorization",
+        "cookie",
+        "private",
+        "парол",
+        "секрет",
+        "токен",
+    ]
+    .iter()
+    .any(|key| lower.contains(key))
 }
 
 // Keep timed-out API requests bounded even if the monitor is unresponsive.
@@ -95,17 +143,18 @@ impl Drop for Slot {
 fn invoke(
     paths: Arc<Paths>,
     access: Access,
-    name: String,
+    name: &str,
     input: String,
     deadline: Instant,
 ) -> Result<String, &'static str> {
-    if input.len() > MAX_BYTES || !tools::allowed(access, &name) {
+    if input.len() > MAX_BYTES || !tools::allowed(access, name) {
         return Err("invalid_call");
     }
     let value: Value = serde_json::from_str(&input).map_err(|_| "invalid_arguments")?;
     if !value.is_object() {
         return Err("invalid_arguments");
     }
+    let name = name.to_owned();
     let (send, recv) = mpsc::sync_channel(1);
     ACTIVE
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
@@ -179,9 +228,12 @@ fn execute(
                         b.error = Some("timeout");
                     }
                     if b.error.is_none() {
-                        match invoke(paths.clone(), access, name, input, deadline) {
+                        match invoke(paths.clone(), access, &name, input, deadline) {
                             Ok(v) => return v,
-                            Err(e) => b.error = Some(e),
+                            Err(e) => {
+                                b.error = Some(e);
+                                b.failure = Some(diagnostic(&name, e, ""));
+                            }
                         }
                     }
                     String::from(r#"{"error":"limit"}"#)
@@ -191,9 +243,19 @@ fn execute(
                 .into_iter()
                 .map(|v| v["name"].clone())
                 .collect();
+            let budget = state.clone();
+            let fail = Function::new(
+                ctx.clone(),
+                MutFn::new(move |name: String, code: String, message: String| {
+                    let mut b = budget.borrow_mut();
+                    if b.error.is_none() {
+                        b.failure = Some(diagnostic(&name, &code, &message));
+                    }
+                }),
+            )?;
             let bootstrap: Function = ctx.eval(include_str!("codemode/sandbox.js"))?;
             let promise: Promise =
-                bootstrap.call((Value::Array(names).to_string(), bridge, log, source))?;
+                bootstrap.call((Value::Array(names).to_string(), bridge, log, source, fail))?;
             promise.finish::<String>()
         })
     };
@@ -202,7 +264,7 @@ fn execute(
     let value = reply
         .filter(|s| s.len() <= MAX_BYTES)
         .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    let b = state.borrow();
+    let mut b = state.borrow_mut();
     let outcome = if Instant::now() >= deadline {
         Err("timeout")
     } else if oversized {
@@ -214,7 +276,19 @@ fn execute(
     };
     let result = match &outcome {
         Ok(result) => json!({"result":result,"logs":b.logs}),
-        Err(error) => json!({"error":error,"logs":b.logs}),
+        Err(error) => {
+            let mut fields = b
+                .failure
+                .take()
+                .filter(|v| *error == "execution_failed" || v["code"] == *error)
+                .unwrap_or_default();
+            if *error == "execution_failed" && fields.is_null() {
+                fields = json!({"code":"javascript_exception"});
+            }
+            fields["error"] = json!(error);
+            fields["logs"] = json!(b.logs);
+            fields
+        }
     };
     if result.to_string().len() > MAX_BYTES {
         return Err(json!({"error":"output_limit","logs":[]}));

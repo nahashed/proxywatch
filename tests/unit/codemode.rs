@@ -100,7 +100,7 @@ fn sandbox_is_fresh_has_only_authorized_tools_and_no_host_apis() {
         invoke(
             paths,
             Access::Read,
-            "reload".into(),
+            "reload",
             "{}".into(),
             Instant::now() + TIMEOUT
         )
@@ -167,9 +167,55 @@ fn only_valid_arrows_can_modify_settings_and_errors_do_not_leak_inputs() -> anyh
     .unwrap_err();
     assert_eq!(
         thrown,
-        json!({"error":"execution_failed","logs":["before"]})
+        json!({"error":"execution_failed","code":"javascript_exception","logs":["before"]})
     );
     Ok(())
+}
+
+#[test]
+fn uncaught_errors_report_only_the_final_failure_and_keep_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = path(&dir);
+    let fail = |body: &str| {
+        let source = format!("async()=>{{console.log('before');{body}}}");
+        let err = run(&paths, Access::Read, &source).unwrap_err();
+        assert_eq!(err["error"], "execution_failed");
+        assert_eq!(err["logs"], json!(["before"]));
+        err
+    };
+    let js = fail("throw new Error('No nodes available')");
+    assert_eq!(js["code"], "javascript_exception");
+    assert_eq!(js["message"], "No nodes available");
+    assert_eq!(fail("throw 'Oops'")["message"], "Oops");
+    let tool = fail("await codemode.history({limit:0})");
+    assert_eq!(tool["tool"], "history");
+    assert_eq!(tool["code"], "invalid_arguments");
+    for name in ["nonexistent", "settings_merge"] {
+        let missing = fail(&format!("await codemode.{name}()"));
+        assert_eq!(missing["tool"], name);
+        assert_eq!(missing["code"], "unknown_tool");
+    }
+    let rethrown = fail(
+        "try { await codemode.history({limit:-1}) } catch(e) { e.details.error='canary'; e.message='canary'; throw e }",
+    );
+    assert_eq!(rethrown, tool);
+    let replaced = fail(
+        "try { await codemode.history({limit:-1}) } catch(e) { throw new Error('No nodes available') }",
+    );
+    assert_eq!(replaced, js);
+    for script in [
+        "throw new Error('https://example.invalid/canary')",
+        "throw new Error('password canary')",
+        "throw new Error('token=canary')",
+        "throw { get message() { console.log('canary') }, stack:'canary' }",
+        "throw {details:{error:'canary'},stack:'canary'}",
+        "await codemode['https://example.invalid/canary']()",
+        "Object.prototype.error='canary'; throw new Error('Bearer canary')",
+    ] {
+        let err = fail(script);
+        assert!(!err.to_string().contains("canary"));
+        assert!(err.get("message").is_none());
+    }
 }
 
 #[test]

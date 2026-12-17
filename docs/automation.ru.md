@@ -111,6 +111,16 @@ curl --unix-socket "$sock" -N http://localhost/v1/events
 
 Для чтения задайте в клиенте `args` со значением `["mcp", "--access", "read", "--codemode"]`. Вызовите `search` с `{"query":"history"}`, чтобы узнать схему аргументов. Затем вызовите `execute` с `{"code":"async () => (await codemode.history({limit:5})).events"}`.
 
+### Если вызов завершился ошибкой
+
+При `error: "execution_failed"` проверьте `code` и `logs`. Например, `async () => { console.log("start"); await codemode.history({limit:0}); }` вернёт такой ответ.
+
+```json
+{"error":"execution_failed","code":"invalid_arguments","tool":"history","logs":["start"]}
+```
+
+Вызовите `search`, чтобы проверить аргументы `history`. Если `code` равен `unknown_tool`, проверьте имя и уровень доступа. При `javascript_exception` проверьте функцию и поле `message`, если оно есть.
+
 ### Как выбрать узел с наименьшей задержкой и сохранить соединения
 
 Для примера нужны `--access control` и работающий монитор. Проверьте код перед запуском. Замените адрес из примера на тот, который согласны проверить через все подходящие узлы. Передайте функцию целиком в строке `code` одного вызова `execute`.

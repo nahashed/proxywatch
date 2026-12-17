@@ -143,8 +143,8 @@ fn mcp_codemode_exposes_two_tools_and_uses_read_permissions() -> anyhow::Result<
     );
     assert_eq!(replies[4]["result"]["isError"], true);
     assert_eq!(
-        replies[4]["result"]["structuredContent"]["error"],
-        "execution_failed"
+        replies[4]["result"]["structuredContent"],
+        json!({"error":"execution_failed","code":"unknown_tool","tool":"reload","logs":[]})
     );
     assert!(dir.path().read_dir()?.next().is_none());
     Ok(())
