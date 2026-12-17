@@ -48,6 +48,8 @@ pub(super) fn response(name: &str, source: Value) -> Option<Value> {
                     "schema_version",
                     "configured",
                     "paused",
+                    "internet",
+                    "main_direct",
                     "updated_at",
                     "active_is_preferred",
                     "nodes_total",
@@ -126,6 +128,11 @@ pub(super) fn history(paths: &Paths, limit: u64) -> anyhow::Result<Value> {
                 | "failback"
                 | "outage"
                 | "recovery"
+                | "internet.down"
+                | "internet.up"
+                | "route.direct"
+                | "route.proxy"
+                | "route.blocked"
                 | "nodes"
                 | "service_route"
                 | "subscription_updated"
@@ -137,7 +144,7 @@ pub(super) fn history(paths: &Paths, limit: u64) -> anyhow::Result<Value> {
         ) {
             continue;
         }
-        history.push(json!({"at":event.at,"kind":event.kind,"from":event.from.as_deref().map(alias),"to":event.to.as_deref().map(alias),"available":event.available,"total":event.total,"direct":event.service_direct,"direct_bypass":event.service_direct_bypass}));
+        history.push(json!({"at":event.at,"kind":event.kind,"from":event.from.as_deref().map(alias),"to":event.to.as_deref().map(alias),"available":event.available,"total":event.total,"direct":event.main_direct || event.service_direct,"direct_bypass":event.service_direct_bypass}));
     }
     Ok(json!({"events":history}))
 }

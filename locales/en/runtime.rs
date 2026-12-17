@@ -67,6 +67,7 @@ macro_rules! text {
     (geo_bootstrap) => { "Download the geo files before enabling rules that use them. A proxy-only update requires a running Xray." };
     (invalid_geo_update) => { "Use one source per file (geoip.dat or geosite.dat) and HTTPS URLs without credentials or fragments. HTTP is allowed only on loopback." };
     (geo_update_failed) => { "Could not update geo data. Check the sources, SHA-256 checksums and directory permissions." };
+    (direct_requires_checks) => { "Direct fallback requires at least one internet check URL" };
     (invalid_geo_dir) => { "Choose an absolute path to the folder containing the required geoip.dat or geosite.dat file" };
 
     (routing_blocked) => { "Xray could not start. Proxywatch has paused forwarding and will retry at the next check." };

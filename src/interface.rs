@@ -417,6 +417,7 @@ impl Interface {
                 Some(4) => {
                     if self.checks(&mut settings)? {
                         self.internet_checks(&mut settings)?;
+                        self.direct_fallback(&mut settings)?;
                     }
                 }
                 Some(5) => self.dpi_overview(paths, &settings)?,
@@ -1419,6 +1420,19 @@ impl Interface {
         Ok(true)
     }
 
+    fn direct_fallback(&self, settings: &mut Settings) -> Result<()> {
+        if settings.internet_check_urls.is_empty() {
+            settings.allow_direct = false;
+        } else {
+            self.line(tui!(self.language, main_direct_warning))?;
+            settings.allow_direct = self.confirm(
+                tui!(self.language, main_direct_question),
+                settings.allow_direct,
+            )?;
+        }
+        Ok(())
+    }
+
     fn checks(&self, settings: &mut Settings) -> Result<bool> {
         let mut choices: Vec<_> = PRESETS.iter().map(|(label, _)| *label).collect();
         choices.push(tui!(self.language, custom_url));
@@ -1768,15 +1782,19 @@ impl Interface {
                 display_text(preferred)
             ))?;
         }
-        self.line(&tui!(
-            self.language,
-            active_node,
-            state
-                .active
-                .as_deref()
-                .map(display_text)
-                .unwrap_or_else(|| tui!(self.language, no_active).into())
-        ))?;
+        if running && state.main_direct {
+            self.line(tui!(self.language, main_direct_active))?;
+        } else {
+            self.line(&tui!(
+                self.language,
+                active_node,
+                state
+                    .active
+                    .as_deref()
+                    .map(display_text)
+                    .unwrap_or_else(|| tui!(self.language, no_active).into())
+            ))?;
+        }
         self.line(&tui!(
             self.language,
             check_result,

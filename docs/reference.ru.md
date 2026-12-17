@@ -26,6 +26,7 @@
   "balance": {"mode": "off", "max_nodes": 2},
   "fixed_node": null, "excluded_nodes": [], "drain_seconds": 600, "connection_pacing": null,
   "tun": null, "direct_bypass": null, "node_bypass": {},
+  "allow_direct": false,
   "routing": {"default": "proxy", "direct": [], "proxy": [], "block": []},
   "services": [], "geo_dir": null, "geo_update": null,
   "check_url": "https://telegram.org/", "control_url": "https://www.gstatic.com/generate_204",
@@ -41,6 +42,7 @@
 ```
 
 - **Проверка интернета.** В `internet_check_urls` можно задать до четырёх адресов HTTP(S). Пустой список отключает проверку. В статусе CLI и API поле `internet` принимает `true`, если есть успешный прямой запрос, `false`, если ни один запрос не прошёл, и `null`, если проверка не требовалась. См. [проверки](checks.ru.md).
+- **Прямой резерв.** На верхнем уровне `allow_direct` по умолчанию равно `false`. Для включения заполните `internet_check_urls`. В статусе CLI и API поле `main_direct` равно `true`, только пока основные порты используют прямой резерв. Состояние узлов остаётся `outage`. Подробнее в [руководстве по маршрутизации](routing.ru.md).
 - **Совместимость.** Пропущенные поля получают значения по умолчанию. Proxywatch читает устаревший режим `"per-node"` как `"single"` и при следующем сохранении записывает `"single"`. Все узлы обслуживает один процесс Xray.
 - **Источники.** Доступны форматы `auto`, `mihomo`, `xray-json` и `links`. При наличии основного URL можно добавить до восьми резервных. Маршрут обновления выбирают из `auto`, `proxy` и `direct`. HWID принимает логическое значение или заданный идентификатор. Для передачи HWID и для URL резолвера `resolve_doh` нужен HTTPS. В `manual_links` и подписках со ссылками можно использовать [SOCKS5 и HTTP в качестве узлов](subscriptions.ru.md#socks5-и-http-в-качестве-узлов) с явным портом.
 - **Экспериментальные узлы на основе интерфейса.** Ссылка `interface://интерфейс#Название` доступна только в `manual_links`. Нужны Linux, существующий интерфейс при сохранении и Xray 26.11.9 или новее при запуске. См. [сетевые интерфейсы](interfaces.ru.md).
@@ -81,6 +83,7 @@
 ```json
 {
   "schema_version": 1, "configured": false, "paused": false,
+  "main_direct": false,
   "status": "unknown", "updated_at": 0, "active_is_preferred": null,
   "services": [], "active_sessions": [], "failure_stage": [], "internet": null, "node_traffic": [],
   "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,

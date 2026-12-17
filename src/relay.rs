@@ -66,6 +66,15 @@ impl Drain {
 }
 
 impl Retired {
+    // Direct streams do not own a node process or share its drain deadline.
+    // Xray keeps their selected outbound until each stream closes.
+    pub fn finish(self) {
+        if !self.clients.is_closed() {
+            self.runtime
+                .spawn(async move { self.clients.closed().await });
+        }
+    }
+
     pub fn drain(self, engine: impl Send + 'static, timeout: Duration) -> Option<Drain> {
         if timeout.is_zero() || self.clients.is_closed() {
             return None;
@@ -269,6 +278,15 @@ impl Relay {
 
     pub fn set(&self, route: Option<Route>) -> Result<Option<Retired>> {
         self.set_named(route, "", None, BTreeMap::new())
+    }
+
+    pub fn attach_direct(&self, route: Route) -> Result<()> {
+        // Keep existing leases on repeated outage checks. Dedicated service
+        // ports stay detached until a node is selected again.
+        if self.route.borrow().is_none() {
+            self.set(Some(route))?;
+        }
+        Ok(())
     }
 
     pub fn update_pacing(&self, pacing: Option<ConnectionPacing>) {

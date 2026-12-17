@@ -161,7 +161,9 @@ pub(crate) fn node_line(words: &AlertText, event: &Event, name: &str, available:
 }
 
 fn node_details(words: &AlertText, event: &Event, sections: &mut Vec<Vec<Line>>) {
-    let route = if event.kind == "outage" {
+    let route = if event.main_direct {
+        words.direct.into()
+    } else if event.kind == "outage" {
         words.stopped.into()
     } else {
         match (&event.from, &event.to) {
@@ -252,6 +254,9 @@ pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
         "internet.up" => words.internet_up,
         "outage" => words.outage,
         "recovery" => words.recovery,
+        "route.direct" => words.main_direct,
+        "route.proxy" => words.main_proxy,
+        "route.blocked" => words.main_blocked,
         "update_available" => words.update_available,
         "service_route" => words.service_route,
         "subscription_expiring" => words.subscription_expiring,

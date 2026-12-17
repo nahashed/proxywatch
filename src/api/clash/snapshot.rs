@@ -175,7 +175,14 @@ impl View {
             .collect();
         // Keep a selector so a manual pin can suspend automatic balancing.
         let mut group = selector("Main", &main, &candidates);
-        group["balance"] = if state.paused || settings.fixed_node.is_some() {
+        if state.main_direct {
+            self.proxies.insert(
+                "DIRECT".into(),
+                json!({"name":"DIRECT","type":"Direct","alive":true,"history":[],"extra":{}}),
+            );
+            group["now"] = json!("DIRECT");
+        }
+        group["balance"] = if state.main_direct || state.paused || settings.fixed_node.is_some() {
             json!({"mode":"off"})
         } else {
             json!(settings.balance)

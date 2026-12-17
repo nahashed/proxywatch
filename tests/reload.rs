@@ -11,7 +11,11 @@ use std::{
     net::{TcpListener, TcpStream},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -65,6 +69,13 @@ fn marked_origin(marker: &'static str) -> Result<(String, mpsc::Sender<()>)> {
 }
 
 fn serve_origin(listener: TcpListener, marker: &'static str) -> Result<(String, mpsc::Sender<()>)> {
+    switchable_origin(listener, marker, Arc::new(AtomicBool::new(true)))
+}
+fn switchable_origin(
+    listener: TcpListener,
+    marker: &'static str,
+    online: Arc<AtomicBool>,
+) -> Result<(String, mpsc::Sender<()>)> {
     let url = format!("http://{}/check", listener.local_addr()?);
     listener.set_nonblocking(true)?;
     let (tx, rx) = mpsc::channel();
@@ -81,6 +92,10 @@ fn serve_origin(listener: TcpListener, marker: &'static str) -> Result<(String, 
                         if line.is_empty() {
                             break;
                         }
+                    }
+                    if !online.load(Ordering::Relaxed) {
+                        stream.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+                        continue;
                     }
                     if hold {
                         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx")?;
@@ -914,3 +929,73 @@ fn clash_switches_through_the_monitor_and_keeps_an_open_tunnel() -> Result<()> {
 
 #[path = "support/proxy_nodes.rs"]
 mod proxy_nodes;
+
+#[test]
+fn a_live_main_port_falls_back_only_with_internet_and_keeps_direct_streams() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let launch = LAUNCH.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let online = Arc::new(AtomicBool::new(true));
+    let healthy = Arc::new(AtomicBool::new(true));
+    let (url, _direct) =
+        switchable_origin(TcpListener::bind("127.0.0.1:0")?, "direct", online.clone())?;
+    let (edge_url, _proxy) =
+        switchable_origin(TcpListener::bind("127.0.0.1:0")?, "proxy", healthy.clone())?;
+    let (_edge, link) = edge_to(&binary, Some(&edge_url))?;
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    // The destination port rule wins over direct. The address exception
+    // permits our loopback fixture through the outbound's private IP guard.
+    let settings = json!({
+        "manual_links":[link], "xray_binary":binary, "http_port":port, "socks_port":null,
+        "check_url":url, "control_url":url, "internet_check_urls":[url],
+        "interval_seconds":1, "timeout_seconds":1, "failure_threshold":1,
+        "drain_seconds":0, "freeze_backoff_seconds":[], "allow_direct":true,
+        "routing":{"direct":["127.0.0.1/32"],"proxy":["port:1-65535"]}
+    });
+    fs::write(path.join("settings.json"), settings.to_string())?;
+    let _monitor = Process(cli(path, "run").stdout(Stdio::null()).spawn()?);
+    let api = Client::builder()
+        .no_proxy()
+        .unix_socket(path.join("api.sock"))
+        .timeout(WAIT)
+        .build()?;
+    let route = |direct: bool, internet: Value| {
+        wait(|| {
+            api.get("http://localhost/v1/status")
+                .send()
+                .and_then(|r| r.json::<Value>())
+                .is_ok_and(|s| {
+                    s["main_direct"] == direct
+                        && s["internet"] == internet
+                        && (s["status"] == "healthy" || s["status"] == "outage")
+                })
+        })
+    };
+    let front = Client::builder()
+        .proxy(Proxy::all(format!("http://127.0.0.1:{port}"))?)
+        .timeout(Duration::from_secs(2))
+        .build()?;
+    route(false, Value::Null)?;
+    drop(launch);
+    assert_eq!(front.get(&url).send()?.headers()["X-Edge"], "proxy");
+    healthy.store(false, Ordering::Relaxed);
+    route(true, json!(true))?;
+    assert_eq!(front.get(&url).send()?.headers()["X-Edge"], "direct");
+    let (mut client, mut peer) = tunnel(port)?;
+    healthy.store(true, Ordering::Relaxed);
+    route(false, Value::Null)?;
+    assert_eq!(front.get(&url).send()?.headers()["X-Edge"], "proxy");
+    client.write_all(b"b")?;
+    let mut buf = [0];
+    peer.read_exact(&mut buf)?;
+    assert_eq!(buf, *b"b");
+    healthy.store(false, Ordering::Relaxed);
+    route(true, json!(true))?;
+    online.store(false, Ordering::Relaxed);
+    route(false, json!(false))?;
+    assert!(front.get(&url).send().is_err());
+    Ok(())
+}

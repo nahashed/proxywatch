@@ -51,9 +51,22 @@ Proxywatch ranks eligible nodes by their latest successful latency and checks po
 
 The active node in status is still the primary for failover and diagnostics. Connection pacing applies at admission using the primary's profile. See `GET /v1/nodes` for live session and traffic counters per node.
 
+## Direct fallback on the main ports
+
+If keeping applications online matters more than hiding your address, open **Settings → Checks and intervals**. Add at least one [internet check](checks.md) and enable direct fallback. **Destinations will see the server’s public IP address.** To configure this in JSON, replace the example URL with a reachable endpoint you trust.
+
+```sh
+printf '%s\n' '{"internet_check_urls":["https://example.org/"],"allow_direct":true}' | pwch configure --stdin --merge
+pwch reload
+```
+
+If all eligible nodes fail and a direct internet check succeeds, new connections on the same HTTP, SOCKS5 and mixed ports use the direct exit. This includes traffic normally sent through the main proxy by `routing.proxy`. Blocks and private address restrictions still apply. A pin or a pause prevents fallback. It does not enable direct access for TUN or independent services.
+
+If internet checks fail, Proxywatch stops forwarding. Once a node recovers, new connections use the proxy again. Already established direct streams can finish, even when `drain_seconds` is zero. Set the top-level `allow_direct` to `false` to disable this behavior.
+
 ## Routing and services
 
-Open **Settings → Routing and services**. By default, all client connections use the main proxy. If the shared Xray cannot start, forwarding stops to keep the rules in force. **If the main route has no working nodes, forwarding also stops for direct destinations and services.**
+Open **Settings → Routing and services**. By default, all client connections use the main proxy. If the shared Xray cannot start, forwarding stops to keep the rules in force. By default, losing every eligible node also stops forwarding to direct destinations and services.
 
 For example, an app can use one proxy port to reach a private API directly, block telemetry and reach OpenAI through a separately checked node. Save the following example as `changes.json`, substitute your destinations and run `proxywatch configure --stdin --merge < changes.json`. This replaces the listed rule arrays and services. Run `pwch reload` to apply the rules.
 

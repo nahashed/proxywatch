@@ -8,6 +8,8 @@ In **Settings → Notifications**, choose periodic summaries or delivery only wh
 
 For a summary every half hour, use `proxywatch configure --stdin --merge` with `{"notification_mode":"summary","notification_interval_seconds":1800}`. Use `"changes"` to send only when something changes.
 
+A change to the main direct fallback emits `route.direct` when it starts, `route.proxy` when a node recovers or `route.blocked` when forwarding stops. Summaries show the current route. Telegram still requires a working proxy. Configure SMTP for delivery during an outage.
+
 ## Webhooks
 
 Replace the address and secret in this example for `configure --stdin --merge`, then run `pwch reload`.

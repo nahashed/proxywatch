@@ -347,6 +347,9 @@ macro_rules! tui_en {
     (starting) => { "starting" };
     (healthy) => { "healthy" };
     (degraded) => { "health checks failing" };
+    (main_direct_warning) => { "A direct connection exposes the server’s IP address to destinations. Pinning a node or pausing switching disables this fallback." };
+    (main_direct_question) => { "Allow direct connections on the main proxy ports if all nodes fail and internet access is confirmed?" };
+    (main_direct_active) => { "Main route · direct connection" };
     (outage) => { "all nodes down" };
     (stopped) => { "stopped" };
     (unknown) => { "unknown" };

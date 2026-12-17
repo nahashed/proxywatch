@@ -130,6 +130,14 @@ impl Single {
         inventory: &[Node],
         state: &State,
     ) -> Result<()> {
+        if state.active.is_none() && settings.allow_direct {
+            if state.main_direct {
+                return self.select_direct();
+            }
+            self.select(None)?;
+            self.balanced = None;
+            return Ok(());
+        }
         let config = settings.balance;
         // Disabling the feature is a routing reload. Pins are already in
         // effect before the round, including a pause on the same primary.

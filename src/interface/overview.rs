@@ -78,7 +78,11 @@ fn rows(
     };
     let mut lines = vec![
         compact(&heading),
-        compact(&tui!(lang, active_node, active)),
+        if running && state.main_direct {
+            compact(tui!(lang, main_direct_active))
+        } else {
+            compact(&tui!(lang, active_node, active))
+        },
         compact(&check),
     ];
     let (address, ports) = listeners.unwrap_or((settings.listen_address, settings.ports()));

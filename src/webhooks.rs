@@ -19,6 +19,9 @@ const EVENTS: &[&str] = &[
     "route.failback",
     "route.outage",
     "route.recovered",
+    "route.direct",
+    "route.proxy",
+    "route.blocked",
     "internet.down",
     "internet.up",
     "node.up",
@@ -135,6 +138,9 @@ pub fn from_history(settings: &Settings, entry: &Event) -> Vec<Value> {
                 kind,
                 json!({"from":from,"to":to,"available":entry.available,"total":entry.total}),
             );
+        }
+        kind @ ("route.direct" | "route.proxy" | "route.blocked") => {
+            emit(kind, json!({"direct":entry.main_direct, "to":to}));
         }
         "update_available" => {
             if let Some(tag) = entry

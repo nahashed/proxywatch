@@ -114,7 +114,7 @@ impl Sessions {
         registry.clients.insert(
             id,
             Client {
-                node: Some(name.to_owned()),
+                node: (!name.is_empty()).then(|| name.to_owned()),
                 service: None,
                 socket: None,
                 deadline,

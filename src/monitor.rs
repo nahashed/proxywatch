@@ -1,4 +1,5 @@
 mod control;
+mod direct;
 mod internet;
 mod paths;
 use crate::webhooks;
@@ -560,6 +561,7 @@ fn node_summary(state: &State, at: u64) -> Event {
     changes.sort_by_key(|(_, available)| *available);
     Event {
         kind: "snapshot".into(),
+        main_direct: state.main_direct,
         at,
         active: state.active.clone(),
         active_probe: state.last_probe,
@@ -864,6 +866,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     let mut notifications =
         NotificationSchedule::restore(&settings, &mut state, started, timestamp);
     state.status = "starting".into();
+    state.main_direct = false;
     state.started_at = timestamp;
     state.updated_at = timestamp;
     state.paused = false;
@@ -910,6 +913,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             state.last_probe = Some(false);
             state.active = None;
             state.status = "degraded".into();
+            state.main_direct = false;
             state.updated_at = now()?;
             checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
             continue;
@@ -1018,6 +1022,15 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 }
                 Action::Refresh => refresh = Instant::now(),
                 Action::Rescan => {
+                    if state.main_direct
+                        && settings.fixed_node.is_some()
+                        && let Some(process) = &pool.single
+                    {
+                        if process.select(None).is_err() {
+                            restart!();
+                        }
+                        relay.set(None)?;
+                    }
                     // Detach before the pin filters the previous node from the round.
                     // Each client already has the deadline chosen by the caller.
                     if let Some(pin) = settings.fixed_node.as_ref()
@@ -1170,6 +1183,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 }
             }
             systemd.progress();
+            let mut from_direct = state.main_direct;
             let mut api_failure = false;
             let checked = Round {
                 balanced: single.map(|p| p.balanced_nodes()).unwrap_or_default(),
@@ -1209,7 +1223,11 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                             .map(|process| process.service_ports.clone())
                             .unwrap_or_default(),
                     )?;
-                    if let (Some(current), Some(retired)) = (previous, retired)
+                    if std::mem::take(&mut from_direct) {
+                        if let Some(retired) = retired {
+                            retired.finish();
+                        }
+                    } else if let (Some(current), Some(retired)) = (previous, retired)
                         && let Some(task) = retired
                             .drain(current.engine, Duration::from_secs(settings.drain_seconds))
                     {
@@ -1223,6 +1241,10 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 restart!();
             }
             let full = checked?;
+            let was_direct = state.main_direct;
+            state.main_direct = !stop.load(Ordering::Relaxed)
+                && pool.single.is_some()
+                && direct::allowed(effective, &state);
             if let Some(process) = pool.single.as_mut()
                 && process.balance(effective, nodes, &state).is_err()
             {
@@ -1230,9 +1252,12 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             }
             let single = pool.single.as_ref();
             systemd.progress();
-            if active.is_none() {
+            if let Some(process) = single.filter(|_| state.main_direct) {
+                relay.attach_direct(process.route())?;
+            } else if active.is_none() {
                 relay.set(None)?;
             }
+            direct::record_transition(&mut state, was_direct, now()?);
             reset_services |=
                 previous_node.as_ref() != active.as_ref().map(|current| &current.node);
             let traffic = single.and_then(|p| p.stats().ok()).unwrap_or_default();
@@ -1397,6 +1422,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     drop(draining);
     state.active_sessions.clear();
     state.status = "stopped".into();
+    state.main_direct = false;
     state.paused = false;
     state.updated_at = now()?;
     let stopping = webhooks::event(

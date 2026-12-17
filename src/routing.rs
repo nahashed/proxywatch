@@ -278,6 +278,10 @@ pub(crate) fn validate_pins(settings: &Settings) -> Result<()> {
 }
 
 pub fn validate(settings: &Settings) -> Result<()> {
+    ensure!(
+        !settings.allow_direct || !settings.internet_check_urls.is_empty(),
+        message!(direct_requires_checks)
+    );
     if let Some(exit) = &settings.direct_bypass {
         exit.validate(settings)?;
     }
@@ -397,7 +401,8 @@ pub(crate) fn configure(
     };
     default["ruleTag"] = json!("main");
     rules.push(default);
-    let plain = routing.default == DefaultRoute::Direct
+    let plain = settings.allow_direct
+        || routing.default == DefaultRoute::Direct
         || !routing.direct.is_empty()
         || settings.services.iter().any(|s| s.allow_direct);
     if plain || settings.direct_bypass.is_some() {

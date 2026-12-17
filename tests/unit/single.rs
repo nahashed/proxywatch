@@ -349,7 +349,69 @@ fn xray_hot_updates_keep_live_tunnels_and_send_udp_through_mixed() -> Result<()>
     assert!(!Path::new(&path).exists());
     relay.set(None)?;
     balance_tests::check_balance(&paths, &settings, &nodes, &listeners, &relay, front)?;
+    check_main_direct(&paths, &settings, &nodes, &listeners, &relay, front)?;
     check_routing(&paths, &mut settings, &nodes, &listeners, &relay, front)?;
+    Ok(())
+}
+
+fn check_main_direct(
+    paths: &Paths,
+    base: &Settings,
+    nodes: &[Node],
+    listeners: &[TcpListener],
+    relay: &Relay,
+    front: SocketAddr,
+) -> Result<()> {
+    use crate::storage::State;
+    relay.set(None)?;
+    let mut settings = base.clone();
+    settings.allow_direct = true;
+    settings.internet_check_urls = vec!["https://example.invalid/".into()];
+    settings.drain_seconds = 0;
+    let local = TcpListener::bind((LOCAL, 0))?;
+    let denied = TcpListener::bind((LOCAL, 0))?;
+    let target = local.local_addr()?.to_string();
+    let mut engine = Single::start(paths, &settings, nodes)?;
+    let before = engine.pid();
+    let mut state = State {
+        main_direct: true,
+        internet: Some(true),
+        ..Default::default()
+    };
+    engine.balance(&settings, nodes, &state)?;
+    relay.attach_direct(engine.route())?;
+    let forbidden = |listener: &TcpListener| -> Result<()> {
+        listener.set_nonblocking(true)?;
+        let _client = request(front, &listener.local_addr()?.to_string())?;
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        Ok(())
+    };
+    forbidden(&local)?;
+    // Give only this test network a private destination exception. A proxy
+    // rule has higher priority, so it still uses the main balancer.
+    settings.routing.direct = vec!["127.0.0.1/32".into()];
+    settings.routing.proxy = vec![format!("port:{}", local.local_addr()?.port())];
+    settings.routing.block = vec![format!("port:{}", denied.local_addr()?.port())];
+    settings.balance.mode = balance::Mode::Random;
+    engine.reconfigure(&settings, nodes, None)?;
+    engine.balance(&settings, nodes, &state)?;
+    forbidden(&denied)?;
+    let (mut client, mut origin) = tunnel_to(front, &target, &local)?;
+    engine.balance(&settings, nodes, &state)?;
+    relay.attach_direct(engine.route())?;
+    engine.select(Some(&nodes[0]))?;
+    relay.set(Some(engine.route()))?.unwrap().finish();
+    tunnel_to(front, &target, &listeners[0])?;
+    client.write_all(b"z")?;
+    assert_eq!(read::<1>(&mut origin)?, *b"z");
+    assert_eq!(engine.pid(), before);
+    engine.select(None)?;
+    state.main_direct = false;
+    state.internet = Some(false);
+    engine.balance(&settings, nodes, &state)?;
+    forbidden(&local)?;
+    relay.set(None)?;
     Ok(())
 }
 

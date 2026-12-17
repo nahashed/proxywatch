@@ -26,6 +26,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
   "balance": {"mode": "off", "max_nodes": 2},
   "fixed_node": null, "excluded_nodes": [], "drain_seconds": 600, "connection_pacing": null,
   "tun": null, "direct_bypass": null, "node_bypass": {},
+  "allow_direct": false,
   "routing": {"default": "proxy", "direct": [], "proxy": [], "block": []},
   "services": [], "geo_dir": null, "geo_update": null,
   "check_url": "https://telegram.org/", "control_url": "https://www.gstatic.com/generate_204",
@@ -41,6 +42,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 ```
 
 - **Internet check.** `internet_check_urls` accepts up to four HTTP(S) URLs. An empty list disables it. In CLI and API status, `internet` is `true` if a direct check succeeded, `false` if all failed and `null` if no direct check was needed. See [Health checks](checks.md).
+- **Main direct fallback.** The top-level `allow_direct` defaults to `false`. Enabling it requires a nonempty `internet_check_urls`. The CLI and API report `main_direct: true` only while the main proxy ports use the direct fallback. Node status stays `outage`. See [routing](routing.md).
 - **Compatibility.** Missing fields take defaults. Proxywatch reads legacy `"per-node"` as `"single"` and writes `"single"` on the next save. The only engine uses one shared Xray.
 - **Sources.** Formats are `auto`, `mihomo`, `xray-json` and `links`. Up to eight fallback URLs require a primary URL. Refresh routes are `auto`, `proxy` and `direct`. HWID accepts a boolean or a custom ID and requires HTTPS when enabled. `resolve_doh` accepts an HTTPS URL. `manual_links` and link subscriptions accept [SOCKS5 and HTTP upstream proxies](subscriptions.md#socks5-and-http-upstream-proxies) with explicit ports.
 - **Experimental interface nodes.** Use `interface://device#Name` in `manual_links` only. Requires Linux, an existing interface when saving, and Xray 26.11.9 or later when running. See [interface nodes](interfaces.md).
@@ -79,6 +81,7 @@ The CLI reads the latest saved snapshot even when the daemon is offline. If the 
 ```json
 {
   "schema_version": 1, "configured": false, "paused": false,
+  "main_direct": false,
   "status": "unknown", "updated_at": 0, "active_is_preferred": null,
   "services": [], "active_sessions": [], "failure_stage": [], "internet": null, "node_traffic": [],
   "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,

@@ -363,7 +363,7 @@ impl Single {
             }
             None => "block".to_owned(),
         };
-        self.override_route("main", tag)
+        self.select_main(tag)
     }
 
     pub fn select_service(

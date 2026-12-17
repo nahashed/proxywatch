@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Dispatch {
     rules: Vec<Value>,
+    allow_direct: bool,
+    tun: bool,
     balancers: Vec<Value>,
     exits: BTreeMap<String, Value>,
 }
@@ -37,6 +39,8 @@ impl Dispatch {
         }
         let mut prepared = Self {
             rules,
+            allow_direct: settings.allow_direct,
+            tun: settings.tun.is_some(),
             balancers,
             exits: BTreeMap::new(),
         };
@@ -91,8 +95,46 @@ impl Single {
         Ok(())
     }
 
+    pub(super) fn select_main(&self, tag: String) -> Result<()> {
+        // The main balancer also serves TUN. When entering fallback, install
+        // the TUN block before overriding the balancer. Reverse this atomically
+        // on recovery, with block-only defaults while restoring overrides.
+        if self.dispatch.tun && self.dispatch.allow_direct {
+            let direct = self.dispatch.tag("direct");
+            let mut selected = self.selected.lock().unwrap();
+            if (tag == direct) != (selected.get("main") == Some(&direct)) {
+                selected.insert("main".into(), tag);
+                drop(selected);
+                return self.restore_rules();
+            }
+        }
+        self.override_route("main", tag)
+    }
+
+    pub(super) fn select_direct(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.dispatch.allow_direct,
+            crate::runtime_text::message!(direct_requires_checks)
+        );
+        // A service may still point at an earlier node between probe rounds.
+        for &index in self.services.keys() {
+            self.select_service(index, None, false, false)?;
+        }
+        self.balanced = None;
+        self.select_main(self.dispatch.tag("direct"))
+    }
+
     pub(super) fn restore_rules(&self) -> Result<()> {
         let mut routing = self.dispatch.routing(&self.registry);
+        if self.dispatch.tun
+            && self.dispatch.allow_direct
+            && self.selected.lock().unwrap().get("main") == Some(&self.dispatch.tag("direct"))
+        {
+            routing["rules"].as_array_mut().unwrap().insert(
+                0,
+                json!({"type":"field","inboundTag":["tun"],"outboundTag":"block"}),
+            );
+        }
         if let Some(pool) = &self.balanced {
             pool.apply(&mut routing)?;
         }

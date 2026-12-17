@@ -219,6 +219,7 @@ pub struct Settings {
     pub engine_mode: EngineMode,
     pub tun: Option<crate::tun::Tun>,
     pub direct_bypass: Option<crate::routing::DirectBypass>,
+    pub allow_direct: bool,
     pub routing: crate::routing::Routing,
     pub services: Vec<crate::routing::Service>,
     pub geo_dir: Option<String>,
@@ -283,6 +284,7 @@ impl Default for Settings {
             engine_mode: EngineMode::default(),
             tun: None,
             direct_bypass: None,
+            allow_direct: false,
             routing: crate::routing::Routing::default(),
             services: Vec::new(),
             geo_dir: None,
@@ -548,6 +550,8 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub main_direct: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub service_direct: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub service_was_direct: bool,
@@ -601,6 +605,7 @@ pub struct State {
     #[serde(skip)]
     pub pacing: crate::relay::PacingStats,
     pub paused: bool,
+    pub main_direct: bool,
     pub webhooks: crate::webhooks::Queue,
     pub endpoints: Vec<serde_json::Value>,
     pub services: BTreeMap<String, ServiceState>,
