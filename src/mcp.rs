@@ -1,4 +1,5 @@
 // MCP 2026-07-28 over stdio, with the 2025-11-25 handshake for older clients.
+#[cfg(feature = "codemode")]
 mod codemode;
 mod tools;
 mod views;
@@ -83,6 +84,7 @@ impl Pending {
 }
 
 struct Server {
+    #[cfg(feature = "codemode")]
     code_only: bool,
     paths: Arc<Paths>,
     access: Access,
@@ -169,15 +171,28 @@ impl Server {
                 if params.get("cursor").is_some() {
                     return invalid();
                 }
-                json!({"tools":codemode::list(self.access,self.code_only)})
+                #[cfg(feature = "codemode")]
+                let entries = codemode::list(self.access, self.code_only);
+                #[cfg(not(feature = "codemode"))]
+                let entries = tools::list(self.access);
+                json!({"tools":entries})
             }
             "tools/call" => {
-                let Some(name) = params["name"]
-                    .as_str()
-                    .filter(|n| codemode::allowed(self.access, self.code_only, n))
-                else {
+                let Some(name) = params["name"].as_str() else {
                     return invalid();
                 };
+                #[cfg(feature = "codemode")]
+                let allowed = codemode::allowed(self.access, self.code_only, name);
+                #[cfg(not(feature = "codemode"))]
+                let allowed = match name {
+                    "search" | "execute" => {
+                        return Some(error(id, -32602, message!(mcp_codemode_unavailable)));
+                    }
+                    _ => tools::allowed(self.access, name),
+                };
+                if !allowed {
+                    return invalid();
+                }
                 let arguments = params
                     .get("arguments")
                     .cloned()
@@ -204,7 +219,10 @@ impl Server {
         let task_id = id.clone();
         if thread::Builder::new()
             .spawn(move || {
+                #[cfg(feature = "codemode")]
                 let value = result(codemode::call(paths, access, &name, args));
+                #[cfg(not(feature = "codemode"))]
+                let value = result(tools::call(&paths, access, &name, args));
                 let mut pending = pending.lock().unwrap();
                 if pending.calls.remove(&key) == Some(true) {
                     let _ = write(&response(&task_id, value, modern));
@@ -220,7 +238,12 @@ impl Server {
 }
 
 pub fn run(paths: Paths, access: Access, code_only: bool) -> Result<()> {
+    anyhow::ensure!(
+        !code_only || cfg!(feature = "codemode"),
+        message!(mcp_codemode_unavailable)
+    );
     let mut server = Server {
+        #[cfg(feature = "codemode")]
         code_only,
         paths: Arc::new(paths),
         access,

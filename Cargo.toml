@@ -6,6 +6,10 @@ license = "AGPL-3.0-only"
 description = "Local HTTP and SOCKS5 proxy with subscriptions, node links, and automatic failover"
 repository = "https://github.com/nahashed/proxywatch"
 
+[features]
+default = ["codemode"]
+codemode = ["dep:rquickjs"]
+
 [dependencies]
 anyhow = "1"
 bytes = "1"
@@ -37,12 +41,10 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
 uuid = "1"
 zeroize = "1"
-
-rquickjs = "0.15"
-
+rquickjs = { version = "0.15", optional = true }
 
 [target.'cfg(any(target_arch = "arm", target_os = "android"))'.dependencies]
-rquickjs = { version = "0.15", features = ["bindgen"] }
+rquickjs = { version = "0.15", optional = true, features = ["bindgen"] }
 
 [dev-dependencies]
 rcgen = "0.14"

@@ -77,8 +77,14 @@ fn template(command: &str) -> String {
     help
 }
 
+const CLI_VERSION: &str = if cfg!(feature = "codemode") {
+    env!("CARGO_PKG_VERSION")
+} else {
+    concat!(env!("CARGO_PKG_VERSION"), " (lite)")
+};
+
 #[derive(Parser)]
-#[command(version, about = text().about, help_template = template(""),
+#[command(version = CLI_VERSION, about = text().about, help_template = template(""),
     disable_help_flag = true, disable_version_flag = true, disable_help_subcommand = true)]
 struct Arguments {
     #[arg(long, global = true, value_name = text().directory_value, help = text().directory)]
@@ -145,7 +151,7 @@ enum Command {
     Mcp {
         #[arg(long, value_enum, default_value = "control", hide_default_value = true, hide_possible_values = true, value_name = "read|control|admin", help = text().access)]
         access: mcp::Access,
-        #[arg(long,help=text().codemode)]
+        #[arg(long, hide = !cfg!(feature = "codemode"), help = text().codemode)]
         codemode: bool,
     },
     #[command(about = text().events, help_template = template("events"))]

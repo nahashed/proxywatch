@@ -4,6 +4,7 @@ use std::fs;
 
 fn server(paths: Paths, access: Access) -> Server {
     Server {
+        #[cfg(feature = "codemode")]
         code_only: false,
         paths: Arc::new(paths),
         access,
@@ -225,5 +226,23 @@ fn cancellation_suppresses_the_reply_without_freeing_the_running_slot() -> Resul
     state.calls.clear();
     state.count = 120;
     assert!(!state.reserve("6".into()));
+    Ok(())
+}
+
+#[cfg(not(feature = "codemode"))]
+#[test]
+fn lite_rejects_code_tools_even_for_admin() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut server = server(Paths::resolve(Some(dir.path().to_owned()))?, Access::Admin);
+    for name in ["search", "execute"] {
+        let mut request = modern("tools/call");
+        request["params"]["name"] = json!(name);
+        let reply = server.dispatch(request).unwrap();
+        assert_eq!(reply["error"]["code"], -32602);
+        assert_eq!(
+            reply["error"]["message"],
+            message!(mcp_codemode_unavailable)
+        );
+    }
     Ok(())
 }
