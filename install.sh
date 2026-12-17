@@ -9,6 +9,11 @@ if [[ -x /system/bin/linker64 && ${PREFIX:-} == /* && -x $PREFIX/bin/bash ]]; th
     export PATH="$PREFIX/bin:/system/bin"
 else
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    # Some firmware provides uname only through Entware. Trust /opt for
+    # discovery only when the installer itself is running under its Bash.
+    if [[ $BASH -ef /opt/bin/bash && -x /opt/bin/opkg && -f /opt/etc/entware_release ]]; then
+        export PATH=/opt/sbin:/opt/bin:$PATH
+    fi
     if [[ $(uname -s) == Darwin ]]; then platform=macos; fi
 fi
 unset TAR_OPTIONS UNZIP UNZIPOPT

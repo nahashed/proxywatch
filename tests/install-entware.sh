@@ -36,7 +36,18 @@ exec qemu-mipsel -cpu 24Kc /opt/sbin/xray "$@"
 XR
 chmod 755 /opt/bin/xray-emulated
 export PATH=/opt/sbin:/opt/bin:$PATH HOME=/opt/etc/proxywatch TMPDIR=/opt/tmp
-sed 's/^host_arch=.*/host_arch=mips/' /installer > /opt/install.sh
+# Exercise actual platform detection on firmware without a system uname.
+cp /bin/bash /opt/bin/bash
+mv "$(command -v uname)" /opt/uname.original
+cat >/opt/bin/uname <<'UNAME'
+#!/bin/sh
+case "$1" in
+    -s) echo Linux ;;
+    -m) echo mips ;;
+    *) exec /opt/uname.original "$@" ;;
+esac
+UNAME
+chmod 755 /opt/bin/uname
 cd /release
 set -- proxywatch-*-linux-mipsel.tar.gz
 grep -Fxq "$(sha256sum "$1")" SHA256SUMS
@@ -51,7 +62,7 @@ sed -i 's|= "\$binary --directory|= "qemu-mipsel -cpu 24Kc $binary --directory|'
 # /proc exposes the host emulator for a supervised guest.
 sed -i 's|= "$binary" ]|= "$(readlink -f "$(command -v qemu-mipsel)")" ]|' "$name/deploy/entware/S95proxywatch"
 pack() { tar czf "$name.tar.gz" "$name";sha256sum "$name.tar.gz" > SHA256SUMS; }
-installer() { bash /opt/install.sh --from "$PWD" --version "$version" --non-interactive; }
+installer() { PATH=/usr/bin:/bin /opt/bin/bash /installer --from "$PWD" --version "$version" --non-interactive; }
 pack
 cp /opt/bin/opkg /opt/original.opkg
 printf '\002' | dd of=/opt/bin/opkg bs=1 seek=5 conv=notrunc status=none
