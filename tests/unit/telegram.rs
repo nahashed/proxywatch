@@ -6,7 +6,7 @@ use crate::{
 };
 use std::{
     io::{BufRead, BufReader, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::atomic::AtomicBool,
 };
 
@@ -32,6 +32,64 @@ fn click(id: i64, data: &str) -> Value {
 
 // The unit-test Bot API hostname is reserved. Only this loopback HTTP proxy
 // can answer requests. No DNS, tokens, listening service or real chat needed.
+fn accept(listener: &TcpListener, method: &str) -> (TcpStream, Value) {
+    let (socket, peer) = listener.accept().unwrap();
+    assert!(peer.ip().is_loopback());
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(&socket);
+    let mut request = String::new();
+    reader.read_line(&mut request).unwrap();
+    assert!(request.starts_with(&format!(
+        "POST http://api.telegram.invalid/bot123:synthetic/{method} "
+    )));
+    let mut size = 0;
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(len) = line.to_lowercase().strip_prefix("content-length: ") {
+            size = len.trim().parse::<u64>().unwrap();
+        }
+    }
+    let body: Value = serde_json::from_reader(reader.take(size)).unwrap();
+    (socket, body)
+}
+
+fn respond(mut socket: TcpStream, code: u16, response: Value) {
+    let reply = response.to_string();
+    write!(socket,"HTTP/1.1 {code} Test\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",reply.len()).unwrap();
+}
+
+fn message(id: i64, text: &str) -> Value {
+    json!({"update_id":id, "message":{"chat":{"id":-42},"from":{"id":45,"is_bot":false},"text":text}})
+}
+
+fn startup(listener: &TcpListener) {
+    let (socket, body) = accept(listener, "getUpdates");
+    assert_eq!(body["offset"], 0);
+    assert_eq!(body["timeout"], 0);
+    assert_eq!(body["limit"], 100);
+    let queued: Vec<_> = (4..9).map(|id| message(id, "/status")).collect();
+    respond(socket, 200, json!({"ok":true,"result":queued}));
+
+    // No replies for stale commands. Only a new command gets a panel.
+    let (socket, body) = accept(listener, "getUpdates");
+    assert_eq!(body["offset"], 9);
+    assert_eq!(body["timeout"], POLL);
+    respond(
+        socket,
+        200,
+        json!({"ok":true,"result":[message(9, "/status")]}),
+    );
+    let (socket, body) = accept(listener, "sendMessage");
+    assert!(body["text"].as_str().unwrap().contains("Current"));
+    respond(socket, 200, json!({"ok":true,"result":true}));
+}
+
 fn bot_api(listener: TcpListener) {
     let mut button = String::new();
     let mut index = 0;
@@ -50,29 +108,7 @@ fn bot_api(listener: TcpListener) {
         "getUpdates",
         "sendMessage",
     ] {
-        let (mut socket, peer) = listener.accept().unwrap();
-        assert!(peer.ip().is_loopback());
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut reader = BufReader::new(&socket);
-        let mut request = String::new();
-        reader.read_line(&mut request).unwrap();
-        assert!(request.starts_with(&format!(
-            "POST http://api.telegram.invalid/bot123:synthetic/{method} "
-        )));
-        let mut size = 0;
-        loop {
-            let mut line = String::new();
-            assert!(reader.read_line(&mut line).unwrap() > 0);
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(len) = line.to_lowercase().strip_prefix("content-length: ") {
-                size = len.trim().parse::<u64>().unwrap();
-            }
-        }
-        let body: Value = serde_json::from_reader(reader.take(size)).unwrap();
+        let (socket, body) = accept(&listener, method);
         let mut code = 200;
         let mut response = json!({"ok":true,"result":true});
         match method {
@@ -106,7 +142,7 @@ fn bot_api(listener: TcpListener) {
             }
             "getUpdates" => {
                 assert_eq!(body["timeout"], POLL);
-                assert_eq!(body["offset"], if index == 0 { 0 } else { 10 + index });
+                assert_eq!(body["offset"], 10 + index);
                 assert_eq!(
                     body["allowed_updates"],
                     json!(["message", "callback_query"])
@@ -121,9 +157,51 @@ fn bot_api(listener: TcpListener) {
             }
             _ => assert_eq!(body["callback_query_id"], "callback"),
         }
-        let reply = response.to_string();
-        write!(socket,"HTTP/1.1 {code} Test\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",reply.len()).unwrap();
+        respond(socket, code, response);
+        if method == "sendMessage" && index == 0 {
+            startup(&listener);
+        }
     }
+}
+
+fn loopback() -> anyhow::Result<(TcpListener, Client)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let client = Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(format!(
+            "http://{}",
+            listener.local_addr()?
+        ))?)
+        .build()?;
+    Ok((listener, client))
+}
+
+#[test]
+fn startup_survives_retry_compressed_and_full_pages() -> anyhow::Result<()> {
+    let (listener, client) = loopback()?;
+    let api = std::thread::spawn(move || {
+        let (socket, _) = accept(&listener, "getUpdates");
+        respond(
+            socket,
+            429,
+            json!({"ok":false,"parameters":{"retry_after":17}}),
+        );
+        for (offset, ids) in [(0, 1..2), (2, 2..102), (102, 102..102)] {
+            let (socket, body) = accept(&listener, "getUpdates");
+            assert_eq!(body["timeout"], 0);
+            assert_eq!(body["offset"], offset);
+            let queued: Vec<_> = ids.map(|i| click(i, "pw:status")).collect();
+            respond(socket, 200, json!({"ok":true,"result":queued}));
+        }
+    });
+    let config = settings().telegram.unwrap();
+    assert!(matches!(poll(&client, &config, 0, true), Poll::Retry(d) if d.as_secs() == 17));
+    for (start, end, done) in [(0, 2, false), (2, 102, false), (102, 102, true)] {
+        assert!(matches!(poll(&client, &config, start, true),
+            Poll::Baseline {offset, ready} if offset == end && ready == done));
+    }
+    api.join().unwrap();
+    Ok(())
 }
 
 fn rescan(
@@ -187,26 +265,23 @@ fn telegram_control_smoke() -> anyhow::Result<()> {
     rescan(&settings, &nodes, &mut state, &mut current, true);
     assert_eq!(state.active.as_deref(), Some("Current"));
     assert_eq!(state.nodes["Failed"].available, Some(false));
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let client = Client::builder()
-        .no_proxy()
-        .proxy(reqwest::Proxy::all(format!(
-            "http://{}",
-            listener.local_addr()?
-        ))?)
-        .build()?;
+    let (listener, client) = loopback()?;
     let api = std::thread::spawn(move || bot_api(listener));
     crate::notifications::deliver(&settings, state.pending.last().unwrap(), Some(&client))?;
     let mut bot = Bot::default();
     let (wake, rx) = mpsc::sync_channel(1);
     bot.drive(&settings, None, &wake);
     assert!(bot.worker.is_none());
-    for step in 0..4 {
+    for step in -2..4 {
         bot.drive(&settings, Some(&client), &wake);
         rx.recv_timeout(Duration::from_secs(8))?;
         let action = bot.receive(&mut control, &paths, &mut settings, &mut state, &nodes);
         match step {
-            0 | 1 => {
+            -2 => {
+                assert!(action.is_none() && bot.reply.is_none());
+                assert!(bot.initialized);
+            }
+            -1..=1 => {
                 assert!(matches!(action, Some(Action::None)));
                 assert!(settings.fixed_node.is_none());
                 assert!(deadline.borrow().is_none());

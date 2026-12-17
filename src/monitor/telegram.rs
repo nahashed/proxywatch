@@ -9,7 +9,7 @@ use crate::{
 use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::{
-    io::Read,
+    io::{BufReader, Read},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -69,37 +69,78 @@ impl Menu {
 }
 
 enum Poll {
+    Baseline { offset: i64, ready: bool },
     Update(Value),
     Retry(Duration),
     Conflict,
 }
 
-fn poll(client: &Client, config: &Telegram, offset: i64) -> Poll {
-    let Ok(response) = request(client, config, "getUpdates")
-        .timeout(Duration::from_secs(POLL + 10))
-        .json(&json!({"timeout":POLL, "limit":1, "offset":offset,
-            "allowed_updates":["message","callback_query"]}))
-        .send()
-    else {
-        return Poll::Retry(RETRY);
-    };
+#[derive(serde::Deserialize)]
+struct Response<T> {
+    ok: bool,
+    result: Option<T>,
+    error_code: Option<u16>,
+    parameters: Option<Value>,
+}
+
+fn fetch<T: serde::de::DeserializeOwned>(request: RequestBuilder, limit: u64) -> Result<T, Poll> {
+    let response = request.send().map_err(|_| Poll::Retry(RETRY))?;
     let status = response.status();
-    let body: Value = serde_json::from_reader(response.take(256 * 1024)).unwrap_or_default();
-    if status.as_u16() == 409 || body["error_code"] == 409 {
-        return Poll::Conflict;
+    if status.as_u16() == 409 {
+        return Err(Poll::Conflict);
     }
-    if !status.is_success() || body["ok"] != true {
-        let delay = body["parameters"]["retry_after"]
-            .as_u64()
-            .unwrap_or(10)
-            .clamp(10, 86400);
-        return Poll::Retry(Duration::from_secs(delay));
+    let body: Response<T> = serde_json::from_reader(BufReader::new(response.take(limit)))
+        .map_err(|_| Poll::Retry(RETRY))?;
+    if body.error_code == Some(409) {
+        return Err(Poll::Conflict);
     }
-    let mut result = body;
-    if result["result"][0].is_object() {
-        Poll::Update(result["result"][0].take())
-    } else {
-        Poll::Retry(Duration::from_secs(1))
+    if status.is_success() && body.ok {
+        return body.result.ok_or(Poll::Retry(RETRY));
+    }
+    let delay = body
+        .parameters
+        .and_then(|p| p["retry_after"].as_u64())
+        .unwrap_or(10)
+        .clamp(10, 86400);
+    Err(Poll::Retry(Duration::from_secs(delay)))
+}
+
+fn poll(client: &Client, config: &Telegram, offset: i64, startup: bool) -> Poll {
+    const PAGE_SIZE: usize = 100;
+    let (timeout, limit) = if startup { (0, PAGE_SIZE) } else { (POLL, 1) };
+    let req = request(client, config, "getUpdates")
+        .timeout(Duration::from_secs(timeout + 10))
+        .json(&json!({"timeout":timeout, "limit":limit, "offset":offset,
+            "allowed_updates":["message","callback_query"]}));
+
+    if startup {
+        // Stream only IDs while discarding the backlog. A repeated offset can
+        // shrink a page to one update, even when more are waiting.
+        #[derive(serde::Deserialize)]
+        struct Queued {
+            update_id: i64,
+        }
+        let page = match fetch::<Vec<Queued>>(req, 8 * 1024 * 1024) {
+            Ok(page) => page,
+            Err(result) => return result,
+        };
+        let next = match page.last() {
+            Some(last) if (offset..i64::MAX).contains(&last.update_id) => last.update_id + 1,
+            Some(_) => return Poll::Retry(RETRY),
+            None => offset,
+        };
+        return Poll::Baseline {
+            offset: next,
+            ready: page.len() != 1 && page.len() < PAGE_SIZE,
+        };
+    }
+    match fetch::<Vec<Value>>(req, 256 * 1024) {
+        Ok(updates) => updates
+            .into_iter()
+            .next()
+            .map(Poll::Update)
+            .unwrap_or(Poll::Retry(Duration::from_secs(1))),
+        Err(result) => result,
     }
 }
 
@@ -117,6 +158,7 @@ pub(super) struct Bot {
     worker: Option<mpsc::Receiver<Poll>>,
     retry: Option<Instant>,
     blocked: bool,
+    initialized: bool,
     offset: i64,
     reply: Option<Value>,
     menu: Option<Menu>,
@@ -156,6 +198,7 @@ impl Bot {
         let config = config.clone();
         let reply = self.reply.take();
         let offset = self.offset;
+        let startup = !self.initialized;
         let w = alerts(settings.language);
         let (tx, rx) = mpsc::channel();
         if std::thread::Builder::new()
@@ -164,7 +207,7 @@ impl Bot {
                 if let Some(body) = reply {
                     post(&client, &config, "sendMessage", body);
                 }
-                let result = poll(&client, &config, offset);
+                let result = poll(&client, &config, offset, startup);
                 match &result {
                     Poll::Conflict => {
                         post(
@@ -217,6 +260,11 @@ impl Bot {
         }
         let w = alerts(settings.language);
         let update = match result {
+            Poll::Baseline { offset, ready } => {
+                self.offset = offset;
+                self.initialized = ready;
+                return None;
+            }
             Poll::Update(value) => value,
             Poll::Retry(delay) => {
                 self.retry = Some(Instant::now() + delay);
