@@ -7,7 +7,7 @@ English | [Русский](README.ru.md) | [Documentation](https://nahashed.gith
 
 Your bot or background job needs a proxy. When one node stops reaching Telegram or another service you rely on, you want the application to reconnect without editing its settings.
 
-Point the app at **one local HTTP or SOCKS5 port**. Proxywatch checks the service through each node in your subscription. If the active node fails, new connections use a working backup on the same port. They return to the preferred node when it recovers. If all nodes fail, Proxywatch stops forwarding.
+Point the app at **one local HTTP or SOCKS5 port**. Proxywatch checks the service through each node in your subscription. If the active node fails, new connections use a working backup on the same port. They return to the preferred node when it recovers. If all nodes fail, forwarding stops by default. For a [home network](https://nahashed.github.io/proxywatch/guide/home.html), you can opt into direct fallback after an internet check.
 
 <img src="docs/menu.png" width="462" alt="Proxywatch terminal menu with two healthy test nodes and Node B active">
 

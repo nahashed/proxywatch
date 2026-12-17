@@ -48,6 +48,7 @@ curl -fsSI --noproxy '' --max-time 15 --proxy socks5h://127.0.0.1:10808 https://
 - [Подписки и ссылки на узлы](subscriptions.ru.md)
 - [Проверки узлов и стадии отказа](checks.ru.md)
 - [Маршруты узлов и сервисов](routing.ru.md)
+- [Домашняя сеть через Proxywatch](home.ru.md)
 - [Уведомления, вебхуки и метрики](alerts.ru.md)
 - [CLI и API для скриптов и агентов](automation.ru.md)
 - [Экспериментальные прямые маршруты с Xray и zapret](zapret.ru.md)

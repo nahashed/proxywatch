@@ -2,7 +2,7 @@ English | [Русский](checks.ru.md) | [Quick start](quickstart.md)
 
 # Health checks and failure stages
 
-Proxywatch selects the node with the fastest successful HTTP check as the preferred route. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops.
+Proxywatch selects the node with the fastest successful HTTP check as the preferred route. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. If all nodes fail, forwarding stops by default. You can enable [direct fallback](routing.md) for your main proxy ports.
 
 ## Check your internet connection
 

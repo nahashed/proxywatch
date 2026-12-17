@@ -48,6 +48,7 @@ Open [the menu](commands.md) to see the active node, health check and proxy addr
 - [Subscriptions and node links](subscriptions.md)
 - [Health checks and failure stages](checks.md)
 - [Routing by node and service](routing.md)
+- [A home network through Proxywatch](home.md)
 - [Notifications, webhooks and metrics](alerts.md)
 - [CLI and API for scripts and agents](automation.md)
 - [Experimental direct routes with Xray and zapret](zapret.md)
