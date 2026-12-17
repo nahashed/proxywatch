@@ -67,6 +67,13 @@ jobs:
               cargo test --manifest-path "$manifest" --locked
             done
           done
+      - name: Check the lite build and its MCP interface
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          export PROXYWATCH_TEST_XRAY="$RUNNER_TEMP/xray"
+          cargo clippy --locked --no-default-features --all-targets -- -D warnings
+          cargo test --locked --no-default-features --test mcp
+          cargo test --locked --no-default-features --bin proxywatch mcp::
       - name: Test OpenWrt service with the verified Xray binary
         if: matrix.os == 'ubuntu-latest'
         timeout-minutes: 10

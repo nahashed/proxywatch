@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
     echo 'Usage (GNU/Linux): deploy/package.sh INPUT_DIR NEW_OUTPUT_DIR [PREPARED_LICENSE_DIR]' >&2
-    echo 'Expected static PIE Linux binaries (x86_64, aarch64 and armv7), Android ARM64, and both macOS binaries' >&2
+    echo 'Expected Linux x86_64, aarch64, armv7 and mipsel, Android ARM64 and both macOS binaries' >&2
     echo 'Generate notices offline with Cargo, or pass a prepared collect-licenses output directory.' >&2
     exit 2
 fi
@@ -33,7 +33,7 @@ if [[ -e $source_root/.git ]]; then
         fi
     done <<<"$tags"
 fi
-targets=(x86_64 aarch64 armv7 aarch64-linux-android aarch64-apple-darwin x86_64-apple-darwin)
+targets=(x86_64 aarch64 armv7 mipsel aarch64-linux-android aarch64-apple-darwin x86_64-apple-darwin)
 for arch in "${targets[@]}"; do
     [[ -s $input/proxywatch-$arch ]] || { echo "Missing input: proxywatch-$arch" >&2; exit 1; }
 done
@@ -65,6 +65,21 @@ for arch in x86_64 aarch64 armv7; do
     fi
 done
 
+# Entware needs a static, little-endian, soft-float MIPS32r2 executable.
+if ! LC_ALL=C readelf -WhldA "$input/proxywatch-mipsel" | awk '
+    $1 == "Class:" && $2 == "ELF32" { bits = 1 }
+    $1 == "Data:" && /little endian/ { little = 1 }
+    $1 == "Machine:" && $2 == "MIPS" { mips = 1 }
+    $1 == "Type:" && $2 == "EXEC" { executable = 1 }
+    $1 == "Flags:" && /o32/ && /mips32r2/ { abi = 1 }
+    $1 == "FP" && $2 == "ABI:" && /Soft float/ { soft = 1 }
+    $1 == "INTERP" || $2 == "(NEEDED)" { shared = 1 }
+    END { exit !(bits && little && mips && executable && abi && soft && !shared) }
+'; then
+    echo 'Expected a static MIPS32r2 little-endian soft-float executable' >&2
+    exit 1
+fi
+
 # Stage beside the destination so an interrupted build never exposes a partial release.
 parent=$(cd -- "$(dirname -- "$2")" && pwd -P)
 destination=$parent/$(basename -- "$2")
@@ -85,6 +100,8 @@ fi
     { echo 'Dependency license checksum mismatch' >&2; exit 1; }
 grep -Fq '"armv7-unknown-linux-musleabihf"' "$notices/index.json" ||
     { echo 'Regenerate dependency notices with ARMv7 support' >&2; exit 1; }
+grep -Fq '"mipsel-unknown-linux-musl"' "$notices/index.json" ||
+    { echo 'Regenerate dependency notices with MIPS support' >&2; exit 1; }
 # Copy only the collector's listed notices, even if someone placed an unrelated
 # file alongside a prepared bundle.
 mkdir -- "$stage/THIRD-PARTY-LICENSES"
@@ -103,7 +120,9 @@ for arch in "${targets[@]}"; do
     esac
     name=proxywatch-$version-$platform
     mkdir -- "$stage/$name"
-    if [[ $platform == linux-* ]]; then
+    if [[ $platform == linux-mipsel ]]; then
+        install -Dm755 -t "$stage/$name/deploy/entware" "$source_root"/deploy/entware/{S95proxywatch,run}
+    elif [[ $platform == linux-* ]]; then
         mkdir -p -- "$stage/$name/deploy/system"
         install -m 644 "$source_root"/deploy/{proxywatch.service,proxywatch-http.socket,proxywatch-socks.socket} "$stage/$name/deploy/"
         install -m 644 "$source_root/deploy/system/proxywatch.service" "$stage/$name/deploy/system/"

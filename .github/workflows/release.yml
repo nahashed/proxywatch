@@ -28,6 +28,7 @@ jobs:
           - {os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x86_64, suffix: x86_64}
           - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-aarch64, suffix: aarch64}
           - {os: ubuntu-latest, target: armv7-unknown-linux-musleabihf, name: linux-armv7, suffix: armv7}
+          - {os: ubuntu-latest, target: mipsel-unknown-linux-musl, name: linux-mipsel, suffix: mipsel}
           - {os: macos-latest, target: aarch64-apple-darwin, name: macos-aarch64, suffix: aarch64-apple-darwin}
           - {os: macos-latest, target: x86_64-apple-darwin, name: macos-x86_64, suffix: x86_64-apple-darwin}
           - {os: ubuntu-latest, target: aarch64-linux-android, name: android-aarch64, suffix: aarch64-linux-android}
@@ -41,16 +42,34 @@ jobs:
           TARGET: ${{ matrix.target }}
           SUFFIX: ${{ matrix.suffix }}
         run: |
-          rustup toolchain install stable --profile minimal --target "$TARGET"
-          rustup default stable
+          if [[ $TARGET == mipsel-* ]]; then
+            rustup toolchain install nightly-2026-12-15 --profile minimal --component rust-src
+          else
+            rustup toolchain install stable --profile minimal --target "$TARGET"
+            rustup default stable
+          fi
           cargo fetch --locked
           case "$TARGET" in
-            armv7-*)
+            armv7-*|mipsel-*)
               curl -fsSL --retry 3 https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz -o zig.tar.xz
               echo '70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  zig.tar.xz' | sha256sum -c -
               # Zig reports relative include paths inside the checkout. Bindgen runs elsewhere.
               tar xf zig.tar.xz -C "$RUNNER_TEMP"
-              PATH="$RUNNER_TEMP/zig-x86_64-linux-0.16.0:$PATH" deploy/build-armv7.sh
+              export PATH="$RUNNER_TEMP/zig-x86_64-linux-0.16.0:$PATH"
+              if [[ $TARGET == mipsel-* ]]; then
+                deploy/build-mipsel.sh
+                sudo apt-get update
+                sudo apt-get install -y qemu-user busybox jq
+                curl -fsSLO --retry 3 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-mips32le.zip
+                echo '793dc40029283eb9ccead188b05abf0d34b64aab16ad1f6eadd204963a54837b  Xray-linux-mips32le.zip' | sha256sum -c -
+                unzip -q Xray-linux-mips32le.zip xray
+                chmod +x xray
+                version=$(awk -F'"' '/^version = /{print $2;exit}' Cargo.toml)
+                if [[ ! -d /opt/tmp ]]; then sudo install -d -m 0700 -o "$USER" /opt/tmp; fi
+                QEMU_CPU=24Kf timeout -k 15 360 tests/mipsel.sh "target/$TARGET/release/proxywatch" ./xray "$version"
+              else
+                deploy/build-armv7.sh
+              fi
               ;;
             *-linux-musl)
               sudo apt-get update

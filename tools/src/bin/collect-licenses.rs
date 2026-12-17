@@ -11,10 +11,11 @@ use serde::{Deserialize, Serialize};
 #[path = "collect_licenses/notices.rs"]
 mod notices;
 
-const TARGETS: [&str; 6] = [
+const TARGETS: [&str; 7] = [
     "aarch64-unknown-linux-musl",
     "armv7-unknown-linux-musleabihf",
     "x86_64-unknown-linux-musl",
+    "mipsel-unknown-linux-musl",
     "aarch64-linux-android",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -62,10 +63,11 @@ fn dependencies(root: &Path, vendor: Option<&Path>) -> Result<Vec<Dependency>> {
         ]);
     }
 
-    let cargo = |args: &[&str]| -> Result<Vec<u8>> {
+    let cargo = |target: &str, args: &[&str]| -> Result<Vec<u8>> {
         let output = Command::new("cargo")
             .args(&options)
             .args(args)
+            .args((target == "mipsel-unknown-linux-musl").then_some("--no-default-features"))
             .current_dir(root)
             .stderr(Stdio::inherit())
             .output()?;
@@ -79,18 +81,24 @@ fn dependencies(root: &Path, vendor: Option<&Path>) -> Result<Vec<Dependency>> {
     };
     let mut dependencies = BTreeMap::new();
     for target in TARGETS {
-        let metadata: Metadata = serde_json::from_slice(&cargo(&[
-            "metadata",
-            "--format-version",
-            "1",
-            "--filter-platform",
+        let metadata: Metadata = serde_json::from_slice(&cargo(
             target,
-        ])?)?;
+            &[
+                "metadata",
+                "--format-version",
+                "1",
+                "--filter-platform",
+                target,
+            ],
+        )?)?;
         // Metadata includes dev-dependencies. Only normal edges reach the shipped binary.
-        let tree = String::from_utf8(cargo(&[
-            "tree", "--target", target, "--edges", "normal", "--prefix", "none", "--format", "{p}",
-            "--color", "never",
-        ])?)?;
+        let tree = String::from_utf8(cargo(
+            target,
+            &[
+                "tree", "--target", target, "--edges", "normal", "--prefix", "none", "--format",
+                "{p}", "--color", "never",
+            ],
+        )?)?;
         let mut packages = HashMap::new();
         for package in metadata.packages {
             let key = format!("{} v{}", package.name, package.version);
