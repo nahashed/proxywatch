@@ -60,7 +60,7 @@ macro_rules! text {
     (invalid_route_rule) => { "Enter a domain rule, an IP address, a CIDR, geoip or port followed by a valid value" };
     (invalid_service) => { "Use at most 16 services. Give each a unique name, an HTTP(S) check URL and a check interval from 1 to 2592000 seconds." };
     (service_needs_bypass) => { "Set direct_bypass and enable an independent route before allowing a service to use it." };
-    (invalid_service_domains) => { "An independent route requires domain rules or a dedicated port. Direct access is available only for independent routes." };
+    (invalid_service_domains) => { "An independent route requires a domain, network or dedicated port. Direct access is available only for independent routes." };
     (invalid_service_listen) => { "A dedicated service listener requires an independent route and at least one HTTP or SOCKS5 port." };
     (conflicting_pins) => { "A service is pinned to a different node. Select the same node for both routes or set one route to automatic." };
     (geo_directory) => { "Use a geo directory owned by the service account with write access restricted to its owner. Use regular files owned by the same account without symbolic or hard links." };

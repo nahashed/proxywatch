@@ -95,12 +95,18 @@ For example, an app can use one proxy port to reach a private API directly, bloc
 **Rule order.** The first matching rule wins. Proxywatch checks `block`, then independent services in configuration order, then `proxy`, then `direct`. Unmatched connections follow `routing.default` (`proxy` or `direct`). A direct connection exposes the server’s IP to the destination. To reach a private address directly, list its IP or CIDR in `routing.direct`. Grant access only to networks your proxy clients should reach.
 
 - Match a hostname and its subdomains with `domain:`, or an exact hostname with `full:`. Other domain prefixes include `keyword:`, `regexp:` and `geosite:`. Pass the hostname to the proxy with `socks5h://` in curl. If clients send IP addresses, consider [domain detection](ports.md#domain-detection). Xray checks the full syntax of regular expressions when it starts.
-- Global rules also accept IP addresses, CIDR ranges, `geoip:` and ports such as `port:443` or `port:8000-8099`. Each entry is a separate match. For `geoip:` or `geosite:`, set `geo_dir` to the absolute path of a directory containing the corresponding `geoip.dat` or `geosite.dat` file.
+- Both global rules and service `domains` accept IP addresses, CIDR ranges and `geoip:`. Only global rules accept destination ports such as `port:443` or `port:8000-8099`. A match on any one entry is enough.
+
+**Geo categories.** Point `geo_dir` at an absolute directory containing `geosite.dat` or `geoip.dat`, or let the geo updater download them first. In a rule list or **Service domains and networks**, select **Choose a geo category**. Enter part of a name such as `tube` to find `geosite:youtube`, or leave the search blank to browse all local categories.
+
+When you add a preset, Proxywatch uses its `geosite:` category if present. If the file or category is missing, it uses a short built-in list of domains. You can edit the result. Adding a file later leaves saved rules unchanged.
+
+Prefer domains for most services. Content delivery networks use different IP addresses across regions and may share addresses between services. Use address lists only for services with their own networks. The Telegram preset includes [Telegram's IPv4 and IPv6 ranges](https://core.telegram.org/resources/cidr.txt) because clients can connect by IP without sending a hostname. These ranges are bundled with Proxywatch.
 
 **Service checks.** Add up to 16 services with distinct names. Choose OpenAI, Claude, Gemini, Telegram, YouTube or Instagram to start with suggested domains, or enter your own. Each service has a check URL and an interval in seconds. Open **Services** to see the last result and selected route. Route changes appear in history and go to your configured notification channels.
 
 - With `own_route: false`, Proxywatch checks the main node without changing traffic routing. Existing `diagnostic_urls` still work.
-- With `own_route: true`, the service needs at least one domain rule or a dedicated port. Proxywatch chooses a preferred node for this service, switches to a working backup when needed and returns when the preferred node recovers. Set `allow_direct` to `true` only if Proxywatch may try a direct connection when all eligible nodes fail the service check.
+- With `own_route: true`, the service needs at least one domain or network rule, or a dedicated port. Proxywatch chooses a preferred node for this service, switches to a working backup when needed and returns when the preferred node recovers. Set `allow_direct` to `true` only if Proxywatch may try a direct connection when all eligible nodes fail the service check.
 
 ## Dedicated service ports
 

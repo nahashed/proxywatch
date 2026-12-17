@@ -164,7 +164,7 @@ fn conflicting_pins_can_be_loaded_for_repair_but_not_saved() -> Result<()> {
 }
 
 #[test]
-fn services_require_unique_safe_names_and_domain_routes() {
+fn services_require_unique_safe_names_and_valid_routes() {
     let mut settings = Settings {
         services: vec![example()],
         ..Default::default()
@@ -201,7 +201,7 @@ fn services_require_unique_safe_names_and_domain_routes() {
             ..example()
         },
         Service {
-            domains: vec!["127.0.0.1".into()],
+            domains: vec!["192.0.2.0/33".into()],
             ..example()
         },
         Service {
@@ -404,5 +404,39 @@ fn blocked_preset_needs_both_files_and_preserves_blocks() -> Result<()> {
     assert_eq!(rules[0]["outboundTag"], "block");
     assert_eq!(rules[1]["balancerTag"], service_tag(0));
     assert_eq!(rules.last().unwrap()["outboundTag"], "direct");
+    Ok(())
+}
+
+#[test]
+fn service_domains_and_networks_match_independently_on_the_same_route() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("geoip.dat"), b"\x0a\x04\x0a\x02ZZ")?;
+    let settings = Settings {
+        geo_dir: Some(dir.path().to_string_lossy().into_owned()),
+        services: vec![Service {
+            domains: [
+                "domain:example.org",
+                "192.0.2.0/24",
+                "2001:db8::/32",
+                "geoip:zz",
+            ]
+            .map(str::to_owned)
+            .into(),
+            ..example()
+        }],
+        ..Default::default()
+    };
+    validate(&settings)?;
+    let mut rules = Vec::new();
+    configure(&settings, &["socks".into()], &mut rules, &mut Vec::new())?;
+    assert_eq!(rules[0]["domain"], json!(["domain:example.org"]));
+    assert!(rules[0].get("ip").is_none());
+    assert_eq!(
+        rules[1]["ip"],
+        json!(["192.0.2.0/24", "2001:db8::/32", "geoip:zz"])
+    );
+    assert!(rules[1].get("domain").is_none());
+    assert!(rules[..2].iter().all(|r| r["balancerTag"] == "svc-0"));
+    assert_eq!(rules[2]["balancerTag"], "main");
     Ok(())
 }

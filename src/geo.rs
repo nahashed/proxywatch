@@ -28,6 +28,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod categories;
+pub(crate) use categories::{Categories, categories};
+
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 const MAX_SUM: u64 = 64 * 1024;
 type Endpoint = (SocketAddr, ProxyAuth);

@@ -209,8 +209,16 @@ impl View {
                     self.proxies.entry("DIRECT").or_insert_with(||json!({"name":"DIRECT","type":"Direct","alive":true,"history":[],"extra":{}}));
                     entry["now"] = json!("DIRECT");
                 }
-                if !service.domains.is_empty() {
+                let network = |rule: &String| {
+                    rule.starts_with("geoip:") || crate::routing::valid_network(rule)
+                };
+                if service.domains.iter().any(|rule| !network(rule)) {
                     self.rules.push(json!({"type":"DomainSuffix","payload":"[redacted]","proxy":group,"size":-1}));
+                }
+                if service.domains.iter().any(network) {
+                    self.rules.push(
+                        json!({"type":"IPCIDR","payload":"[redacted]","proxy":group,"size":-1}),
+                    );
                 }
                 for (_, port) in service.listeners() {
                     self.rules.push(

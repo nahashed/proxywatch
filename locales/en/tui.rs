@@ -166,6 +166,11 @@ macro_rules! tui_en {
     (geo_path) => { "Absolute directory path for geoip.dat or geosite.dat (clear to unset)" };
     (direct_warning) => { "Direct connections reveal the server’s IP address to the destination." };
     (domain_syntax) => { "One rule per entry, such as domain:example.org. Use full:, keyword:, regexp: or geosite: for other matches." };
+    (service_address_syntax) => { "You can also enter an IP address, CIDR range or geoip: rule." };
+    (geo_choose) => { "Choose a geo category" };
+    (geo_empty) => { "No categories found. Check the geo directory and files." };
+    (geo_search) => { "Search categories (leave blank to list all)" };
+    (geo_no_match) => { "No matching categories." };
     (address_syntax) => { "You can also enter an IP address, a CIDR range, a geoip: rule or a port such as port:443." };
     (add_rule) => { "Add rule" };
     (enter_rule) => { "Rule" };
@@ -185,10 +190,10 @@ macro_rules! tui_en {
     (geo_pending) => { "New geo data will take effect the next time Xray starts." };
     (update_available) => { "Proxywatch {} is available. Choose Service · Update Proxywatch." };
     (service_route) => { "Service route" };
-    (service_domains) => { "Service domains" };
+    (service_domains) => { "Service domains and networks" };
     (remove_service) => { "Remove service" };
     (remove_confirm) => { "Remove this service and its routing rules?" };
-    (service_needs_domain) => { "Add a domain rule or a dedicated port first." };
+    (service_needs_domain) => { "Add a domain, network or dedicated port first." };
     (service_ports) => { "Dedicated ports (HTTP {}, SOCKS5 {})" };
     (service_ports_route) => { "Select an independent route for this service first." };
     (service_ports_help) => { "All destinations on these ports use this service after block rules. The main listener address and credentials apply. Enter 0 to disable a port. Restart after changes." };

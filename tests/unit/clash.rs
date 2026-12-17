@@ -180,7 +180,7 @@ fn clash_redacts_inventory_and_dispatches_service_selection_with_keep() -> Resul
     settings.services = vec![
         Service {
             name: "canary-service".into(),
-            domains: vec!["domain:canary.invalid".into()],
+            domains: vec!["domain:canary.invalid".into(), "192.0.2.0/24".into()],
             own_route: true,
             ..Default::default()
         },
@@ -225,7 +225,10 @@ fn clash_redacts_inventory_and_dispatches_service_selection_with_keep() -> Resul
         read(&address, "/providers/proxies")?["providers"]["Proxywatch"]["subscriptionInfo"]["Download"],
         22
     );
-    assert_eq!(read(&address, "/rules")?["rules"][0]["proxy"], "Service 1");
+    let rules = read(&address, "/rules")?;
+    assert_eq!(rules["rules"][0]["proxy"], "Service 1");
+    assert_eq!(rules["rules"][1]["type"], "IPCIDR");
+    assert_eq!(rules["rules"][1]["payload"], "[redacted]");
     assert_eq!(read(&address, "/connections")?["downloadTotal"], 12);
     let removed = State::default();
     server.update(&settings, &removed, &nodes);

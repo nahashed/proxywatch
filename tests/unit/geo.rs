@@ -290,3 +290,45 @@ fn checks_are_opt_in_and_unchanged_files_keep_their_inode_and_interval() -> Resu
     assert!(checker.job.is_none());
     Ok(())
 }
+
+#[test]
+fn category_index_accepts_both_assets_and_skips_payloads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().to_str();
+    assert!(categories(root).is_empty());
+    let mut list = b"\x0a\x84\x01\x0a\x02ZZ\x12\x7e".to_vec();
+    list.extend([0u8; 126]);
+    // The second entry has a field before its code. The third is a duplicate.
+    list.extend(b"\x0a\x08\x12\x00\x0a\x04A!CN\x0a\x04\x0a\x02zz");
+    fs::write(dir.path().join(SITE), list)?;
+    fs::write(dir.path().join(GEO), b"\x0a\x04\x0a\x02DE")?;
+    assert_eq!(
+        categories(root),
+        Categories::from([
+            "geosite:zz".into(),
+            "geosite:a!cn".into(),
+            "geoip:de".into()
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn broken_categories_do_not_leak_into_the_menu_or_hide_the_other_asset() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join(GEO), b"\x0a\x04\x0a\x02DE")?;
+    for bad in [
+        b"\x0a\x04\x0a\x02A\x1b".as_slice(),
+        b"\x0a\x04\x0a\x02!A",
+        b"\x0a\x04\x0a\x02ZZ\x0a\xff\xff\xff\xff\xff",
+        b"\x0a\x04\x0a\x02ZZ\x0a\x02\x0a\x06",
+        b"\x0a\x7f\x0a\x02ZZ",
+    ] {
+        fs::write(dir.path().join(SITE), bad)?;
+        assert_eq!(
+            categories(dir.path().to_str()),
+            Categories::from(["geoip:de".into()])
+        );
+    }
+    Ok(())
+}

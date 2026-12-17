@@ -411,7 +411,7 @@ impl Interface {
                     0,
                 )? {
                     Some(0) => self.node_selection(paths, &mut settings)?,
-                    Some(1) => self.routing_menu(&mut settings)?,
+                    Some(1) => self.routing_menu(paths, &mut settings)?,
                     _ => {}
                 },
                 Some(4) => {

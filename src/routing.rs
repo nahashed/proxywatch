@@ -103,11 +103,12 @@ fn valid_domain(value: &str) -> bool {
         })
 }
 
-fn valid_geo(value: &str) -> bool {
+pub(crate) fn valid_geo(value: &str) -> bool {
     !value.is_empty()
+        && !value.starts_with('!')
         && value
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!'))
 }
 
 pub(crate) const PRIVATE_NETWORKS: &[&str] = &[
@@ -127,7 +128,7 @@ pub(crate) const PRIVATE_NETWORKS: &[&str] = &[
     "ff00::/8",
 ];
 
-fn valid_network(value: &str) -> bool {
+pub(crate) fn valid_network(value: &str) -> bool {
     let (ip, mask) = value
         .split_once('/')
         .map_or((value, None), |(ip, mask)| (ip, Some(mask)));
@@ -187,7 +188,7 @@ struct Matches<'a> {
 }
 
 impl<'a> Matches<'a> {
-    fn parse(settings: &Settings, items: &'a [String], domain_only: bool) -> Result<Self> {
+    fn parse(settings: &Settings, items: &'a [String], service: bool) -> Result<Self> {
         let mut result = Self::default();
         let mut geosite = false;
         let mut geoip = false;
@@ -200,7 +201,7 @@ impl<'a> Matches<'a> {
                     && !item.contains("://"),
                 message!(invalid_route_rule)
             );
-            if !domain_only && valid_network(item) {
+            if valid_network(item) {
                 result.ips.push(item);
                 continue;
             }
@@ -214,11 +215,11 @@ impl<'a> Matches<'a> {
                     geosite = true;
                     result.domains.push(item);
                 }
-                "geoip" if !domain_only && valid_geo(value) => {
+                "geoip" if valid_geo(value) => {
                     geoip = true;
                     result.ips.push(item);
                 }
-                "port" if !domain_only && valid_ports(value) => result.ports.push(value),
+                "port" if !service && valid_ports(value) => result.ports.push(value),
                 _ => anyhow::bail!(message!(invalid_route_rule)),
             }
         }

@@ -21,6 +21,7 @@ Look for `arch=mipsel`, `cpu_type=mips32r2`, `float=soft` and the `mipsel-3.4` p
 
 - **Storage.** Allow about 13 MiB for Proxywatch and 33 MiB for Xray, plus space for Entware packages, downloaded archives, temporary copies during updates and SQLite history.
 - **Memory.** On a 256 MiB router without swap, the highest combined RSS of Proxywatch and Xray 26.10.29 was 39.3 MiB. At least 149.5 MiB remained available. These samples cover 30 minutes at one-minute intervals with nine nodes and light traffic. Memory use depends on the subscription and traffic.
+- **Geo categories.** On the same router, Xray took a median of 590 ms to open its local listener with short lists and 800 ms with six categories in an 8.6 kB file. Resident memory was about 23 MiB in both cases. Each configuration ran three times with the same 14 IP ranges and no client traffic. Larger files can take more memory and time.
 - **128 MiB of RAM.** Enable swap on the external drive using the firmware’s storage settings before starting the service. Check `cat /proc/swaps` after reboot. Keep swap off internal flash. Proxywatch does not create a swap file.
 
 ## Install or update
