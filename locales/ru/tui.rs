@@ -25,6 +25,9 @@ macro_rules! tui_ru {
     (confirm_update) => { "Проверить и установить обновление?" };
     (refresh) => { "Обновить состояние" };
     (details) => { "Подробности" };
+    (control_disabled) => { "Управление Telegram · выключено" };
+    (control_running) => { "Управление Telegram · работает" };
+    (control_conflict) => { "Управление Telegram · конфликт" };
     (switching_paused) => { "работает, смена узла на паузе" };
     (check_target) => { "Проверка · {}" };
     (address_help) => { "Узел недоступен. Проверьте сеть и порт узла." };

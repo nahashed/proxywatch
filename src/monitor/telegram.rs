@@ -4,13 +4,13 @@ use super::{Action, Node, Paths, Settings, State, control::Control};
 use crate::{
     alert_text::{AlertText, alerts},
     notifications::safe_label,
-    storage::Telegram,
+    storage::{Telegram, TelegramControl},
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::{
     io::{BufReader, Read},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -160,12 +160,100 @@ fn poll(client: &Client, config: &Telegram, offset: i64, startup: bool) -> Poll 
     }
 }
 
-fn post(client: &Client, config: &Telegram, method: &str, body: Value) {
-    // Never log a request error: its URL contains the bot token.
-    let _ = request(client, config, method)
-        .timeout(RETRY)
-        .json(&body)
-        .send();
+struct Deferred {
+    at: Instant,
+    method: &'static str,
+    body: Value,
+}
+
+// Polls must not wait behind a rate-limited reply. Schedule the single
+// retry on the monitor clock and use the proxy that is active at that time.
+#[derive(Clone, Default)]
+struct Replies(Arc<Mutex<Outbox>>);
+
+#[derive(Default)]
+struct Outbox {
+    pending: Vec<Deferred>,
+    sending: bool,
+}
+
+impl Replies {
+    fn post(
+        &self,
+        client: &Client,
+        config: &Telegram,
+        method: &'static str,
+        body: Value,
+        wake: &mpsc::SyncSender<()>,
+    ) {
+        // Never log a request error: its URL contains the bot token.
+        let Ok(response) = request(client, config, method)
+            .timeout(RETRY)
+            .json(&body)
+            .send()
+        else {
+            return;
+        };
+        let status = response.status();
+        let result: Value = serde_json::from_reader(response.take(65536)).unwrap_or_default();
+        if status.as_u16() != 429 && result["error_code"] != 429 {
+            return;
+        }
+        let delay = result["parameters"]["retry_after"]
+            .as_u64()
+            .unwrap_or(RETRY.as_secs())
+            .min(86400);
+        let mut queue = self.0.lock().unwrap();
+        if queue.pending.len() < 16 {
+            queue.pending.push(Deferred {
+                at: Instant::now() + Duration::from_secs(delay),
+                method,
+                body,
+            });
+            let _ = wake.try_send(());
+        }
+    }
+
+    fn drive(
+        &self,
+        client: &Client,
+        config: &Telegram,
+        wake: &mpsc::SyncSender<()>,
+    ) -> Option<Instant> {
+        let mut queue = self.0.lock().unwrap();
+        if queue.sending {
+            return None;
+        }
+        let (index, next) = queue
+            .pending
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, reply)| reply.at)?;
+        if next.at > Instant::now() {
+            return Some(next.at);
+        }
+        let reply = queue.pending.remove(index);
+        let client = client.clone();
+        let config = config.clone();
+        let pending = self.0.clone();
+        let wake = wake.clone();
+        queue.sending = std::thread::Builder::new()
+            .name("telegram-retry".into())
+            .spawn(move || {
+                let _ = request(&client, &config, reply.method)
+                    .timeout(RETRY)
+                    .json(&reply.body)
+                    .send();
+                pending.lock().unwrap().sending = false;
+                let _ = wake.try_send(());
+            })
+            .is_ok();
+        if queue.sending {
+            None
+        } else {
+            Some(Instant::now() + RETRY)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -173,6 +261,8 @@ pub(super) struct Bot {
     config: Option<Telegram>,
     worker: Option<mpsc::Receiver<Poll>>,
     retry: Option<Instant>,
+    replies: Replies,
+    next_reply: Option<Instant>,
     blocked: bool,
     initialized: bool,
     username: Option<String>,
@@ -182,8 +272,27 @@ pub(super) struct Bot {
 }
 
 impl Bot {
+    pub(super) fn status(&self, settings: &Settings) -> TelegramControl {
+        if !settings.telegram.as_ref().is_some_and(|t| t.control) {
+            TelegramControl::Disabled
+        } else if self.blocked {
+            TelegramControl::Conflict
+        } else {
+            TelegramControl::Running
+        }
+    }
+
+    pub(super) fn reload(&mut self, settings: &Settings) -> TelegramControl {
+        // A successful reload explicitly retries a stopped channel, even
+        // if the new settings are identical. Leave a healthy poll alone.
+        if self.blocked {
+            *self = Self::default();
+        }
+        self.status(settings)
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.retry
+        self.retry.into_iter().chain(self.next_reply).min()
     }
 
     pub(super) fn drive(
@@ -204,6 +313,7 @@ impl Bot {
             };
         }
         let Some(config) = config else { return };
+        self.next_reply = client.and_then(|c| self.replies.drive(c, config, wake));
         if self.blocked || self.worker.is_some() || self.retry.is_some_and(|t| t > Instant::now()) {
             return;
         }
@@ -214,6 +324,7 @@ impl Bot {
         let wake = wake.clone();
         let config = config.clone();
         let reply = self.reply.take();
+        let replies = self.replies.clone();
         let offset = self.offset;
         let startup = !self.initialized;
         let username = self.username.clone();
@@ -223,7 +334,7 @@ impl Bot {
             .name("telegram".into())
             .spawn(move || {
                 if let Some(body) = reply {
-                    post(&client, &config, "sendMessage", body);
+                    replies.post(&client, &config, "sendMessage", body, &wake);
                 }
                 let result = if username.is_some() {
                     poll(&client, &config, offset, startup)
@@ -232,22 +343,28 @@ impl Bot {
                 };
                 match &result {
                     Poll::Conflict => {
-                        post(
+                        replies.0.lock().unwrap().pending.clear();
+                        let _ = tx.send(Poll::Conflict);
+                        let _ = wake.try_send(());
+                        replies.post(
                             &client,
                             &config,
                             "sendMessage",
                             json!({"chat_id":config.chat_id,"text":w.bot_conflict}),
+                            &wake,
                         );
+                        return;
                     }
                     Poll::Update(update)
                         if authorized(&config, update, username.as_deref()).is_some() =>
                     {
                         if let Some(id) = update["callback_query"]["id"].as_str() {
-                            post(
+                            replies.post(
                                 &client,
                                 &config,
                                 "answerCallbackQuery",
                                 json!({"callback_query_id":id}),
+                                &wake,
                             );
                         }
                     }

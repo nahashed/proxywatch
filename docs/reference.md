@@ -82,7 +82,7 @@ The CLI reads the latest saved snapshot even when the daemon is offline. If the 
 ```json
 {
   "schema_version": 1, "configured": false, "paused": false,
-  "main_direct": false,
+  "main_direct": false, "telegram_control": "disabled",
   "status": "unknown", "updated_at": 0, "active_is_preferred": null,
   "services": [], "active_sessions": [], "failure_stage": [], "internet": null, "node_traffic": [],
   "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,
@@ -91,6 +91,7 @@ The CLI reads the latest saved snapshot even when the daemon is offline. If the 
 ```
 
 - Only the CLI adds `geo_update` for an enabled updater. Its `checked_at` (Unix seconds) and `success` fields are null until a check completes. The interval starts at completion, including after a failed check, and survives restarts. The `restart_required` flag stays true after a file replacement until a new Xray process starts. This field reports pending data and does not trigger a restart.
+- The CLI and API field `telegram_control` is `disabled` when control is off or the daemon is stopped, `running` when the controller is active, or `conflict` when polling stopped because another client or webhook receives updates. This field does not indicate network reachability.
 - `status` is `unknown`, `starting`, `healthy`, `degraded`, `outage` or `stopped`. Timestamps use Unix seconds. `active_is_preferred` is null if either node is unknown.
 - Service records carry `index`, `available`, `direct`, `direct_bypass` and `checked_at`. Session records carry `index` and `count`, including draining connections. Failure records carry `index` and `stage` (null, `address`, `handshake`, `target` or `volume`). Traffic records carry `index`, `upload_bytes` and `download_bytes` when both counters are available.
 - Indices start at 1 in name order within each inventory. Lists can differ and change. Use the node name from the live API for commands.

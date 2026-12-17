@@ -13,7 +13,7 @@ AlertText {
     bot_accepted: "Request accepted. Check the status for the current route.",
     bot_failed: "Request rejected. Check the available nodes and try again.",
     bot_expired: "Open a new menu with /status or /nodes.",
-    bot_conflict: "Telegram control stopped because another client or webhook receives updates. Use a dedicated bot and restart Proxywatch.",
+    bot_conflict: "Telegram control stopped because another client or webhook receives updates. Resolve the conflict and run pwch reload.",
     bot_previous: "Back",
     bot_next: "Next",
     internet_down: "Internet unavailable",

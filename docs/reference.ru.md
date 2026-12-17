@@ -84,7 +84,7 @@
 ```json
 {
   "schema_version": 1, "configured": false, "paused": false,
-  "main_direct": false,
+  "main_direct": false, "telegram_control": "disabled",
   "status": "unknown", "updated_at": 0, "active_is_preferred": null,
   "services": [], "active_sessions": [], "failure_stage": [], "internet": null, "node_traffic": [],
   "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,
@@ -93,6 +93,7 @@
 ```
 
 - При включённом обновлении геоданных только CLI добавляет `geo_update`. До окончания первой проверки поля `checked_at` (секунды Unix) и `success` равны `null`. Интервал отсчитывается от завершения проверки, включая неудачную, и сохраняется после перезапуска. После замены файла флаг `restart_required` остаётся равным `true` до запуска нового процесса Xray. Флаг сообщает об ожидающих применения данных и сам не вызывает перезапуск.
+- Поле `telegram_control` в CLI и API имеет значение `disabled`, если управление выключено или служба остановлена, `running`, если управление активно, и `conflict`, если опрос остановлен из-за другого клиента или вебхука. Доступность сети по этому полю определить нельзя.
 - Значения `status` включают `unknown`, `starting`, `healthy`, `degraded`, `outage` и `stopped`. Время указано в секундах Unix. Если неизвестен активный или приоритетный узел, `active_is_preferred` равен `null`.
 - В записях сервисов есть `index`, `available`, `direct`, `direct_bypass` и `checked_at`. Для соединений указаны `index` и `count` с учётом завершающихся соединений. Для отказов передаются `index` и `stage` (`null`, `address`, `handshake`, `target` или `volume`). Записи трафика содержат `index`, `upload_bytes` и `download_bytes`, когда доступны оба счётчика.
 - Нумерация начинается с 1 в порядке имён в каждом списке. Состав списков может различаться и меняться. Для команд используйте имя узла из работающего API.

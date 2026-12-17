@@ -23,7 +23,7 @@ pwch reload
 
 Open **Status** or **Nodes** under an alert, or send `/status` or `/nodes`. Status shows the current route and lets you refresh subscriptions, pause or resume switching, and restore automatic selection. The node list shows the stage of a failed check when known. Select a node to route new connections through it. If other connections are open, **Keep** lets them finish within `drain_seconds` and **Close** disconnects them immediately. Confirm in the same account within five minutes. Open a new menu if the buttons expire. Chat actions never rewrite the saved configuration.
 
-Control uses [Bot API long polling](https://core.telegram.org/bots/api#getupdates) through the same active proxy as alerts. When all routes fail, control waits for recovery. A webhook or another client polling the same bot can cause a conflict. Proxywatch reports the conflict and stops polling. Resolve it and restart Proxywatch. To return to alerts only, set `telegram.control` to `false` and reload.
+Control uses [Bot API long polling](https://core.telegram.org/bots/api#getupdates) through the same active proxy as alerts. When all routes fail, control waits for recovery. A webhook or another client polling the same bot can cause a conflict. Proxywatch reports the conflict and stops polling. Alerts continue without buttons. Resolve the conflict and run `pwch reload` to resume polling, even if the settings are unchanged. To return to alerts only, set `telegram.control` to `false` and reload.
 
 ## Webhooks
 

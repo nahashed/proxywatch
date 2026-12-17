@@ -281,7 +281,12 @@ fn telegram_control_smoke() -> anyhow::Result<()> {
     assert_eq!(state.nodes["Failed"].available, Some(false));
     let (listener, client) = loopback()?;
     let api = std::thread::spawn(move || bot_api(listener));
-    crate::notifications::deliver(&settings, state.pending.last().unwrap(), Some(&client))?;
+    crate::notifications::deliver(
+        &settings,
+        state.pending.last().unwrap(),
+        Some(&client),
+        TelegramControl::Running,
+    )?;
     let mut bot = Bot::default();
     let (wake, rx) = mpsc::sync_channel(1);
     bot.drive(&settings, None, &wake);
@@ -323,6 +328,55 @@ fn telegram_control_smoke() -> anyhow::Result<()> {
     api.join().unwrap();
     bot.drive(&settings, Some(&client), &wake);
     assert!(bot.worker.is_none() && bot.deadline().is_none());
+
+    // Reproduce the CLI reading a live snapshot after a conflict.
+    let _lock = paths.lock()?;
+    state.telegram_control = bot.status(&settings);
+    paths.save_state(&mut state)?;
+    let mut output = vec![];
+    crate::automation::status(&paths, Some(&mut output))?;
+    let report: Value = serde_json::from_slice(&output)?;
+    assert_eq!(report["telegram_control"], "conflict");
+    let (listener, client) = loopback()?;
+    let api = std::thread::spawn(move || {
+        let (socket, body) = accept(&listener, "sendMessage");
+        assert!(body.get("reply_markup").is_none());
+        respond(socket, 200, json!({"ok":true,"result":true}));
+        let (socket, _) = accept(&listener, "getMe");
+        respond(
+            socket,
+            200,
+            json!({"ok":true,"result":{"username":"WatcherBot"}}),
+        );
+        let (socket, _) = accept(&listener, "getUpdates");
+        respond(socket, 200, json!({"ok":true,"result":[]}));
+        let (socket, _) = accept(&listener, "getUpdates");
+        respond(
+            socket,
+            200,
+            json!({"ok":true,"result":[message(20,"/status")]}),
+        );
+        let (socket, body) = accept(&listener, "sendMessage");
+        assert!(body["text"].as_str().unwrap().contains("Target"));
+        assert!(body["reply_markup"]["inline_keyboard"].is_array());
+        respond(socket, 200, json!({"ok":true,"result":true}));
+        let (socket, _) = accept(&listener, "getUpdates");
+        respond(socket, 200, json!({"ok":true,"result":[]}));
+    });
+    crate::notifications::deliver(
+        &settings,
+        state.pending.last().unwrap(),
+        Some(&client),
+        state.telegram_control,
+    )?;
+    state.telegram_control = bot.reload(&settings);
+    assert!(state.telegram_control == TelegramControl::Running);
+    for _ in 0..4 {
+        bot.drive(&settings, Some(&client), &wake);
+        rx.recv_timeout(Duration::from_secs(8))?;
+        bot.receive(&mut control, &paths, &mut settings, &mut state, &nodes);
+    }
+    api.join().unwrap();
     Ok(())
 }
 
@@ -453,5 +507,40 @@ fn menu_binds_the_sender_and_rejects_reuse_expiry_and_stale_profiles() -> anyhow
     }
     assert!(settings.fixed_node.is_none());
     assert!(!state.paused);
+    Ok(())
+}
+
+#[test]
+fn rate_limited_reply_is_retried_once_through_the_current_proxy() -> anyhow::Result<()> {
+    let (listener, client) = loopback()?;
+    let (later, next_client) = loopback()?;
+    let api = std::thread::spawn(move || {
+        let error = json!({"ok":false, "error_code":429,"parameters":{"retry_after":17}});
+        let (socket, body) = accept(&listener, "sendMessage");
+        respond(socket, 429, error.clone());
+        let (socket, second) = accept(&later, "sendMessage");
+        assert_eq!(second, body);
+        respond(socket, 429, error);
+    });
+    let replies = Replies::default();
+    let config = settings().telegram.unwrap();
+    let (wake, rx) = mpsc::sync_channel(1);
+    let started = Instant::now();
+    replies.post(
+        &client,
+        &config,
+        "sendMessage",
+        json!({"text":"test"}),
+        &wake,
+    );
+    rx.recv_timeout(Duration::from_secs(5))?;
+    let at = replies.drive(&client, &config, &wake).unwrap();
+    assert!(at >= started + Duration::from_secs(17));
+    assert!(at <= Instant::now() + Duration::from_secs(17));
+    replies.0.lock().unwrap().pending[0].at = Instant::now();
+    assert!(replies.drive(&next_client, &config, &wake).is_none());
+    rx.recv_timeout(Duration::from_secs(5))?;
+    api.join().unwrap();
+    assert!(replies.0.lock().unwrap().pending.is_empty());
     Ok(())
 }

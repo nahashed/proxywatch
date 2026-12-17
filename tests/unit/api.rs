@@ -46,6 +46,7 @@ fn state() -> State {
         active: Some("Belgium".into()),
         status: "healthy".into(),
         paused: true,
+        telegram_control: crate::storage::TelegramControl::Conflict,
         subscription_notices: vec!["https://example.org/canary".into()],
         ..Default::default()
     };
@@ -114,6 +115,7 @@ fn unix_api_serves_safe_snapshots_and_closes_cleanly() -> Result<()> {
     );
     let result = get(&path, "/v1/status")?;
     assert_eq!(result["paused"], true);
+    assert_eq!(result["telegram_control"], "conflict");
     assert_eq!(result["services"][0]["direct_bypass"], true);
     assert_eq!(result["services"][0]["direct"], false);
     assert!(!result.to_string().contains("SecretService"));

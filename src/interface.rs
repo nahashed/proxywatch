@@ -1756,6 +1756,7 @@ impl Interface {
                 self.line(tui!(self.language, geo_pending))?;
             }
         }
+        self.line(overview::telegram_control(self.language, state, running))?;
         if state.updated_at == 0 {
             self.line(tui!(self.language, no_state))?;
             return Ok(());

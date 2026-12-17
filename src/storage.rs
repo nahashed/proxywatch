@@ -609,9 +609,19 @@ pub struct ServiceState {
     pub checked_at: u64,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramControl {
+    #[default]
+    Disabled,
+    Running,
+    Conflict,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    pub telegram_control: TelegramControl,
     pub update: crate::update::Watch,
     pub geo_update: Option<crate::geo::Watch>,
     pub active_sessions: BTreeMap<String, usize>,

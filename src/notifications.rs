@@ -1,7 +1,7 @@
 use crate::alert_text::{AlertText, alerts};
 use crate::i18n::Language;
 use crate::i18n::language;
-use crate::storage::{Event, Settings, Smtp, Telegram};
+use crate::storage::{Event, Settings, Smtp, Telegram, TelegramControl};
 use anyhow::{Result, anyhow, ensure};
 use lettre::{
     Message, SmtpTransport, Transport, message::header::ContentType,
@@ -412,8 +412,19 @@ pub(crate) fn timestamp(lang: Language, seconds: u64) -> String {
     )
 }
 
-pub fn deliver(settings: &Settings, event: &Event, proxy_client: Option<&Client>) -> Result<()> {
-    deliver_with(settings, event, proxy_client, send_telegram, send_email)
+pub fn deliver(
+    settings: &Settings,
+    event: &Event,
+    proxy_client: Option<&Client>,
+    control: TelegramControl,
+) -> Result<()> {
+    deliver_with(
+        settings,
+        event,
+        proxy_client,
+        |config, client, alert, timeout| send_telegram(config, client, alert, timeout, control),
+        send_email,
+    )
 }
 
 fn deliver_with(
@@ -462,6 +473,7 @@ fn send_telegram(
     client: &Client,
     alert: &Alert,
     timeout: Duration,
+    control: TelegramControl,
 ) -> Result<()> {
     Telegram::validate_token(&config.token)?;
     let mut body = json!({
@@ -470,7 +482,7 @@ fn send_telegram(
         "text": alert.html(),
         "link_preview_options": {"is_disabled": true}
     });
-    if config.control {
+    if config.control && control == TelegramControl::Running {
         body["reply_markup"] = json!({"inline_keyboard": crate::monitor::telegram::navigation(alerts(alert.language))});
     }
     let response = crate::monitor::telegram::request(client, config, "sendMessage")

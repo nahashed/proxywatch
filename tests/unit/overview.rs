@@ -83,3 +83,27 @@ fn failure_help_uses_the_active_probe_or_a_shared_failure_stage() {
         assert_eq!(headline(lang, &state, true), tui!(lang, switching_paused));
     }
 }
+
+#[test]
+fn telegram_control_is_localized_and_does_not_outlive_the_process() {
+    use crate::storage::TelegramControl;
+    for lang in [Language::En, Language::Ru] {
+        let mut state = State::default();
+        assert_eq!(
+            telegram_control(lang, &state, true),
+            tui!(lang, control_disabled)
+        );
+        state.telegram_control = TelegramControl::Running;
+        assert_eq!(
+            telegram_control(lang, &state, true),
+            tui!(lang, control_running)
+        );
+        state.telegram_control = TelegramControl::Conflict;
+        let rows = rows(lang, &Settings::default(), &state, true, None, 36);
+        assert_eq!(rows.last().unwrap(), tui!(lang, control_conflict));
+        assert_eq!(
+            telegram_control(lang, &state, false),
+            tui!(lang, control_disabled)
+        );
+    }
+}

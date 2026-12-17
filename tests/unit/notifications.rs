@@ -425,7 +425,9 @@ fn legacy_malformed_token_falls_back_to_smtp_before_a_telegram_request() -> Resu
         &settings,
         &event,
         Some(&client),
-        send_telegram,
+        |config, client, alert, timeout| {
+            send_telegram(config, client, alert, timeout, TelegramControl::Disabled)
+        },
         |_, _, _| {
             sent_by_mail = true;
             Ok(())

@@ -15,6 +15,15 @@ fn headline(lang: Language, state: &State, running: bool) -> &'static str {
     }
 }
 
+pub(super) fn telegram_control(lang: Language, state: &State, running: bool) -> &'static str {
+    use crate::storage::TelegramControl;
+    match state.telegram_control {
+        TelegramControl::Running if running => tui!(lang, control_running),
+        TelegramControl::Conflict if running => tui!(lang, control_conflict),
+        _ => tui!(lang, control_disabled),
+    }
+}
+
 fn guidance(lang: Language, state: &State) -> &'static str {
     if state.internet == Some(false) {
         return crate::alert_text::alerts(lang).internet_down;
@@ -87,6 +96,11 @@ fn rows(
     ];
     let (address, ports) = listeners.unwrap_or((settings.listen_address, settings.ports()));
     lines.extend(ports_label(address, ports).lines().map(compact));
+    if settings.telegram.is_some()
+        || state.telegram_control != crate::storage::TelegramControl::Disabled
+    {
+        lines.push(compact(telegram_control(lang, state, running)));
+    }
     lines
 }
 

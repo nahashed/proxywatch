@@ -868,6 +868,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     let mut notifications =
         NotificationSchedule::restore(&settings, &mut state, started, timestamp);
     state.status = "starting".into();
+    state.telegram_control = bot.status(&settings);
     state.main_direct = false;
     state.started_at = timestamp;
     state.updated_at = timestamp;
@@ -963,6 +964,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                     };
                     let old = std::mem::replace(&mut settings, change.settings);
                     reload::reconcile(&mut state, &old, &settings, at);
+                    state.telegram_control = bot.reload(&settings);
                     let mut events = Vec::new();
                     if let Some(source) = change.replacement {
                         if source.cache.is_some() {
@@ -1059,6 +1061,11 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 Action::Services => reset_services = true,
                 Action::None => {}
             }
+        }
+        let control = bot.status(&settings);
+        if control != state.telegram_control {
+            state.telegram_control = control;
+            checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
         }
         systemd.progress();
         if !bootstrap && Instant::now() >= refresh {
@@ -1354,9 +1361,10 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
             }
             bot.drive(&settings, proxy, &notifier);
+            let telegram_control = state.telegram_control;
             notifications.deliver_due(paths, &mut state, Instant::now(), now()?, |event| {
                 systemd.progress();
-                notifications::deliver(&settings, event, proxy)
+                notifications::deliver(&settings, event, proxy, telegram_control)
             })?;
             let timestamp = now()?;
             if state.webhooks.deadline().is_some_and(|t| t <= timestamp) {
@@ -1436,6 +1444,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     drop(draining);
     state.active_sessions.clear();
     state.status = "stopped".into();
+    state.telegram_control = crate::storage::TelegramControl::Disabled;
     state.main_direct = false;
     state.paused = false;
     state.updated_at = now()?;

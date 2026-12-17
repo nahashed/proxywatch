@@ -99,6 +99,7 @@ pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -
         "schema_version": 1,
         "configured": configured,
         "paused": state.paused,
+        "telegram_control": if running { state.telegram_control } else { crate::storage::TelegramControl::Disabled },
         "main_direct": running && state.main_direct,
         "internet": state.internet,
         "status": status,

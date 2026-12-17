@@ -25,6 +25,9 @@ macro_rules! tui_en {
     (confirm_update) => { "Check and install updates?" };
     (refresh) => { "Refresh status" };
     (details) => { "Details" };
+    (control_disabled) => { "Telegram control · off" };
+    (control_running) => { "Telegram control · running" };
+    (control_conflict) => { "Telegram control · conflict" };
     (switching_paused) => { "running, switching paused" };
     (check_target) => { "Check · {}" };
     (address_help) => { "Cannot reach the node. Check the network and the proxy port." };
