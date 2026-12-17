@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.11.0](https://github.com/nahashed/proxywatch/releases/tag/v1.11.0)
+
+- [Control several instances from one Telegram bot](https://nahashed.github.io/proxywatch/guide/alerts.html#one-bot-for-several-instances). Enable `telegram.shared` alongside `telegram.control` on each instance. Use `/status` for all instances or add part of a name, such as `/nodes ct7`. Buttons target the instance that sent the panel or alert.
+- Check Telegram control in the menu, CLI status and local API. After resolving a polling conflict, run `pwch reload`. Alerts omit buttons while control is stopped.
+- Skip commands queued before startup, recognize commands addressed to the bot by username and retry rate-limited replies once.
+- Choose System, Light or Dark in the guide. Existing theme preferences carry over.
+
 ## [1.10.0](https://github.com/nahashed/proxywatch/releases/tag/v1.10.0)
 
 - [Control Proxywatch from Telegram](https://nahashed.github.io/proxywatch/guide/alerts.html#control-from-telegram) with a dedicated bot. Control is opt-in. Existing bots keep sending alerts without polling.
