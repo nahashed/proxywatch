@@ -48,6 +48,16 @@ Use `target/armv7-unknown-linux-musleabihf/release/proxywatch` as `proxywatch-ar
 
 </details>
 
+## Reproduce the OpenWrt tests
+
+On Linux, install QEMU system emulators for x86 and Arm, e2fsprogs, curl and unzip. Use an unprivileged account and an executable temporary directory. Put the Linux archives and `SHA256SUMS` from one release in `dist/`. Use a release that includes the procd script for your target.
+
+```sh
+tests/openwrt-vm/run.sh dist 25.12.6 armv8 256 28732
+```
+
+Choose firmware 24.10.8 or 25.12.6 and a target of `armv8`, `armv7` or `x86_64`. Optional arguments set the initial RAM in MiB and the loopback test port. The script verifies images and archives, uses disposable disks, and tests LAN authentication, service recovery and WAN loss. It then boots with 512 MiB for a same-version firmware reflash and a reboot with external storage. No physical router is involved.
+
 ## Project
 
 Report bugs and suggest changes in [GitHub Issues](https://github.com/nahashed/proxywatch/issues). Remove subscription URLs, bot tokens, and SMTP passwords from reports.

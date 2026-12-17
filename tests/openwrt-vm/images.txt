@@ -1,0 +1,10 @@
+24.10.8 x86_64 fw.img.gz 23872c64fdb66d0765e0d17f71453a66e7a91e9ecb10606d5f738e6d166e14ae https://downloads.openwrt.org/releases/24.10.8/targets/x86/64/openwrt-24.10.8-x86-64-generic-ext4-combined.img.gz
+24.10.8 armv8 fw.img.gz d42301ee15eaf693da54577e262a91f03cdd25838caafb30c0d4bd9fddbae13e https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv8/openwrt-24.10.8-armsr-armv8-generic-ext4-combined-efi.img.gz
+24.10.8 armv8 u-boot.bin 8be47ee46c9ac4c9379c95840bbf9cebabdcea9b18f3d4fa36366992f868905d https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv8/u-boot-qemu_armv8/u-boot.bin
+24.10.8 armv7 fw.img.gz 8bca44ea75fd08ae72a74104cdeae97f5e5afd497e85c2fd07ebfb4580e1d4a9 https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv7/openwrt-24.10.8-armsr-armv7-generic-ext4-combined-efi.img.gz
+24.10.8 armv7 u-boot.bin 97805d6aaab3fe6910c95795e84f6b3f96a50688137e398bcadcdaa76649b890 https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv7/u-boot-qemu_armv7/u-boot.bin
+25.12.6 x86_64 fw.img.gz f8538784d0288b4133a99ac2a68443e4922ffde6343e80df56a5882364b9d499 https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/openwrt-25.12.6-x86-64-generic-ext4-combined.img.gz
+25.12.6 armv8 fw.img.gz 77a3802b583a6964ccb868c80f83a6ea0eb5847d3835350b5f0bcbf6f141d1d3 https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv8/openwrt-25.12.6-armsr-armv8-generic-ext4-combined-efi.img.gz
+25.12.6 armv8 u-boot.bin 174fe659a2cf28a45304a88555b2f026750f3561bb1e88cba5123924d462b57c https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv8/u-boot-qemu_armv8/u-boot.bin
+25.12.6 armv7 fw.img.gz 875de39040292f90e27c259c2e1d2690623d994699e2fe383bc0eb4cbac31c36 https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv7/openwrt-25.12.6-armsr-armv7-generic-ext4-combined-efi.img.gz
+25.12.6 armv7 u-boot.bin 7904a6930e68b26b66477563aabf3a977a150423038f48c57164e01133a3d704 https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv7/u-boot-qemu_armv7/u-boot.bin
