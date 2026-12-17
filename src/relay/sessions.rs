@@ -249,7 +249,7 @@ impl Sessions {
         else {
             return;
         };
-        let protocol = match protocol {
+        let protocol = match protocol.strip_prefix("sniff-").unwrap_or(protocol) {
             "http" => Protocol::Http,
             "socks" => Protocol::Socks,
             "mixed" => Protocol::Mixed,
@@ -299,7 +299,7 @@ mod tests {
         a.connect(Protocol::Http, 48001);
         b.connect(Protocol::Socks, 48002);
         live.target("svc-0-node-abc", Some(0), "B");
-        live.observe(&b"date from 127.0.0.1:48001 accepted / [probe-node -> svc-0-node-abc]\ndate from tcp:127.0.0.1:48002 accepted tcp:host:1 [socks -> svc-0-node-abc]\n"[..]);
+        live.observe(&b"date from 127.0.0.1:48001 accepted / [probe-node -> svc-0-node-abc]\ndate from tcp:127.0.0.1:48002 accepted tcp:host:1 [socks -> sniff-socks]\ndate from tcp:127.0.0.1:48002 accepted tcp:host:1 [sniff-socks -> svc-0-node-abc]\n"[..]);
         assert_eq!(live.counts()["B"], 1);
         let timeout = Duration::from_secs(30);
         assert_eq!(

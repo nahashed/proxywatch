@@ -21,7 +21,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
   "honor_profile_update_interval": true, "refresh_route": "auto", "refresh_seconds": 3600,
   "engine_mode": "single", "xray_binary": "xray",
   "listen_address": "127.0.0.1", "proxy_auth": null,
-  "http_port": 10809, "socks_port": 10808, "mixed_port": null, "udp": false,
+  "http_port": 10809, "socks_port": 10808, "mixed_port": null, "udp": false, "sniffing": false,
   "node_filter": {"include": [], "exclude": []},
   "balance": {"mode": "off", "max_nodes": 2},
   "fixed_node": null, "excluded_nodes": [], "drain_seconds": 600, "connection_pacing": null,
@@ -47,6 +47,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 - **Sources.** Formats are `auto`, `mihomo`, `xray-json` and `links`. Up to eight fallback URLs require a primary URL. Refresh routes are `auto`, `proxy` and `direct`. HWID accepts a boolean or a custom ID and requires HTTPS when enabled. `resolve_doh` accepts an HTTPS URL. `manual_links` and link subscriptions accept [SOCKS5 and HTTP upstream proxies](subscriptions.md#socks5-and-http-upstream-proxies) with explicit ports.
 - **Experimental interface nodes.** Use `interface://device#Name` in `manual_links` only. Requires Linux, an existing interface when saving, and Xray 26.11.9 or later when running. See [interface nodes](interfaces.md).
 - **Listeners.** Keep at least one distinct port in 1–65535. Use `null` to disable a listener. Outside loopback, supply `proxy_auth` with `username` and `password`. UDP requires SOCKS5 or mixed on loopback. `drain_seconds` accepts 0–86400. Pacing takes positive `max_new` and `window_ms`.
+- **Domain detection.** `sniffing` (default `false`) enables [routing by HTTP Host or TLS SNI](ports.md#domain-detection) for TCP connections to IP addresses on the main ports. Apply with `pwch reload`.
 - **Checks.** Active and reserve intervals accept 1–86400 seconds, timeout 1–300, failure threshold 1–100. Refresh and notification intervals accept 1–2592000 seconds. Up to 16 diagnostics accept a URL or `{url, interval_seconds}`. Volume checks take `{url, bytes, interval_seconds}` with defaults of 262144 bytes and 900 seconds. Node and service `volume_check` accept an optional positive integer `min_kbps` (decimal kilobits per second). Service samples use `{url, bytes, min_kbps}` on the service schedule. The default size is 262144 bytes. See [checks](checks.md).
 - **Node filters.** `node_filter` at the top level or on a service with `own_route` takes `include` and `exclude`. Each list accepts up to 512 patterns of 1–150 characters. Patterns ignore case and `*` matches any sequence. Empty lists preserve the existing selection policy. On reload, `empty_node_filter` returns HTTP 400 with a one-based `service_index` or `null` for the main route. See [filters and pins](routing.md).
 - **Routes.** Node names are case-sensitive. Each of up to 16 services needs `name`, `check_url` and `interval_seconds`. Optional keys are `domains`, `node_filter`, `listen`, `own_route`, `fixed_node`, `allow_direct` and `allow_direct_bypass`. Independent routes need domains or a dedicated port. Both direct permissions default to false. See [DPI bypass](zapret.md).

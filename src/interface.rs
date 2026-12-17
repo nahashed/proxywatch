@@ -1284,7 +1284,8 @@ impl Interface {
         self.line(&tui!(
             self.language,
             engine_summary,
-            enabled(self.language, settings.udp)
+            enabled(self.language, settings.udp),
+            enabled(self.language, settings.sniffing)
         ))
     }
 
@@ -1295,6 +1296,7 @@ impl Interface {
             let choices = [
                 tui!(lang, udp_choice, enabled(lang, settings.udp)),
                 tui!(lang, drain).to_owned(),
+                tui!(lang, sniffing_choice, enabled(lang, settings.sniffing)),
                 tui!(lang, back).to_owned(),
             ];
             match self.select(tui!(lang, action), &choices, 0)? {
@@ -1325,6 +1327,16 @@ impl Interface {
                         0,
                         MAX_DRAIN_SECONDS,
                     )?;
+                }
+                Some(2) => {
+                    self.line(tui!(lang, sniffing_help))?;
+                    if let Some(index) = self.select(
+                        tui!(lang, sniffing_prompt),
+                        &[tui!(lang, yes), tui!(lang, no)],
+                        usize::from(!settings.sniffing),
+                    )? {
+                        settings.sniffing = index == 0;
+                    }
                 }
                 _ => return Ok(()),
             }

@@ -530,6 +530,169 @@ fn check_routing(
 }
 
 #[test]
+fn sniffing_only_applies_to_main_listeners() -> Result<()> {
+    for sniffing in [false, true] {
+        let settings = Settings {
+            sniffing,
+            mixed_port: Some(10810),
+            services: vec![crate::routing::Service {
+                name: "Example".into(),
+                check_url: "https://service.invalid/".into(),
+                interval_seconds: 60,
+                own_route: true,
+                listen: Some(crate::routing::ServiceListen {
+                    socks_port: Some(10811),
+                    http_port: None,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut plan = Plan::prepare(&settings, &[node("A", 4567)], &Registry::new())?;
+        let (_, config) = plan.configure(&settings, "/unused")?;
+        let detectors: Vec<_> = config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|exit| exit["protocol"] == "loopback")
+            .collect();
+        assert_eq!(detectors.len(), if sniffing { 3 } else { 0 });
+        for exit in detectors {
+            let tag = &exit["tag"];
+            let source = tag.as_str().unwrap().strip_prefix("sniff-").unwrap();
+            assert!(matches!(source, "http" | "socks" | "mixed"));
+            assert_eq!(exit["settings"]["inboundTag"], *tag);
+            assert_eq!(
+                exit["settings"]["sniffing"],
+                json!({"enabled":true, "routeOnly":true, "destOverride":["http","tls"]})
+            );
+            let rule = config["routing"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|rule| rule["outboundTag"] == *tag)
+                .unwrap();
+            assert_eq!(rule["inboundTag"], json!([source]));
+            assert_eq!(rule["network"], "tcp");
+            assert_eq!(rule["ip"], json!(["0.0.0.0/0", "::/0"]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn xray_sniffing_routes_by_host_and_sni_and_preserves_ip_blocks() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let main = TcpListener::bind((LOCAL, 0))?;
+    let service = TcpListener::bind((LOCAL, 0))?;
+    let private = TcpListener::bind((LOCAL, 0))?;
+    let upstream = |name: &str, port: u16| Node {
+        name: name.into(),
+        outbound: json!({"protocol":"socks","settings":{"servers":[{"address":LOCAL,"port":port}]}}),
+    };
+    let nodes = [
+        upstream("main", main.local_addr()?.port()),
+        upstream("service", service.local_addr()?.port()),
+    ];
+    let mut settings = Settings {
+        sniffing: true,
+        xray_binary: binary,
+        routing: crate::routing::Routing {
+            block: vec!["domain:blocked.invalid".into(), "192.0.2.2".into()],
+            direct: vec!["domain:direct.invalid".into()],
+            ..Default::default()
+        },
+        services: vec![crate::routing::Service {
+            name: "Example".into(),
+            check_url: "https://service.invalid/".into(),
+            interval_seconds: 60,
+            domains: vec!["domain:service.invalid".into()],
+            own_route: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut engine = Single::start(&paths, &settings, &nodes)?;
+    let front = engine.route().socks.unwrap();
+    engine.select(Some(&nodes[0]))?;
+    engine.select_service(0, Some(&nodes[1]), false, false)?;
+    let send = |ip: [u8; 4], port: u16, body: &[u8]| -> Result<TcpStream> {
+        let mut client = connect(front)?;
+        client.write_all(&[5, 1, 0])?;
+        assert_eq!(read::<2>(&mut client)?, [5, 0]);
+        client.write_all(&[5, 1, 0, 1])?;
+        client.write_all(&ip)?;
+        client.write_all(&port.to_be_bytes())?;
+        assert_eq!(&read::<10>(&mut client)?[..2], &[5, 0]);
+        client.write_all(body)?;
+        Ok(client)
+    };
+    let routed =
+        |listener: &TcpListener, port: u16, body: &[u8]| -> Result<(TcpStream, TcpStream)> {
+            let mut client = send([192, 0, 2, 1], port, body)?;
+            let mut peer = accept(listener)?;
+            assert_eq!(read::<3>(&mut peer)?, [5, 1, 0]);
+            peer.write_all(&[5, 0])?;
+            let [hi, lo] = port.to_be_bytes();
+            assert_eq!(read::<10>(&mut peer)?, [5, 1, 0, 1, 192, 0, 2, 1, hi, lo]);
+            peer.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, hi, lo])?;
+            let mut received = vec![0; body.len()];
+            peer.read_exact(&mut received)?;
+            assert_eq!(received, body);
+            peer.write_all(b"y")?;
+            assert_eq!(read::<1>(&mut client)?, *b"y");
+            Ok((client, peer))
+        };
+    let request = |host: &str| format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    routed(&main, 80, request("ordinary.invalid").as_bytes())?;
+    let (mut client, mut peer) = routed(&service, 80, request("service.invalid").as_bytes())?;
+    settings.sniffing = false;
+    engine.reconfigure(&settings, &nodes, Some(&nodes[0]))?;
+    engine.select_service(0, Some(&nodes[1]), false, false)?;
+    routed(&main, 80, request("service.invalid").as_bytes())?;
+    settings.sniffing = true;
+    engine.reconfigure(&settings, &nodes, Some(&nodes[0]))?;
+    engine.select_service(0, Some(&nodes[1]), false, false)?;
+    client.write_all(b"z")?;
+    assert_eq!(read::<1>(&mut peer)?, *b"z");
+    #[allow(
+        deprecated,
+        reason = "Use the same ring provider as the other TLS fixtures"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    let tls = rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let mut hello = Vec::new();
+    rustls::ClientConnection::new(tls.into(), "service.invalid".try_into()?)?
+        .write_tls(&mut hello)?;
+    routed(&service, 443, &hello)?;
+
+    let mut named = connect(engine.route().http.unwrap())?;
+    named.write_all(b"CONNECT blocked.invalid:80 HTTP/1.1\r\nHost: blocked.invalid:80\r\n\r\n")?;
+    assert!(headers(&mut named)?.starts_with(b"HTTP/1.1 200"));
+    named.write_all(request("service.invalid").as_bytes())?;
+    let _domain = send([192, 0, 2, 1], 80, request("blocked.invalid").as_bytes())?;
+    let _ip = send([192, 0, 2, 2], 80, request("service.invalid").as_bytes())?;
+    let _private = send(
+        [127, 0, 0, 1],
+        private.local_addr()?.port(),
+        request("direct.invalid").as_bytes(),
+    )?;
+    thread::sleep(Duration::from_millis(150));
+    for listener in [&main, &service, &private] {
+        listener.set_nonblocking(true)?;
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+    Ok(())
+}
+
+#[test]
 fn xray_loads_geo_rules_only_from_configured_assets() -> Result<()> {
     let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
         return Ok(());

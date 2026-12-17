@@ -216,6 +216,7 @@ pub struct Settings {
     pub socks_port: Option<u16>,
     pub mixed_port: Option<u16>,
     pub udp: bool,
+    pub sniffing: bool,
     pub engine_mode: EngineMode,
     pub tun: Option<crate::tun::Tun>,
     pub direct_bypass: Option<crate::routing::DirectBypass>,
@@ -281,6 +282,7 @@ impl Default for Settings {
             socks_port: Some(10808),
             mixed_port: None,
             udp: false,
+            sniffing: false,
             engine_mode: EngineMode::default(),
             tun: None,
             direct_bypass: None,
@@ -1049,6 +1051,7 @@ mod tests {
         assert_eq!(settings.engine_mode, EngineMode::Single);
         assert_eq!(settings.ports(), [Some(10809), Some(10808), None]);
         assert!(!settings.udp);
+        assert!(!settings.sniffing);
         settings.validate_for_save()?;
         let legacy: Settings = serde_json::from_str(
             r#"{"engine_mode":"per-node","subscription_url":"https://example.invalid/sub","fixed_node":"A","excluded_nodes":["B"]}"#,

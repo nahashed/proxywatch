@@ -248,8 +248,11 @@ macro_rules! tui_en {
     (http_only) => { "HTTP only" };
     (socks_port) => { "SOCKS5 port" };
     (http_port) => { "HTTP port" };
-    (engine_options) => { "UDP and connection draining" };
-    (engine_summary) => { "UDP {}" };
+    (engine_options) => { "Proxy connections" };
+    (engine_summary) => { "UDP {} · domain detection {}" };
+    (sniffing_choice) => { "Domain detection · {}" };
+    (sniffing_help) => { "When a client sends an IP address, use HTTP Host or TLS SNI for routing on the main ports. The destination stays unchanged." };
+    (sniffing_prompt) => { "Detect domains on the main ports?" };
     (udp_choice) => { "SOCKS5 UDP · {}" };
     (udp_prompt) => { "Enable UDP over SOCKS5?" };
     (udp_warning) => { "SOCKS5 does not authenticate UDP datagrams, even with a proxy password. Enable UDP only on a trusted device." };

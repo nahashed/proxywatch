@@ -162,6 +162,7 @@ impl Change {
         });
         let routed = nodes != inventory(data)
             || old.balance != settings.balance
+            || old.sniffing != settings.sniffing
             || old.allow_direct != settings.allow_direct
             || settings.allow_direct && old.internet_check_urls != settings.internet_check_urls
             || old.routing != settings.routing

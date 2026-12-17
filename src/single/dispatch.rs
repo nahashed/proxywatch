@@ -21,18 +21,38 @@ pub(super) fn probe_rule(tag: &str) -> Value {
 impl Dispatch {
     pub fn prepare(settings: &Settings, previous: &Self) -> Result<Self> {
         let mut tags = Vec::new();
+        let mut rules = Vec::new();
+        let mut exits = Vec::new();
         for (name, enabled) in [
             ("http", settings.http_port.is_some()),
             ("socks", settings.socks_port.is_some()),
             ("mixed", settings.mixed_port.is_some()),
-            ("tun", settings.tun.is_some()),
         ] {
-            if enabled {
-                tags.push(name.to_owned());
+            if !enabled {
+                continue;
+            }
+            tags.push(name.to_owned());
+            if settings.sniffing {
+                // Inspect only IP destinations. A conflicting Host or SNI must
+                // never replace a client-supplied domain in the block rules.
+                // A distinct tag on the second pass prevents recursion.
+                let tag = format!("sniff-{name}");
+                rules.push(json!({
+                    "type":"field","inboundTag":[name],"network":"tcp",
+                    "ip":["0.0.0.0/0","::/0"],"outboundTag":tag
+                }));
+                exits.push(json!({
+                    "tag":tag, "protocol":"loopback",
+                    "settings":{"inboundTag":tag, "sniffing":{
+                        "enabled":true, "destOverride":["http","tls"], "routeOnly":true
+                    }}
+                }));
+                tags.push(tag);
             }
         }
-        let mut rules = Vec::new();
-        let mut exits = Vec::new();
+        if settings.tun.is_some() {
+            tags.push("tun".to_owned());
+        }
         let balancers = routing::configure(settings, &tags, &mut rules, &mut exits)?;
         if settings.direct_bypass.is_some() {
             rules.push(probe_rule("direct-dpi"));

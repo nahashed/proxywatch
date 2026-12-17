@@ -8,7 +8,7 @@ Choose an IPv4 or IPv6 address under **Settings → Proxy address and access**. 
 
 In JSON, `listen_address` sets the address and `proxy_auth` contains the shared `username` and `password`. Use `null` to disable authentication on loopback only. For network access, select the intended interface address and set both credentials. Use a trusted network or encrypted tunnel. Proxy authentication alone does not encrypt the connection. Keep the settings directory private.
 
-When the preferred node recovers, new connections use it immediately. Existing connections on the healthy backup get up to `drain_seconds` to finish (default 600, range 0–86400). Change **Settings → UDP and connection draining → Connection drain timeout** or use zero to close them immediately. Failed, excluded or removed nodes and service shutdown bypass this grace period.
+When the preferred node recovers, new connections use it immediately. Existing connections on the healthy backup get up to `drain_seconds` to finish (default 600, range 0–86400). Change **Settings → Local listeners and access → Proxy connections → Connection drain timeout** or use zero to close them immediately. Failed, excluded or removed nodes and service shutdown bypass this grace period.
 
 Experimental connection pacing is off by default (`connection_pacing: null`). Set `{"connection_pacing":{"max_new":3,"window_ms":1000}}` to admit up to three new TCP connections per rolling second across the HTTP, SOCKS5 and mixed listeners when the main route uses raw TCP without multiplexing. Other connections wait. Each node has its own window. Both values must be positive integers. Pacing happens before Xray chooses a service or a direct route. Prometheus counts admitted connections in `proxywatch_pacing_admitted_total` and the subset that waited in `proxywatch_pacing_delayed_total`.
 
@@ -22,7 +22,20 @@ To use only the shared port with an existing configuration, run the following co
 printf '%s\n' '{"mixed_port":10810,"http_port":null,"socks_port":null}' | proxywatch configure --stdin --merge
 ```
 
-UDP is off by default. Enable **SOCKS5 UDP** under **Settings → UDP and connection draining** or set `udp` to `true`. It requires a SOCKS5 or shared port on a loopback address, such as `127.0.0.1` or `::1`, and a client that supports UDP ASSOCIATE. **Use UDP only on a trusted device.** SOCKS5 does not authenticate individual UDP datagrams, even with a proxy password.
+UDP is off by default. Enable **SOCKS5 UDP** under **Settings → Local listeners and access → Proxy connections** or set `udp` to `true`. It requires a SOCKS5 or shared port on a loopback address, such as `127.0.0.1` or `::1`, and a client that supports UDP ASSOCIATE. **Use UDP only on a trusted device.** SOCKS5 does not authenticate individual UDP datagrams, even with a proxy password.
+
+## Domain detection
+
+Enable this on a router when clients resolve names locally and send IP addresses to the proxy. Open **Settings → Local listeners and access → Proxy connections → Domain detection**, or apply the change from the shell.
+
+```sh
+printf '%s\n' '{"sniffing":true}' | pwch configure --stdin --merge
+pwch reload
+```
+
+By default, detection is off. When enabled, Xray can match [domain rules](routing.md) against HTTP Host or visible TLS SNI on new TCP connections to IP addresses on the main HTTP, SOCKS5 and shared ports. For example, a connection to an IP with SNI `video.example.org` can follow the service rule `domain:example.org`. If the client supplies a domain to the proxy, that name takes precedence. UDP, TUN and dedicated service ports are unchanged.
+
+Xray keeps the original destination (`routeOnly: true`) so IP blocks and direct-route private network checks still apply. This keeps the client's DNS result, even if it is wrong. To have the upstream proxy resolve a name, pass the name directly, for example with `socks5h://`. A hidden or missing hostname can prevent a domain match.
 
 ## Reusing ports from an existing Xray
 

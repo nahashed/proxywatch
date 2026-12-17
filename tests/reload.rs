@@ -150,9 +150,7 @@ fn edge_to(binary: &str, target: Option<&str>) -> Result<(Process, String)> {
     ))
 }
 
-fn tunnel(port: u16) -> Result<(TcpStream, TcpStream)> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let addr = listener.local_addr()?;
+fn connect_http(port: u16, addr: std::net::SocketAddr) -> Result<TcpStream> {
     let mut client = TcpStream::connect(("127.0.0.1", port))?;
     client.set_read_timeout(Some(WAIT))?;
     write!(client, "CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n")?;
@@ -163,6 +161,12 @@ fn tunnel(port: u16) -> Result<(TcpStream, TcpStream)> {
             break;
         }
     }
+    Ok(client)
+}
+
+fn tunnel(port: u16) -> Result<(TcpStream, TcpStream)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = connect_http(port, listener.local_addr()?)?;
     client.write_all(b"a")?;
     listener.set_nonblocking(true)?;
     let mut peer = None;
@@ -236,6 +240,7 @@ fn reload_is_atomic_and_keeps_an_unaffected_tunnel_open() -> Result<()> {
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let initial = json!({
         "manual_links":[link], "xray_binary":binary, "http_port":port, "socks_port":null,
+        "routing":{"block":["domain:blocked.invalid"]},
         "check_url":url, "control_url":url, "interval_seconds":2, "timeout_seconds":3
     });
     fs::write(&settings, initial.to_string())?;
@@ -277,6 +282,31 @@ fn reload_is_atomic_and_keeps_an_unaffected_tunnel_open() -> Result<()> {
         .build()?;
     let reachable = || proxy.get(&url).send().is_ok_and(|r| r.status() == 204);
     assert!(reachable());
+
+    let origin_port = reqwest::Url::parse(&url)?.port().unwrap();
+    let by_ip = || -> Result<bool> {
+        let mut stream = connect_http(port, ([127, 0, 0, 1], origin_port).into())?;
+        stream.write_all(b"GET /check HTTP/1.1\r\nHost: blocked.invalid\r\n\r\n")?;
+        let mut status = String::new();
+        match BufReader::new(stream).read_line(&mut status) {
+            Ok(0) => Ok(false),
+            Err(err) if err.kind() == ErrorKind::ConnectionReset => Ok(false),
+            result => {
+                result?;
+                ensure!(status.starts_with("HTTP/1.1 204"));
+                Ok(true)
+            }
+        }
+    };
+    assert!(by_ip()?);
+    let mut sniffing = initial.clone();
+    sniffing["sniffing"] = json!(true);
+    fs::write(&settings, sniffing.to_string())?;
+    reload(200)?;
+    assert!(!by_ip()?);
+    fs::write(&settings, initial.to_string())?;
+    reload(200)?;
+    assert!(by_ip()?);
 
     fs::write(&settings, br#"{"private-canary":"#)?;
     assert_eq!(reload(400)?["error"], "invalid_settings");

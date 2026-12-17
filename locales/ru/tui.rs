@@ -248,8 +248,11 @@ macro_rules! tui_ru {
     (http_only) => { "Только HTTP" };
     (socks_port) => { "Порт SOCKS5" };
     (http_port) => { "Порт HTTP" };
-    (engine_options) => { "UDP и завершение соединений" };
-    (engine_summary) => { "UDP {}" };
+    (engine_options) => { "Соединения прокси" };
+    (engine_summary) => { "UDP {} · анализ домена {}" };
+    (sniffing_choice) => { "Анализ домена · {}" };
+    (sniffing_help) => { "Если клиент передал IP-адрес, правила на основных портах учитывают HTTP Host или TLS SNI. Адрес назначения сохранится." };
+    (sniffing_prompt) => { "Определять домен на основных портах?" };
     (udp_choice) => { "SOCKS5 UDP · {}" };
     (udp_prompt) => { "Разрешить UDP через SOCKS5?" };
     (udp_warning) => { "SOCKS5 не проверяет подлинность UDP-датаграмм даже при доступе по паролю. Включайте UDP только на доверенном устройстве." };
