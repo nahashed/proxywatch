@@ -67,3 +67,24 @@ jobs:
               cargo test --manifest-path "$manifest" --locked
             done
           done
+      - name: Test OpenWrt service with the verified Xray binary
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 10
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          deploy/build-linux.sh
+          # Stage just the two files consumed by the offline service test.
+          name=proxywatch-ci-linux-x86_64
+          install -Dm755 target/x86_64-unknown-linux-musl/release/proxywatch "$RUNNER_TEMP/$name/proxywatch"
+          install -Dm755 deploy/openwrt/proxywatch "$RUNNER_TEMP/$name/deploy/openwrt/proxywatch"
+          (
+            cd "$RUNNER_TEMP"
+            tar -czf "$name.tar.gz" "$name"
+            sha256sum "$name.tar.gz" > SHA256SUMS
+          )
+          config=$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")
+          DOCKER_CONFIG="$config" tests/openwrt.sh "$RUNNER_TEMP/$name.tar.gz" "$RUNNER_TEMP/xray"

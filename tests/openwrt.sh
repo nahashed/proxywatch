@@ -7,9 +7,16 @@ set -euo pipefail
     exit 2
 }
 case "$1" in
-    *-linux-aarch64.tar.gz) target=aarch64_generic ;;
-    *-linux-armv7.tar.gz) target=arm_cortex-a9_vfpv3-d16 ;;
-    *) echo 'Expected an ARM64 or ARMv7 Linux release' >&2; exit 2 ;;
+    *-linux-x86_64.tar.gz)
+        target=x86_64
+        digest=14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af ;;
+    *-linux-aarch64.tar.gz)
+        target=aarch64_generic
+        digest=22f13387da208c0fb4150c41f3ec12e34cc5994a0717a49e50aa9f9ae6cb5e7b ;;
+    *-linux-armv7.tar.gz)
+        target=arm_cortex-a15_neon-vfpv4
+        digest=c32d38ebe9811c647a4171b745313cb221b968198be52cedea9a4632b26195f8 ;;
+    *) echo 'Expected an x86_64, ARM64 or ARMv7 Linux release' >&2; exit 2 ;;
 esac
 archive=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 xray=$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2")
@@ -18,7 +25,7 @@ sums=$(dirname "$archive")/SHA256SUMS
 docker run --rm -i --network none --entrypoint /bin/sh \
     -v "$archive:/release/$(basename "$archive"):ro" -v "$sums:/release/SHA256SUMS:ro" \
     -v "$xray:/usr/bin/xray:ro" \
-    "openwrt/rootfs:$target-25.12.6" -es <<'SH'
+    "openwrt/rootfs:$target-25.12.6@sha256:$digest" -es <<'SH'
 mkdir -p /var/run/ubus /var/lock /tmp/test
 cd /release
 set -- proxywatch-*-linux-*.tar.gz
