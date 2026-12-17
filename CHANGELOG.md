@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.9.0](https://github.com/nahashed/proxywatch/releases/tag/v1.9.0)
+
+- Set `internet_check_urls` to distinguish an offline network from failed nodes. Status, events and webhooks report the result without disclosing the check URLs.
+- Optionally allow direct fallback on the main HTTP, SOCKS5 and mixed ports. New connections return to a node when it recovers. Direct traffic exposes your IP.
+- Enable domain detection for clients that send an IP address. Choose service rules from searchable geo categories or use the built-in lists. Telegram includes IPv4 and IPv6 ranges.
+- Follow the [home network guide](https://nahashed.github.io/proxywatch/guide/home.html) to try these settings on one device first. All three new network options are off by default.
+
 ## [1.8.1](https://github.com/nahashed/proxywatch/releases/tag/v1.8.1)
 
 - Install on Entware even when only `/opt/bin` provides `uname`.
