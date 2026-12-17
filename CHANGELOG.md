@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.8.1](https://github.com/nahashed/proxywatch/releases/tag/v1.8.1)
+
+- Install on Entware even when only `/opt/bin` provides `uname`.
+- The MIPS32r2 little-endian build has passed installation, authentication and failover tests on physical hardware. See the [memory measurements](https://nahashed.github.io/proxywatch/guide/entware.html).
+- MCP Code Mode now distinguishes JavaScript exceptions, failed tool calls and unknown tools. The response keeps the original error field and logs.
+
 ## [1.8.0](https://github.com/nahashed/proxywatch/releases/tag/v1.8.0)
 
 - Try the experimental `linux-mipsel` archive for MIPS32r2 with [Entware](https://nahashed.github.io/proxywatch/guide/entware.html). Testing used QEMU only. Physical routers remain untested.

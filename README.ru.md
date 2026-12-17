@@ -26,7 +26,7 @@
 
 Для OpenWrt 24.10 и 25.12 доступны сборки x86_64, ARM64 и ARMv7 hard-float. [Инструкции для OpenWrt и Docker Compose](https://nahashed.github.io/proxywatch/ru/guide/install.html). Один и тот же образ доступен по адресам `ghcr.io/nahashed/proxywatch` и [`docker.io/nahashed/proxywatch`](https://hub.docker.com/r/nahashed/proxywatch).
 
-Для [MIPS с Entware](https://nahashed.github.io/proxywatch/ru/guide/entware.html) доступна экспериментальная сборка. Она проверена только в QEMU.
+Для [MIPS с Entware](https://nahashed.github.io/proxywatch/ru/guide/entware.html) используйте архив `linux-mipsel` и установщик из руководства.
 
 ## Что ещё можно сделать
 

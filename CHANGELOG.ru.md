@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md)
 
+## [1.8.1](https://github.com/nahashed/proxywatch/releases/tag/v1.8.1)
+
+- Установщик на Entware находит `uname`, даже если команда есть только в `/opt/bin`.
+- Сборка для MIPS32r2 little-endian прошла проверку установки, авторизации и переключения узлов на физическом роутере. В руководстве есть [замеры памяти](https://nahashed.github.io/proxywatch/ru/guide/entware.html).
+- В режиме Code Mode для MCP теперь можно отличить исключение JavaScript от отказа инструмента и вызова неизвестного инструмента. Прежнее поле ошибки и журнал сохранены.
+
 ## [1.8.0](https://github.com/nahashed/proxywatch/releases/tag/v1.8.0)
 
 - Добавили экспериментальную сборку `linux-mipsel` для MIPS32r2 с Entware. Проверили её в QEMU. На физическом роутере сборку пока не проверяли.

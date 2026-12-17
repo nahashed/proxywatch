@@ -2,7 +2,7 @@ English | [Русский](entware.ru.md) | [Quick start](quickstart.md)
 
 # MIPS with Entware
 
-**Experimental.** The `linux-mipsel` archive targets MIPS32r2 little-endian with the Entware `mipselsf-k3.4` feed. Testing used QEMU only. Physical routers, boot integration and swap on a real drive remain untested.
+Use the `linux-mipsel` archive for MIPS32r2 little-endian with the Entware `mipselsf-k3.4` feed. Hardware tests covered installation, LAN authentication, failover and shutdown. Boot integration and swap on a physical drive remain untested.
 
 The lite build keeps HTTP, SOCKS5, health checks, failover, notifications and standard MCP tools. It omits the JavaScript engine and [Code Mode](automation.md#code-mode). The `--codemode` option reports that it is unavailable. Run `proxywatch --version` to check for the `(lite)` suffix.
 
@@ -20,7 +20,7 @@ grep -E '^(MemTotal|MemAvailable|SwapTotal):' /proc/meminfo
 Look for `arch=mipsel`, `cpu_type=mips32r2`, `float=soft` and the `mipsel-3.4` package architecture. Stop if the drive is missing or the architecture differs.
 
 - **Storage.** Allow about 13 MiB for Proxywatch and 33 MiB for Xray, plus space for Entware packages, downloaded archives, temporary copies during updates and SQLite history.
-- **Memory.** With two healthy test nodes, a development build used 28,640 KiB of resident memory and Xray 26.10.29 used 54,440 KiB. Both readings include QEMU overhead. Actual usage depends on the device, subscription and traffic.
+- **Memory.** On a 256 MiB router without swap, the highest combined RSS of Proxywatch and Xray 26.10.29 was 39.3 MiB. At least 149.5 MiB remained available. These samples cover 30 minutes at one-minute intervals with nine nodes and light traffic. Memory use depends on the subscription and traffic.
 - **128 MiB of RAM.** Enable swap on the external drive using the firmware’s storage settings before starting the service. Check `cat /proc/swaps` after reboot. Keep swap off internal flash. Proxywatch does not create a swap file.
 
 ## Install or update
