@@ -111,9 +111,18 @@ fn install(release: &Release, script: &[u8], bash: &Path) -> Result<()> {
     );
     // The Linux installer reopens its script via sudo. Keep the verified file
     // private and alive until the installer exits, and pass the tag as one argv.
-    let mut file = tempfile::NamedTempFile::new().context(message!(update_install))?;
+    let mut file = if crate::ENTWARE {
+        tempfile::NamedTempFile::new_in(crate::storage::temporary_directory())
+    } else {
+        tempfile::NamedTempFile::new()
+    }
+    .context(message!(update_install))?;
     file.write_all(script).context(message!(update_install))?;
-    let status = Command::new(bash)
+    let mut command = Command::new(bash);
+    if crate::ENTWARE {
+        command.env("TMPDIR", crate::storage::temporary_directory());
+    }
+    let status = command
         .env_remove("BASH_ENV")
         .env_remove("ENV")
         .arg("--")
@@ -136,7 +145,11 @@ fn bash() -> Result<PathBuf> {
         Ok(prefix.join("bin/bash"))
     }
     #[cfg(not(target_os = "android"))]
-    Ok(PathBuf::from("/bin/bash"))
+    Ok(PathBuf::from(if crate::ENTWARE {
+        "/opt/bin/bash"
+    } else {
+        "/bin/bash"
+    }))
 }
 
 pub fn run(check: bool) -> Result<()> {

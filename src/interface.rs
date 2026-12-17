@@ -576,8 +576,13 @@ impl Interface {
                 service_failed,
                 service_label(self.language, scope),
                 match scope {
+                    #[cfg(not(all(
+                        target_os = "linux",
+                        target_arch = "mips",
+                        target_endian = "little"
+                    )))]
                     Scope::User => "systemctl --user status proxywatch.service",
-                    Scope::System => "systemctl --system status proxywatch.service",
+                    Scope::System => crate::user_service::STATUS_COMMAND,
                 }
             ))?,
             None if self.installer_setup && first_setup && xray_ready => {
@@ -1990,6 +1995,7 @@ impl Interface {
 
 fn service_label(language: Language, scope: crate::user_service::Scope) -> &'static str {
     match scope {
+        #[cfg(not(all(target_os = "linux", target_arch = "mips", target_endian = "little")))]
         crate::user_service::Scope::User => tui!(language, user_scope),
         crate::user_service::Scope::System => tui!(language, system_scope),
     }

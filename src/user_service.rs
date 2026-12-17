@@ -8,6 +8,11 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[path = "foreground.rs"]
+mod foreground;
+pub use foreground::foreground_command;
+
+pub(crate) const STATUS_COMMAND: &str = "systemctl --system status proxywatch.service";
 const PROGRAM: &str = "/usr/local/bin/proxywatch";
 const UNIT: &str = "proxywatch.service";
 const USER_FRAGMENT: &str = "/usr/local/lib/systemd/user/proxywatch.service";
@@ -497,23 +502,6 @@ fn manager_directory(environment: &[u8]) -> Option<PathBuf> {
         None => variable(b"HOME=")?.join(".config"),
     };
     base.is_absolute().then(|| base.join("proxywatch"))
-}
-
-pub fn foreground_command(directory: Option<&Path>) -> String {
-    fn quote(path: &Path) -> String {
-        if let Some(text) = path.to_str()
-            && !text.chars().any(char::is_control)
-        {
-            return format!("'{}'", text.replace('\'', "'\\''"));
-        }
-        // Bash byte escapes also preserve non-UTF-8 directory names.
-        format!("$'{}'", path.as_os_str().as_bytes().escape_ascii())
-    }
-    let program = env::current_exe().map_or_else(|_| "proxywatch".into(), |path| quote(&path));
-    match directory {
-        Some(directory) => format!("{program} --directory {} run", quote(directory)),
-        None => format!("{program} run"),
-    }
 }
 
 #[cfg(test)]

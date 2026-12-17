@@ -52,6 +52,9 @@ pub(crate) fn reserve_port() -> Result<(socket2::Socket, SocketAddr)> {
 
 pub(crate) fn xray_command(binary: &str) -> Command {
     let mut command = Command::new(binary);
+    if crate::ENTWARE {
+        command.env("TMPDIR", crate::storage::temporary_directory());
+    }
     command
         .env_remove("XRAY_LOCATION_CONFDIR")
         .env_remove("xray.location.confdir");
@@ -129,7 +132,8 @@ impl HandoverProbe {
             (None, Some(addr)) => format!("socks5h://{addr}"),
             (None, None) => bail!(message!(no_listeners)),
         };
-        let mut input = tempfile::tempfile().context(message!(prepare_xray))?;
+        let mut input = tempfile::tempfile_in(crate::storage::temporary_directory())
+            .context(message!(prepare_xray))?;
         serde_json::to_writer(&mut input, &config)?;
         input.flush()?;
         input.rewind()?;

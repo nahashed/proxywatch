@@ -65,7 +65,7 @@ pub(crate) fn recover(paths: &Paths) -> Result<()> {
     if socket_directory_name(dir)
         && identity(&fs::metadata(&root)?) == owner.root
         && (dir.parent() == Some(&root)
-            || dir.parent() == Some(&std::env::temp_dir().canonicalize()?))
+            || dir.parent() == Some(&crate::storage::temporary_directory().canonicalize()?))
         && fs::symlink_metadata(dir)
             .is_ok_and(|m| m.is_dir() && private(&m) && identity(&m) == owner.identity)
     {

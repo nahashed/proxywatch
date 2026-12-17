@@ -2,7 +2,7 @@ use std::{
     env, fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 const MINIMUM_VERSION: [u32; 3] = [26, 7, 28];
@@ -49,6 +49,9 @@ fn standard_binaries() -> Vec<String> {
 
 #[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn standard_binaries() -> Vec<String> {
+    if crate::ENTWARE {
+        return vec!["/opt/sbin/xray".to_owned()];
+    }
     [
         "/usr/local/lib/proxywatch/xray",
         "/usr/local/bin/xray",
@@ -143,21 +146,35 @@ pub(crate) fn probe_binary(configured: &str) -> Option<(PathBuf, [u32; 3])> {
         std::path::absolute(candidate).ok()?
     };
     // A user-supplied executable might not implement the version command.
-    let mut command = if cfg!(target_os = "linux") {
-        let mut command = Command::new("/usr/bin/timeout");
-        command.args(["-k", "1", "4"]).arg(&path);
+    #[cfg(all(target_os = "linux", target_arch = "mips", target_endian = "little"))]
+    let (success, stdout) = {
+        let mut command = Command::new(&path);
         command
-    } else {
-        Command::new(&path)
+            .arg("version")
+            .env("TMPDIR", crate::storage::temporary_directory());
+        let (status, bytes) = crate::user_service::bounded_output(command, 4)?;
+        (status.success(), bytes)
     };
-    let output = command
-        .arg("version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let version = version_number(&output.stdout)?;
-    (output.status.success() && version >= MINIMUM_VERSION).then_some((path, version))
+    #[cfg(not(all(target_os = "linux", target_arch = "mips", target_endian = "little")))]
+    let (success, stdout) = {
+        use std::process::Stdio;
+        let mut command = if cfg!(target_os = "linux") {
+            let mut command = Command::new("/usr/bin/timeout");
+            command.args(["-k", "1", "4"]).arg(&path);
+            command
+        } else {
+            Command::new(&path)
+        };
+        let output = command
+            .arg("version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        (output.status.success(), output.stdout)
+    };
+    let version = version_number(&stdout)?;
+    (success && version >= MINIMUM_VERSION).then_some((path, version))
 }
 
 #[cfg(test)]

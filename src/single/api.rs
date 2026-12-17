@@ -39,7 +39,7 @@ impl Api {
             builder.tempdir_in(root)?
         } else {
             // Termux sets TMPDIR to a writable private directory.
-            builder.tempdir_in(std::env::temp_dir().canonicalize()?)?
+            builder.tempdir_in(crate::storage::temporary_directory().canonicalize()?)?
         };
         let socket = socket_path(directory.path()).context(message!(xray_control))?;
         Ok(Self {

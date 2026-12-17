@@ -128,11 +128,11 @@ pub fn external_bind_issues(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn lock_owner_pid(paths: &Paths) -> Option<u32> {
+pub(crate) fn flock_pid(paths: &Paths) -> Option<u32> {
     // Linux exposes the PID holding this installation's flock, including a foreground monitor.
     let metadata = fs::metadata(paths.directory().join("daemon.lock")).ok()?;
     let locks = fs::read_to_string("/proc/locks").ok()?;
-    let pid = locks.lines().find_map(|row| {
+    locks.lines().find_map(|row| {
         let mut fields = row.split_ascii_whitespace().skip(1);
         if fields.next()? != "FLOCK" || fields.next()? != "ADVISORY" || fields.next()? != "WRITE" {
             return None;
@@ -143,7 +143,12 @@ pub(crate) fn lock_owner_pid(paths: &Paths) -> Option<u32> {
             && u32::from_str_radix(file.next()?, 16).ok()? == nix::libc::minor(metadata.dev())
             && file.next()?.parse::<u64>().ok()? == metadata.ino())
         .then_some(pid)
-    })?;
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn lock_owner_pid(paths: &Paths) -> Option<u32> {
+    let pid = flock_pid(paths)?;
     let owner = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
     let program = env::current_exe().ok()?;
     let executable = owner.as_os_str().as_encoded_bytes();

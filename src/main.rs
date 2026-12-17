@@ -30,7 +30,18 @@ mod subscription_identity;
 mod test_fixtures;
 mod tun;
 mod update;
+#[cfg_attr(
+    all(target_os = "linux", target_arch = "mips", target_endian = "little"),
+    path = "entware_service.rs"
+)]
 mod user_service;
+// Exercise Entware's service validation on native CI runners as well.
+#[cfg(all(
+    test,
+    not(all(target_os = "linux", target_arch = "mips", target_endian = "little"))
+))]
+#[allow(dead_code)]
+mod entware_service;
 mod webhooks;
 mod xray_binary;
 mod xray_listeners;
@@ -44,6 +55,12 @@ use std::{
     path::PathBuf,
     process::ExitCode,
 };
+
+const ENTWARE: bool = cfg!(all(
+    target_os = "linux",
+    target_arch = "mips",
+    target_endian = "little"
+));
 
 fn template(command: &str) -> String {
     let labels = text();

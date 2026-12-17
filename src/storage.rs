@@ -647,6 +647,16 @@ fn write_snapshot(transaction: &Transaction<'_>, state: &State) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const ENTWARE_DATA: &str = "/opt/etc/proxywatch";
+
+pub(crate) fn temporary_directory() -> PathBuf {
+    if crate::ENTWARE {
+        PathBuf::from("/opt/tmp")
+    } else {
+        env::temp_dir()
+    }
+}
+
 impl Paths {
     pub fn directory(&self) -> &std::path::Path {
         &self.directory
@@ -654,6 +664,7 @@ impl Paths {
 
     pub fn resolve(directory: Option<PathBuf>) -> Result<Self> {
         let directory = directory
+            .or_else(|| crate::ENTWARE.then(|| PathBuf::from(ENTWARE_DATA)))
             .or_else(|| env::var_os("XDG_CONFIG_HOME").map(|p| PathBuf::from(p).join("proxywatch")))
             .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".config/proxywatch")))
             .context(message!(choose_directory))?;
