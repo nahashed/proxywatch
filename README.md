@@ -34,7 +34,7 @@ For [MIPS with Entware](https://nahashed.github.io/proxywatch/guide/entware.html
 - [Apply saved settings](https://nahashed.github.io/proxywatch/guide/automation.html) with `pwch reload`. Connections on unchanged routes stay open.
 - [Diagnose a failing node](https://nahashed.github.io/proxywatch/guide/checks.html) when a small request works but a download stalls.
 - [Get alerts](https://nahashed.github.io/proxywatch/guide/alerts.html) through Telegram or SMTP, sign webhooks and scrape Prometheus metrics.
-- [Control Proxywatch from Telegram](https://nahashed.github.io/proxywatch/guide/alerts.html#control-from-telegram) with a dedicated bot. Inspect failures and switch nodes without opening a terminal.
+- [Control Proxywatch from Telegram](https://nahashed.github.io/proxywatch/guide/alerts.html#control-from-telegram) with one bot for one or more instances. Inspect failures and switch nodes without opening a terminal.
 - [Automate setup](https://nahashed.github.io/proxywatch/guide/automation.html) with JSON, the CLI and the local API.
 
 [Offline guide](docs/quickstart.md) · [Settings and API v1](docs/reference.md) · [Build from source](docs/build.md) · [Report a problem](https://github.com/nahashed/proxywatch/issues)

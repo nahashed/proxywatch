@@ -12,7 +12,7 @@ A change to the main direct fallback emits `route.direct` when it starts, `route
 
 ## Control from Telegram
 
-By default the bot only sends alerts. To enable control, use a dedicated bot, a numeric chat ID and **Settings → Notifications**. Prefer a private chat. In a group, every member who can interact with the bot can control the proxy.
+By default the bot only sends alerts. Under **Settings → Notifications**, enter a numeric chat ID and enable control. Leave sharing off if you control just one instance. Prefer a private chat. In a group, every member who can interact with the bot can control the proxy.
 
 For an existing alert bot, enable control and reload the service with these commands.
 
@@ -23,7 +23,32 @@ pwch reload
 
 Open **Status** or **Nodes** under an alert, or send `/status` or `/nodes`. Status shows the current route and lets you refresh subscriptions, pause or resume switching, and restore automatic selection. The node list shows the stage of a failed check when known. Select a node to route new connections through it. If other connections are open, **Keep** lets them finish within `drain_seconds` and **Close** disconnects them immediately. Confirm in the same account within five minutes. Open a new menu if the buttons expire. Chat actions never rewrite the saved configuration.
 
-Control uses [Bot API long polling](https://core.telegram.org/bots/api#getupdates) through the same active proxy as alerts. When all routes fail, control waits for recovery. A webhook or another client polling the same bot can cause a conflict. Proxywatch reports the conflict and stops polling. Alerts continue without buttons. Resolve the conflict and run `pwch reload` to resume polling, even if the settings are unchanged. To return to alerts only, set `telegram.control` to `false` and reload.
+### One bot for several instances
+
+Use shared mode to control several servers from the same bot. Each instance reads only commands from its configured chat. You can use one private chat for all of them or assign different chats.
+
+1. Give each instance a distinct `instance_name`. Proxywatch cannot detect duplicate names on other machines.
+2. Upgrade all instances that receive commands to 1.11.0 or later. Use the same bot token on each. Disconnect other programs that read the bot’s updates and remove any Telegram webhook.
+3. In **Settings → Notifications**, enable control and answer **Yes** to sharing on each instance. For a bot already configured for alerts, run the following on each machine.
+
+```sh
+printf '%s\n' '{"telegram":{"control":true,"shared":true}}' | pwch configure --stdin --merge
+pwch reload
+```
+
+- `/status` and `/nodes` ask every instance in your chat for a panel. Check the name in the header before choosing a node.
+- `/status ct7` matches both `ct707` and `ct717`. Use `/nodes ct717` to narrow the list. Matching ignores case. In groups you can also address the bot by its Telegram username.
+- Buttons under a panel or alert go back to the instance that sent it. On older, unlabelled menus, **Status** and **Nodes** reach all instances. Open a fresh panel for other actions.
+
+Allow a few seconds for the first reply. After a button press, the selected instance polls more often for one minute. A slow connection or several servers polling together can push the wait past 10 seconds. An instance that cannot poll during the 30-second delivery window may miss a command. After a restart, queued commands are skipped. If a reply is missing, check `/status` before repeating an action.
+
+Use up to five or six instances per bot. Split larger fleets across bots. Telegram limits groups to 20 messages per minute per bot, so prefer a private chat.
+
+### Troubleshooting control
+
+Proxywatch polls the [Bot API](https://core.telegram.org/bots/api#getupdates) through the active proxy. An instance without a working proxy cannot respond until it recovers. The others keep working.
+
+A Telegram webhook stops polling. Sharing a token with an instance running 1.10.0 or with sharing off can stop control on that instance. Check `telegram_control` in `pwch status --json`. In `conflict`, alerts continue without buttons. Resolve the conflict and run `pwch reload` even if settings have not changed. To return to alerts only, set both `telegram.shared` and `telegram.control` to `false` and reload.
 
 ## Webhooks
 

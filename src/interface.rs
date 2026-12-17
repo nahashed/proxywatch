@@ -1655,7 +1655,11 @@ impl Interface {
                 token,
                 chat_id,
                 control,
-                shared: control && existing.is_some_and(|t| t.shared),
+                shared: control
+                    && self.confirm(
+                        tui!(self.language, telegram_shared),
+                        existing.is_some_and(|t| t.shared),
+                    )?,
             })
         } else {
             None

@@ -347,7 +347,8 @@ macro_rules! tui_en {
     (notify_changes) => { "Changes only" };
     (notify_interval) => { "Notification interval in seconds (1800 seconds = 30 minutes)" };
     (telegram_token) => { "Telegram bot token" };
-    (telegram_control) => { "Allow everyone in this chat to control Proxywatch? Use a dedicated bot and a numeric chat ID." };
+    (telegram_control) => { "Allow everyone in this chat to control Proxywatch? A numeric chat ID is required." };
+    (telegram_shared) => { "Share this bot with other Proxywatch instances? Enable sharing on each instance you control." };
     (telegram_chat_id) => { "Telegram chat ID" };
     (smtp_host) => { "SMTP server" };
     (smtp_port) => { "SMTP port" };
