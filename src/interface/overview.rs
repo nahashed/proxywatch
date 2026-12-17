@@ -16,6 +16,9 @@ fn headline(lang: Language, state: &State, running: bool) -> &'static str {
 }
 
 fn guidance(lang: Language, state: &State) -> &'static str {
+    if state.internet == Some(false) {
+        return crate::alert_text::alerts(lang).internet_down;
+    }
     let stage = if let Some(active) = &state.active {
         state.nodes.get(active).and_then(|node| node.failure_stage)
     } else {

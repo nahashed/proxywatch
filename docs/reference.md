@@ -31,7 +31,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
   "check_url": "https://telegram.org/", "control_url": "https://www.gstatic.com/generate_204",
   "interval_seconds": 30, "reserve_interval_seconds": 900, "failure_threshold": 3,
   "timeout_seconds": 8, "freeze_backoff_seconds": [120, 600],
-  "volume_check": null, "diagnostic_urls": [],
+  "volume_check": null, "diagnostic_urls": [], "internet_check_urls": [],
   "subscription_alerts": {"expire_days": [7, 3, 1], "traffic_percent": [80, 95]},
   "update_check_hours": null,
   "notification_interval_seconds": 1800, "notification_mode": "summary",
@@ -40,6 +40,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 }
 ```
 
+- **Internet check.** `internet_check_urls` accepts up to four HTTP(S) URLs. An empty list disables it. In CLI and API status, `internet` is `true` if a direct check succeeded, `false` if all failed and `null` if no direct check was needed. See [Health checks](checks.md).
 - **Compatibility.** Missing fields take defaults. Proxywatch reads legacy `"per-node"` as `"single"` and writes `"single"` on the next save. The only engine uses one shared Xray.
 - **Sources.** Formats are `auto`, `mihomo`, `xray-json` and `links`. Up to eight fallback URLs require a primary URL. Refresh routes are `auto`, `proxy` and `direct`. HWID accepts a boolean or a custom ID and requires HTTPS when enabled. `resolve_doh` accepts an HTTPS URL. `manual_links` and link subscriptions accept [SOCKS5 and HTTP upstream proxies](subscriptions.md#socks5-and-http-upstream-proxies) with explicit ports.
 - **Experimental interface nodes.** Use `interface://device#Name` in `manual_links` only. Requires Linux, an existing interface when saving, and Xray 26.11.9 or later when running. See [interface nodes](interfaces.md).
@@ -79,7 +80,7 @@ The CLI reads the latest saved snapshot even when the daemon is offline. If the 
 {
   "schema_version": 1, "configured": false, "paused": false,
   "status": "unknown", "updated_at": 0, "active_is_preferred": null,
-  "services": [], "active_sessions": [], "failure_stage": [], "node_traffic": [],
+  "services": [], "active_sessions": [], "failure_stage": [], "internet": null, "node_traffic": [],
   "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,
   "subscription": null, "subscription_notices": []
 }

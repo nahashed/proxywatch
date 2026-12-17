@@ -1,4 +1,5 @@
 mod control;
+mod internet;
 mod paths;
 use crate::webhooks;
 use control::{Action, checkpoint, inventory};
@@ -273,6 +274,8 @@ impl Round<'_> {
             .map(|(name, health)| (name.clone(), health.available))
             .collect();
         let previous_preference = state.preferred.clone();
+        let prior_health =
+            (!self.settings.internet_check_urls.is_empty()).then(|| state.nodes.clone());
         let mut ordered: Vec<_> = self
             .nodes
             .iter()
@@ -428,6 +431,13 @@ impl Round<'_> {
         {
             set_route(Some(&candidate.engine), active.take())?;
             *active = Some(candidate);
+        }
+        if let Some(previous) = prior_health {
+            if internet::check(self.settings, state, previous, active.is_some(), clock()?) {
+                return Ok(full);
+            }
+        } else {
+            state.internet = None;
         }
         record(
             state,
@@ -766,6 +776,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     }
     let mut state = paths.load_state()?;
     state.active_sessions.clear();
+    state.internet = None;
     // The first refresh can take time. Do not advertise a previous route outside the new policy.
     state.nodes.retain(|name, _| settings.allows_node(name));
     state.preferred = state.preferred.filter(|name| settings.allows_node(name));
@@ -1249,8 +1260,9 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 &mut state,
                 Instant::now(),
             );
-            let next_retry =
-                single.and_then(|_| state.nodes.values().filter_map(|h| h.retry_at).min());
+            let next_retry = single
+                .filter(|_| state.internet != Some(false))
+                .and_then(|_| state.nodes.values().filter_map(|h| h.retry_at).min());
             let delay = next_retry.map_or(settings.interval_seconds, |t| {
                 settings
                     .interval_seconds
@@ -1260,7 +1272,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
         }
         if !stop.load(Ordering::Relaxed) {
-            if !settings.services.is_empty() {
+            if state.internet != Some(false) && !settings.services.is_empty() {
                 let before = state.services.clone();
                 let nodes = inventory(&data);
                 let changes = services.check(
@@ -1353,7 +1365,9 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             if snapshot_pending {
                 next = next.min(next_snapshot);
             }
-            if let Some(service) = services.next() {
+            if state.internet != Some(false)
+                && let Some(service) = services.next()
+            {
                 next = next.min(service);
             }
             if let Some(diagnostic) = diagnostics.next() {
@@ -1515,6 +1529,59 @@ mod tests {
         );
         assert_eq!(state.history.len(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn internet_loss_does_not_penalize_nodes_and_recovers_without_a_reload() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for code in [503, 503, 204] {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut buf = [0; 1024];
+                assert!(client.read(&mut buf).unwrap() > 0);
+                write!(
+                    client,
+                    "HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let mut s = Scenario::default();
+        s.settings.routing.direct.push("127.0.0.1/32".into());
+        s.settings.internet_check_urls = vec![format!("http://{addr}/")];
+        s.settings.freeze_backoff_seconds = vec![60];
+        for _ in 0..2 {
+            s.check(&[("a", None), ("b", None)], true);
+            assert_eq!(s.state.internet, Some(false));
+            assert_eq!(s.state.history.len(), 1);
+            assert_eq!(s.state.history[0].kind, "internet.down");
+            assert!(s.state.pending.is_empty());
+            for health in s.state.nodes.values() {
+                assert_eq!(
+                    (
+                        health.failure_stage,
+                        health.retry_at,
+                        health.failures,
+                        health.freezes
+                    ),
+                    (None, None, 0, 0)
+                );
+            }
+        }
+        s.check(&[("a", None), ("b", None)], true);
+        server.join().unwrap();
+        assert_eq!(s.state.internet, Some(true));
+        assert_eq!(s.state.history[1].kind, "internet.up");
+        assert_eq!(s.state.history[2].kind, "outage");
+        s.check(&[("a", Some(15)), ("b", None)], true);
+        assert_eq!(s.state.internet, None);
+        assert_eq!(s.state.active.as_deref(), Some("a"));
+        assert_eq!(s.state.history.last().unwrap().kind, "recovery");
     }
 
     #[derive(Default)]

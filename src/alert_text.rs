@@ -1,6 +1,8 @@
 use crate::i18n::Language;
 
 pub struct AlertText {
+    pub internet_down: &'static str,
+    pub internet_up: &'static str,
     pub delayed: &'static str,
     pub unknown_kind: &'static str,
     pub instance: &'static str,

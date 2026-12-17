@@ -415,7 +415,9 @@ impl Interface {
                     _ => {}
                 },
                 Some(4) => {
-                    self.checks(&mut settings)?;
+                    if self.checks(&mut settings)? {
+                        self.internet_checks(&mut settings)?;
+                    }
                 }
                 Some(5) => self.dpi_overview(paths, &settings)?,
                 Some(6) => self.settings_guide(
@@ -1469,6 +1471,24 @@ impl Interface {
         Ok(true)
     }
 
+    fn internet_checks(&self, settings: &mut Settings) -> Result<()> {
+        let lang = self.language;
+        let current = &settings.internet_check_urls;
+        self.line(tui!(lang, internet_hint))?;
+        let mut urls = Vec::new();
+        if self.confirm(tui!(lang, internet_check), !current.is_empty())? {
+            for index in 0..4 {
+                let previous = current.get(index).map_or("", String::as_str);
+                if index > 0 && !self.confirm(tui!(lang, internet_more), !previous.is_empty())? {
+                    break;
+                }
+                urls.push(self.secret(tui!(lang, internet_url), previous)?);
+            }
+        }
+        settings.internet_check_urls = urls;
+        Ok(())
+    }
+
     fn diagnostic_resources(
         &self,
         current: &[DiagnosticResource],
@@ -1725,6 +1745,9 @@ impl Interface {
             status,
             elapsed_label(self.language, now(), state.updated_at)
         ))?;
+        if running && state.internet == Some(false) {
+            self.line(crate::alert_text::alerts(self.language).internet_down)?;
+        }
         if !running {
             self.line(tui!(self.language, last_snapshot))?;
         }

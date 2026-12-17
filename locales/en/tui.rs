@@ -317,6 +317,10 @@ macro_rules! tui_en {
     (diagnostics_hint) => { "Select resources with Space and continue with Enter. Results appear in the status view." };
     (diagnostics) => { "Which resources should Proxywatch also check through the proxy?" };
     (add_diagnostic) => { "Add a custom resource URL?" };
+    (internet_hint) => { "When all nodes fail, check up to four URLs directly. Choose sites normally reachable here, such as https://example.org/ or https://ya.ru/." };
+    (internet_check) => { "Check the internet without a proxy?" };
+    (internet_more) => { "Check another site?" };
+    (internet_url) => { "Direct check URL" };
     (diagnostic_url) => { "Resource URL" };
     (saved_resource) => { "Resource {} ({})" };
     (diagnostic_limit) => { "Select up to 16 resources." };

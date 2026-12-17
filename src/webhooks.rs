@@ -19,6 +19,8 @@ const EVENTS: &[&str] = &[
     "route.failback",
     "route.outage",
     "route.recovered",
+    "internet.down",
+    "internet.up",
     "node.up",
     "node.down",
     "service.route.switched",
@@ -121,6 +123,7 @@ pub fn from_history(settings: &Settings, entry: &Event) -> Vec<Value> {
     let from = label(entry.from.as_deref());
     let to = label(entry.to.as_deref());
     match entry.kind.as_str() {
+        kind @ ("internet.down" | "internet.up") => emit(kind, json!({})),
         kind @ ("switch" | "failback" | "outage" | "recovery") => {
             let kind = match kind {
                 "switch" => "route.switched",

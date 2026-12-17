@@ -99,6 +99,7 @@ pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -
         "schema_version": 1,
         "configured": configured,
         "paused": state.paused,
+        "internet": state.internet,
         "status": status,
         "updated_at": state.updated_at,
         "active_is_preferred": state.active.as_ref().zip(state.preferred.as_ref()).map(|(active, preferred)| active == preferred),

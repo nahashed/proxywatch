@@ -31,7 +31,7 @@
   "check_url": "https://telegram.org/", "control_url": "https://www.gstatic.com/generate_204",
   "interval_seconds": 30, "reserve_interval_seconds": 900, "failure_threshold": 3,
   "timeout_seconds": 8, "freeze_backoff_seconds": [120, 600],
-  "volume_check": null, "diagnostic_urls": [],
+  "volume_check": null, "diagnostic_urls": [], "internet_check_urls": [],
   "subscription_alerts": {"expire_days": [7, 3, 1], "traffic_percent": [80, 95]},
   "update_check_hours": null,
   "notification_interval_seconds": 1800, "notification_mode": "summary",
@@ -40,6 +40,7 @@
 }
 ```
 
+- **Проверка интернета.** В `internet_check_urls` можно задать до четырёх адресов HTTP(S). Пустой список отключает проверку. В статусе CLI и API поле `internet` принимает `true`, если есть успешный прямой запрос, `false`, если ни один запрос не прошёл, и `null`, если проверка не требовалась. См. [проверки](checks.ru.md).
 - **Совместимость.** Пропущенные поля получают значения по умолчанию. Proxywatch читает устаревший режим `"per-node"` как `"single"` и при следующем сохранении записывает `"single"`. Все узлы обслуживает один процесс Xray.
 - **Источники.** Доступны форматы `auto`, `mihomo`, `xray-json` и `links`. При наличии основного URL можно добавить до восьми резервных. Маршрут обновления выбирают из `auto`, `proxy` и `direct`. HWID принимает логическое значение или заданный идентификатор. Для передачи HWID и для URL резолвера `resolve_doh` нужен HTTPS. В `manual_links` и подписках со ссылками можно использовать [SOCKS5 и HTTP в качестве узлов](subscriptions.ru.md#socks5-и-http-в-качестве-узлов) с явным портом.
 - **Экспериментальные узлы на основе интерфейса.** Ссылка `interface://интерфейс#Название` доступна только в `manual_links`. Нужны Linux, существующий интерфейс при сохранении и Xray 26.11.9 или новее при запуске. См. [сетевые интерфейсы](interfaces.ru.md).
@@ -81,7 +82,7 @@
 {
   "schema_version": 1, "configured": false, "paused": false,
   "status": "unknown", "updated_at": 0, "active_is_preferred": null,
-  "services": [], "active_sessions": [], "failure_stage": [], "node_traffic": [],
+  "services": [], "active_sessions": [], "failure_stage": [], "internet": null, "node_traffic": [],
   "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,
   "subscription": null, "subscription_notices": []
 }

@@ -309,6 +309,9 @@ pub(super) fn reconcile(state: &mut State, old: &Settings, settings: &Settings, 
             .iter()
             .any(|s| &s.name == name && old.services.contains(s))
     });
+    if old.internet_check_urls != settings.internet_check_urls {
+        state.internet = None;
+    }
     if old.freeze_backoff_seconds != settings.freeze_backoff_seconds
         || old.check_url != settings.check_url
         || old.control_url != settings.control_url

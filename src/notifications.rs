@@ -248,6 +248,8 @@ pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
         "nodes" => words.nodes,
         "switch" => words.switch,
         "failback" => words.failback,
+        "internet.down" => words.internet_down,
+        "internet.up" => words.internet_up,
         "outage" => words.outage,
         "recovery" => words.recovery,
         "update_available" => words.update_available,

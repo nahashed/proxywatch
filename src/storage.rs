@@ -223,6 +223,7 @@ pub struct Settings {
     pub services: Vec<crate::routing::Service>,
     pub geo_dir: Option<String>,
     pub geo_update: Option<crate::geo::Config>,
+    pub internet_check_urls: Vec<String>,
     pub check_url: String,
     pub control_url: String,
     pub freeze_backoff_seconds: Vec<u64>,
@@ -286,6 +287,7 @@ impl Default for Settings {
             services: Vec::new(),
             geo_dir: None,
             geo_update: None,
+            internet_check_urls: Vec::new(),
             check_url: PRESETS[0].1.into(),
             freeze_backoff_seconds: vec![120, 600],
             volume_check: None,
@@ -447,10 +449,12 @@ impl Settings {
                 .all(|v| v.bytes > 0 && v.min_kbps != Some(0)),
             message!(invalid_volume)
         );
+        ensure!(self.internet_check_urls.len() <= 4, message!(invalid_urls));
         for raw in [self.check_url.as_str(), self.control_url.as_str()]
             .into_iter()
             .chain(samples.map(|v| v.url.as_str()))
             .chain(self.volume_check.iter().map(|v| v.url.as_str()))
+            .chain(self.internet_check_urls.iter().map(String::as_str))
             .chain(self.diagnostic_urls.iter().map(DiagnosticResource::url))
         {
             ensure!(!raw.chars().any(char::is_control), message!(invalid_urls));
@@ -604,6 +608,7 @@ pub struct State {
     pub service_attempted_at: Option<u64>,
     pub active: Option<String>,
     pub status: String,
+    pub internet: Option<bool>,
     pub last_probe: Option<bool>,
     pub diagnostics: BTreeMap<String, bool>,
     pub diagnostic_checked_at: BTreeMap<String, u64>,

@@ -4,6 +4,16 @@ English | [Русский](checks.ru.md) | [Quick start](quickstart.md)
 
 Proxywatch selects the node with the fastest successful HTTP check as the preferred route. By default, Proxywatch checks the active node every 30 seconds and reserves every 15 minutes. After three consecutive failures it checks the reserves immediately. When the preferred node recovers, new connections return to it. During a total outage forwarding stops.
 
+## Check your internet connection
+
+In **Settings → Checks and intervals**, add one to four HTTP or HTTPS addresses you normally reach without a proxy. Leave the list empty to disable direct checks. Pick independent sites that do not require a login. Their operators will see your public IP. Private addresses require an explicit direct rule.
+
+```json
+{"internet_check_urls":["https://example.org/"]}
+```
+
+When no eligible node can carry traffic, Proxywatch checks the addresses in parallel without following redirects. One 2xx or 3xx response means the internet is reachable. If all checks fail, Proxywatch preserves the previous node observations and retry delays and checks again at the active interval. The history, event stream and webhooks record `internet.down` and `internet.up` once per transition. A problem with the selected sites can look like an internet outage.
+
 ## Check additional resources
 
 Under **Checks and intervals**, select additional resources or add your own URLs. Press Enter to keep the suggested interval. For example, set Gemini to `86400` seconds to check it once a day while the primary Telegram check runs every `30` seconds. Open **Details** for the additional results. The primary check controls failover.

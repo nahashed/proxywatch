@@ -1,4 +1,6 @@
 AlertText {
+    internet_down: "Internet unavailable",
+    internet_up: "Internet restored",
     delayed: "All nodes were previously unavailable",
     unknown_kind: "Unknown notification type",
     instance: "Instance",

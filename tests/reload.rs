@@ -61,7 +61,10 @@ fn origin() -> Result<(String, mpsc::Sender<()>)> {
 }
 
 fn marked_origin(marker: &'static str) -> Result<(String, mpsc::Sender<()>)> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
+    serve_origin(TcpListener::bind("127.0.0.1:0")?, marker)
+}
+
+fn serve_origin(listener: TcpListener, marker: &'static str) -> Result<(String, mpsc::Sender<()>)> {
     let url = format!("http://{}/check", listener.local_addr()?);
     listener.set_nonblocking(true)?;
     let (tx, rx) = mpsc::channel();
@@ -159,6 +162,49 @@ fn tunnel(port: u16) -> Result<(TcpStream, TcpStream)> {
     server.read_exact(&mut data)?;
     assert_eq!(&data, b"a");
     Ok((client, server))
+}
+
+#[test]
+fn lost_uplink_preserves_health_and_recovers_through_the_real_node() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let launch_guard = LAUNCH.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let settings = path.join("settings.json");
+    let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let url = format!("http://{addr}/check");
+    let (_edge, link) = edge(&binary)?;
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let initial = json!({
+        "manual_links":[link], "xray_binary":binary, "http_port":port, "socks_port":null,
+        "check_url":url, "control_url":url, "interval_seconds":1, "timeout_seconds":1,
+        "routing":{"direct":["127.0.0.1/32"]},"internet_check_urls":[url],
+        "freeze_backoff_seconds":[3600]
+    });
+    fs::write(&settings, initial.to_string())?;
+    let _monitor = Process(cli(path, "run").spawn()?);
+    let api = Client::builder()
+        .no_proxy()
+        .unix_socket(path.join("api.sock"))
+        .timeout(WAIT)
+        .build()?;
+    let status = || {
+        api.get("http://localhost/v1/status")
+            .send()?
+            .json::<Value>()
+    };
+    wait(|| status().is_ok_and(|s| s["internet"] == false))?;
+    drop(launch_guard);
+    let response: Value = api.get("http://localhost/v1/nodes").send()?.json()?;
+    let node = &response["nodes"][0];
+    assert!(node.is_object());
+    assert!(node["failure_stage"].is_null() && node["retry_at"].is_null());
+    assert_eq!(status()?["status"], "outage");
+    let (_, _online) = serve_origin(TcpListener::bind(addr)?, "restored")?;
+    wait(|| status().is_ok_and(|s| s["status"] == "healthy" && s["internet"].is_null()))?;
+    Ok(())
 }
 
 #[test]

@@ -252,7 +252,7 @@ impl reqwest::dns::Resolve for DirectDns {
     }
 }
 
-fn direct_client(settings: &Settings, url: &str) -> Option<Client> {
+pub(super) fn direct_client(settings: &Settings, url: &str) -> Option<Client> {
     let dns = DirectDns(
         settings
             .routing
