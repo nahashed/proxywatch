@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.10.0](https://github.com/nahashed/proxywatch/releases/tag/v1.10.0)
+
+- [Control Proxywatch from Telegram](https://nahashed.github.io/proxywatch/guide/alerts.html#control-from-telegram) with a dedicated bot. Control is opt-in. Existing bots keep sending alerts without polling.
+- Inspect node failures, switch nodes, keep or close open connections, return to automatic selection, refresh subscriptions and pause or resume switching. These commands do not overwrite saved settings.
+- Only the configured chat can control the monitor. Polling uses the active proxy and stops if another receiver conflicts.
+
 ## [1.9.0](https://github.com/nahashed/proxywatch/releases/tag/v1.9.0)
 
 - Set `internet_check_urls` to distinguish an offline network from failed nodes. Status, events and webhooks report the result without disclosing the check URLs.

@@ -34,6 +34,7 @@
 - [Применить сохранённые настройки](https://nahashed.github.io/proxywatch/ru/guide/automation.html) командой `pwch reload`. Соединения на неизменившихся маршрутах сохранятся.
 - [Выяснить, на каком этапе теряется связь](https://nahashed.github.io/proxywatch/ru/guide/checks.html), если короткий запрос проходит, а загрузка файла зависает.
 - [Получать уведомления](https://nahashed.github.io/proxywatch/ru/guide/alerts.html) в Telegram и по почте, подписывать вебхуки и собирать метрики Prometheus.
+- [Управлять Proxywatch из Telegram](https://nahashed.github.io/proxywatch/ru/guide/alerts.html) через отдельного бота. Проверять причины отказов и менять узлы без терминала.
 - [Автоматизировать настройку](https://nahashed.github.io/proxywatch/ru/guide/automation.html) через JSON, команды терминала и локальный API.
 
 [Локальное руководство](docs/quickstart.ru.md) · [Настройки и API v1](docs/reference.ru.md) · [Сборка из исходников](docs/build.ru.md) · [Сообщить о проблеме](https://github.com/nahashed/proxywatch/issues)

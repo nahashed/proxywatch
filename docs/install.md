@@ -43,7 +43,7 @@ The installer adds the `pwch` shortcut when the name is free. Run `bash install.
 
 ## Docker Compose
 
-The [Compose example](https://github.com/nahashed/proxywatch/blob/main/deploy/compose.yaml) runs Proxywatch and Xray together as a non-root user on Linux amd64, arm64 and arm/v7. It pulls `ghcr.io/nahashed/proxywatch:latest`. You can use the same image from [Docker Hub](https://hub.docker.com/r/nahashed/proxywatch) by setting `image: docker.io/nahashed/proxywatch:latest`. To pin a release, replace `:latest` with a version such as `:1.9.0`.
+The [Compose example](https://github.com/nahashed/proxywatch/blob/main/deploy/compose.yaml) runs Proxywatch and Xray together as a non-root user on Linux amd64, arm64 and arm/v7. It pulls `ghcr.io/nahashed/proxywatch:latest`. You can use the same image from [Docker Hub](https://hub.docker.com/r/nahashed/proxywatch) by setting `image: docker.io/nahashed/proxywatch:latest`. To pin a release, replace `:latest` with a version such as `:1.10.0`.
 
 Save your [JSON settings](automation.md) outside the repository and run these commands from the repository root.
 
