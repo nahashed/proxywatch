@@ -25,28 +25,11 @@ impl Fixture {
             include_bytes!("../../deploy/system/proxywatch.service"),
         )?;
         fs::write(base.join("offline"), "disabled")?;
-        fs::write(
+        // A concurrent fork can inherit a writable script and make exec fail with ETXTBSY.
+        std::os::unix::fs::symlink(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/systemctl"),
             &systemctl,
-            r#"#!/bin/sh
-base=${0%/*}
-scope=${1#--}
-shift
-printf '%s %s\n' "$scope" "$*" >> "$base/calls"
-case "$1" in
-    show-environment) echo "XDG_CONFIG_HOME=$base" ;;
-    --root=/) offline=$(cat "$base/offline"); echo "$offline"; [ "$offline" = enabled ] ;;
-    show)
-        if [ "$4" = proxywatch-http.socket ]; then cat "$base/$scope.socket" 2>/dev/null; exit 0; fi
-        if [ "$2" = --property=MainPID ]; then echo 42; exit 0; fi
-        printf 'LoadState=loaded\nFragmentPath=%s/%s.service\n' "$base" "$scope"
-        cat "$base/$scope.state"
-        ;;
-    start|stop|enable|try-restart|is-active|reset-failed) exit 0 ;;
-    *) exit 1 ;;
-esac
-"#,
         )?;
-        fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755))?;
         let fixture = Self {
             tmp,
             config,
