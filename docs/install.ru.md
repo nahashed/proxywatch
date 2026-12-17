@@ -2,6 +2,8 @@
 
 # Установка и обновление
 
+Для [MIPS с Entware](entware.ru.md) доступна экспериментальная сборка. Она проверена только в QEMU.
+
 ## Linux, macOS и Termux
 
 Выполните в терминале Linux (x86_64, ARM64 или ARMv7 hard-float), macOS либо в Termux на Android ARM64.
@@ -41,7 +43,7 @@ pwch reload
 
 ## Docker Compose
 
-В [примере Compose](https://github.com/nahashed/proxywatch/blob/main/deploy/compose.yaml) Proxywatch и Xray работают в одном контейнере без прав root. Поддерживаются Linux amd64, arm64 и arm/v7. По умолчанию Compose загружает `ghcr.io/nahashed/proxywatch:latest`. Чтобы получить тот же образ из [Docker Hub](https://hub.docker.com/r/nahashed/proxywatch), укажите `image: docker.io/nahashed/proxywatch:latest`. Чтобы закрепить выпуск, замените `:latest` на номер версии, например `:1.7.0`.
+В [примере Compose](https://github.com/nahashed/proxywatch/blob/main/deploy/compose.yaml) Proxywatch и Xray работают в одном контейнере без прав root. Поддерживаются Linux amd64, arm64 и arm/v7. По умолчанию Compose загружает `ghcr.io/nahashed/proxywatch:latest`. Чтобы получить тот же образ из [Docker Hub](https://hub.docker.com/r/nahashed/proxywatch), укажите `image: docker.io/nahashed/proxywatch:latest`. Чтобы закрепить выпуск, замените `:latest` на номер версии, например `:1.8.0`.
 
 Сохраните [настройки в JSON](automation.ru.md) вне репозитория и выполните команды из его корня.
 

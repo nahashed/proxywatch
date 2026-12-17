@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.8.0](https://github.com/nahashed/proxywatch/releases/tag/v1.8.0)
+
+- Try the experimental `linux-mipsel` archive for MIPS32r2 with [Entware](https://nahashed.github.io/proxywatch/guide/entware.html). Testing used QEMU only. Physical routers remain untested.
+- Install under `/opt` with Xray compatibility checks and automatic service recovery after crashes. Use `pwch stop` to keep the monitor stopped until the next start.
+- The lite build keeps HTTP, SOCKS5, failover, notifications and standard MCP tools. Look for `(lite)` in `--version`. JavaScript Code Mode remains available in full builds.
+
 ## [1.7.0](https://github.com/nahashed/proxywatch/releases/tag/v1.7.0)
 
 - Run Proxywatch under procd on OpenWrt 24.10 and 25.12 on x86_64, ARM64 and ARMv7 hard-float. The x86_64 Linux archive now ships the init script too.

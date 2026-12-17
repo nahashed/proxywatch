@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md)
 
+## [1.8.0](https://github.com/nahashed/proxywatch/releases/tag/v1.8.0)
+
+- Добавили экспериментальную сборку `linux-mipsel` для MIPS32r2 с Entware. Проверили её в QEMU. На физическом роутере сборку пока не проверяли.
+- Установщик размещает файлы в `/opt`, проверяет совместимость Xray и настраивает перезапуск службы после сбоя. Команда `pwch stop` останавливает службу до следующего запуска.
+- Облегчённая сборка поддерживает HTTP, SOCKS5, переключение на резерв, уведомления и обычные инструменты MCP. В выводе `--version` появилась пометка `(lite)`. Code Mode с JavaScript доступен в полных сборках.
+
 ## [1.7.0](https://github.com/nahashed/proxywatch/releases/tag/v1.7.0)
 
 - На OpenWrt 24.10 и 25.12 можно запускать Proxywatch через procd на x86_64, ARM64 и ARMv7 hard-float. Скрипт запуска теперь входит и в архив Linux для x86_64.

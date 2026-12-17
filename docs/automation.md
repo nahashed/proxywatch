@@ -105,6 +105,8 @@ With `--access admin`, the agent can also save selected settings. Review the pat
 
 ## Code Mode
 
+Use standard MCP tools on [MIPS with Entware](entware.md). The lite build omits the JavaScript engine.
+
 An agent can combine several Proxywatch tools in one JavaScript function. By default `proxywatch mcp` lists `search` and `execute` alongside the tools available to your access level. Add `--codemode` to expose just these two entry points. The access level still limits what the function can do.
 
 For a read-only client, set `args` to `["mcp", "--access", "read", "--codemode"]`. Try `search` with `{"query":"history"}` to see the argument schema. Then call `execute` with `{"code":"async () => (await codemode.history({limit:5})).events"}`.

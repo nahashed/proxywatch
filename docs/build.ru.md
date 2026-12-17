@@ -29,7 +29,7 @@ deploy/build-android.sh
 <details>
 <summary>Статическая сборка Linux для релиза</summary>
 
-В архивы для Linux входят статически скомпонованные файлы PIE с musl. Для сборки под x86_64 или ARM64 запустите Bash на машине нужной архитектуры с установленными `musl-tools` и `binutils`. На ARM64 команда явно выбирает стартовые файлы для static PIE.
+В архивы Linux для x86_64, ARM64 и ARMv7 входят статически скомпонованные файлы PIE с musl. Для сборки под x86_64 или ARM64 запустите Bash на машине нужной архитектуры с установленными `musl-tools` и `binutils`. На ARM64 команда явно выбирает стартовые файлы для static PIE.
 
 ```bash
 target="$(uname -m)-unknown-linux-musl"
@@ -47,6 +47,17 @@ deploy/build-armv7.sh
 Поместите `target/armv7-unknown-linux-musleabihf/release/proxywatch` во входной каталог упаковщика под именем `proxywatch-armv7`. Перед упаковкой выполните `cargo fetch --locked` и `cargo fetch --locked --manifest-path tools/Cargo.toml`. Скрипт `deploy/package.sh` собирает лицензии для всех платформ релиза без доступа к сети.
 
 </details>
+
+## Сборка для MIPS с Entware
+
+Для [облегчённой сборки](entware.ru.md) нужна Zig 0.16.0. Стабильный Rust не поставляет готовую стандартную библиотеку для этой цели. Для её сборки из исходников используйте закреплённую версию nightly с [Cargo build-std](https://doc.rust-lang.org/cargo/reference/unstable.html#build-std).
+
+```sh
+rustup toolchain install nightly-2026-12-15 --profile minimal --component rust-src
+deploy/build-mipsel.sh
+```
+
+Скрипт создаёт статический исполняемый файл MIPS32r2 little-endian с программной обработкой чисел с плавающей точкой. На этой цели static PIE не запускался в QEMU. Для упаковки скопируйте `target/mipsel-unknown-linux-musl/release/proxywatch` в каталог входных файлов под именем `proxywatch-mipsel`.
 
 ## Проверки OpenWrt
 

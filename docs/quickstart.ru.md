@@ -10,6 +10,8 @@
 
 Выполните команду в Linux, macOS или Termux на Android ARM64. Для Docker, OpenWrt и перехода с работающего Xray см. [способы установки](install.ru.md).
 
+Для [MIPS с Entware](entware.ru.md) доступна экспериментальная сборка. Она проверена только в QEMU.
+
 ```sh
 curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh && bash install.sh
 ```

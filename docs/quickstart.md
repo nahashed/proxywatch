@@ -10,6 +10,8 @@ You need a subscription or individual node links. Use at least two nodes for aut
 
 Run this on Linux, macOS or in Termux on Android ARM64. For Docker, OpenWrt or an existing Xray service, see [installation options](install.md).
 
+The experimental build for [MIPS with Entware](entware.md) has been tested only in QEMU.
+
 ```sh
 curl -fsSLo install.sh https://github.com/nahashed/proxywatch/releases/latest/download/install.sh && bash install.sh
 ```

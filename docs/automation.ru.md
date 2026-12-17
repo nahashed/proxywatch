@@ -105,6 +105,8 @@ curl --unix-socket "$sock" -N http://localhost/v1/events
 
 ## Code Mode
 
+В облегчённой сборке для [MIPS с Entware](entware.ru.md) используйте обычные инструменты MCP. Движок JavaScript в эту сборку не входит.
+
 Агент может объединить несколько вызовов инструментов Proxywatch в одной функции JavaScript. По умолчанию `proxywatch mcp` показывает `search` и `execute` вместе с инструментами вашего уровня доступа. Укажите `--codemode`, чтобы оставить в списке только эти два инструмента. Внутри функции действуют те же ограничения доступа.
 
 Для чтения задайте в клиенте `args` со значением `["mcp", "--access", "read", "--codemode"]`. Вызовите `search` с `{"query":"history"}`, чтобы узнать схему аргументов. Затем вызовите `execute` с `{"code":"async () => (await codemode.history({limit:5})).events"}`.

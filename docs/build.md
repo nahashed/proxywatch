@@ -29,7 +29,7 @@ deploy/build-android.sh
 <details>
 <summary>Static Linux release build</summary>
 
-Linux release archives contain static PIE binaries built with musl. To build for x86_64 or ARM64, run Bash on the target architecture with `musl-tools` and `binutils` installed. On ARM64 the command explicitly selects the static PIE startup files.
+The x86_64, ARM64 and ARMv7 Linux archives contain static PIE binaries built with musl. To build for x86_64 or ARM64, run Bash on the target architecture with `musl-tools` and `binutils` installed. On ARM64 the command explicitly selects the static PIE startup files.
 
 ```bash
 target="$(uname -m)-unknown-linux-musl"
@@ -47,6 +47,17 @@ deploy/build-armv7.sh
 Use `target/armv7-unknown-linux-musleabihf/release/proxywatch` as `proxywatch-armv7` in the packaging input directory. Run `cargo fetch --locked` and `cargo fetch --locked --manifest-path tools/Cargo.toml` before packaging. The `deploy/package.sh` script collects license notices for all release targets offline.
 
 </details>
+
+## Build for MIPS with Entware
+
+The [lite build](entware.md) requires Zig 0.16.0. Stable Rust ships no prebuilt standard library for this target. Use the pinned nightly toolchain to compile it from source with [Cargo build-std](https://doc.rust-lang.org/cargo/reference/unstable.html#build-std).
+
+```sh
+rustup toolchain install nightly-2026-12-15 --profile minimal --component rust-src
+deploy/build-mipsel.sh
+```
+
+The result is a static MIPS32r2 little-endian soft-float executable. Static PIE failed to start in QEMU on this target. For packaging, copy `target/mipsel-unknown-linux-musl/release/proxywatch` to the input directory as `proxywatch-mipsel`.
 
 ## Reproduce the OpenWrt tests
 

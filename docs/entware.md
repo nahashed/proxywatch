@@ -1,0 +1,72 @@
+English | [Русский](entware.ru.md) | [Quick start](quickstart.md)
+
+# MIPS with Entware
+
+**Experimental.** The `linux-mipsel` archive targets MIPS32r2 little-endian with the Entware `mipselsf-k3.4` feed. Testing used QEMU only. Physical routers, boot integration and swap on a real drive remain untested.
+
+The lite build keeps HTTP, SOCKS5, health checks, failover, notifications and standard MCP tools. It omits the JavaScript engine and [Code Mode](automation.md#code-mode). The `--codemode` option reports that it is unavailable. Run `proxywatch --version` to check for the `(lite)` suffix.
+
+## Check the router
+
+Work as root. Confirm that a writable external drive is mounted at `/opt` and allows execution. Check the drive and Entware architecture before installing anything.
+
+```sh
+df -h /opt
+grep -E '^(arch|cpu_type|float)=' /opt/etc/entware_release
+/opt/bin/opkg print-architecture
+grep -E '^(MemTotal|MemAvailable|SwapTotal):' /proc/meminfo
+```
+
+Look for `arch=mipsel`, `cpu_type=mips32r2`, `float=soft` and the `mipsel-3.4` package architecture. Stop if the drive is missing or the architecture differs.
+
+- **Storage.** Allow about 13 MiB for Proxywatch and 33 MiB for Xray, plus space for Entware packages, downloaded archives, temporary copies during updates and SQLite history.
+- **Memory.** With two healthy test nodes, a development build used 28,640 KiB of resident memory and Xray 26.10.29 used 54,440 KiB. Both readings include QEMU overhead. Actual usage depends on the device, subscription and traffic.
+- **128 MiB of RAM.** Enable swap on the external drive using the firmware’s storage settings before starting the service. Check `cat /proc/swaps` after reboot. Keep swap off internal flash. Proxywatch does not create a swap file.
+
+## Install or update
+
+Install these tools once.
+
+```sh
+/opt/bin/opkg update &&
+  /opt/bin/opkg install bash curl ca-bundle coreutils-stat coreutils-od \
+    coreutils-timeout coreutils-install coreutils-ln coreutils-mv \
+    coreutils-sha256sum diffutils flock tar gzip unzip
+```
+
+Run the same command for a fresh installation or an update.
+
+```sh
+/opt/bin/curl -fsSLo /opt/install-proxywatch.sh \
+  https://github.com/nahashed/proxywatch/releases/latest/download/install.sh &&
+  /opt/bin/bash /opt/install-proxywatch.sh --with-entware-packages
+```
+
+The installer verifies the archive’s SHA-256. The flag allows `opkg` to install or update `daemontools-encore` and `xray-core` as needed. Proxywatch prefers a compatible `/opt/sbin/xray` (26.7.28 or newer) and starts its own Xray process. The separate `xray` service package is unnecessary.
+
+If the feed lacks a suitable engine, the installer checks the official Xray 26.11.9 archive against a pinned SHA-256 and tests the binary before installing it at `/opt/lib/proxywatch/xray`. This hard-float build ran on the emulated 24Kf and failed on the 24Kc. On a CPU without floating-point support, use a compatible soft-float `xray-core` package.
+
+Save a subscription and choose your ports in the wizard. Reopen it with `/opt/bin/proxywatch` or `pwch` if the shortcut was free. The default address is `127.0.0.1`. To use the proxy from another device, [select the router’s LAN address and require a username and password](ports.md). Updates preserve settings and SQLite history under `/opt/etc/proxywatch`.
+
+## Manage the service
+
+Entware’s `rc.unslung` runs `S95proxywatch` at startup. After you save settings, check the service and the latest health snapshot.
+
+```sh
+/opt/etc/init.d/S95proxywatch status
+/opt/bin/proxywatch status --json
+```
+
+If the service is stopped, run `/opt/etc/init.d/S95proxywatch start`. The supervisor `daemontools-encore` restarts the monitor after a crash. To stop it deliberately, run `pwch stop` or `/opt/etc/init.d/S95proxywatch stop`.
+
+## Limit Xray memory
+
+Xray inherits Go runtime settings from Proxywatch. The service reads one value per file. This example sets a soft memory limit of 48 MiB and limits Go code to one CPU at a time. Restarting interrupts active connections.
+
+```sh
+printf '%s\n' 48MiB > /opt/etc/proxywatch/GOMEMLIMIT
+printf '%s\n' 1 > /opt/etc/proxywatch/GOMAXPROCS
+/opt/etc/init.d/S95proxywatch restart
+```
+
+`GOMEMLIMIT` guides Go’s garbage collector. Xray’s total resident memory can exceed it. Remove the two files and restart the service to restore the defaults.

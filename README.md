@@ -26,6 +26,8 @@ The installer checks SHA-256 and finds or installs a compatible Xray.
 
 OpenWrt 24.10 and 25.12 support x86_64, ARM64 and ARMv7 hard-float. [Install on OpenWrt or use Docker Compose](https://nahashed.github.io/proxywatch/guide/install.html). The same image is available as `ghcr.io/nahashed/proxywatch` and [`docker.io/nahashed/proxywatch`](https://hub.docker.com/r/nahashed/proxywatch).
 
+The experimental build for [MIPS with Entware](https://nahashed.github.io/proxywatch/guide/entware.html) has been tested only in QEMU.
+
 ## What can I do with it?
 
 - [Keep a service on its own route](https://nahashed.github.io/proxywatch/guide/routing.html) or pick a node and decide what happens to open connections.
