@@ -50,7 +50,9 @@ fn standard_binaries() -> Vec<String> {
 #[cfg(not(any(target_os = "macos", target_os = "android")))]
 fn standard_binaries() -> Vec<String> {
     if crate::ENTWARE {
-        return vec!["/opt/sbin/xray".to_owned()];
+        return ["/opt/sbin/xray", "/opt/lib/proxywatch/xray"]
+            .map(String::from)
+            .into();
     }
     [
         "/usr/local/lib/proxywatch/xray",

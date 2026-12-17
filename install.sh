@@ -17,10 +17,11 @@ fail() { printf 'Proxywatch: %s\n' "$*" >&2; exit 1; }
 
 usage() {
     printf '%s\n' \
-        'Usage: bash install.sh [--version vX.Y.Z] [--from DIRECTORY] [--with-xray|--without-xray] [--non-interactive]' \
+        'Usage: bash install.sh [--version vX.Y.Z] [--from DIRECTORY] [--with-xray|--without-xray] [--non-interactive] [--with-entware-packages]' \
         'Without options, install the latest public stable release for Linux, macOS, or Android ARM64 in Termux.' \
         'For an offline install, provide both the version and the release assets directory.' \
         'Reuse a compatible system Xray or install and update a private copy (--with-xray).' \
+        'On Entware MIPS, use --with-entware-packages to allow opkg to install xray-core and daemontools-encore.' \
         'Use --without-xray to manage the engine yourself.' \
         'Use --non-interactive to skip all prompts and the setup wizard.'
 }
@@ -48,7 +49,9 @@ replace_file() {
 }
 
 probe_version() {
-    if [[ $platform == macos ]]; then
+    if [[ $platform == entware ]]; then
+        /opt/bin/timeout -k 1 4 "$1" "$2"
+    elif [[ $platform == macos ]]; then
         /usr/bin/perl -e 'alarm 4; exec @ARGV or exit 1' -- "$1" "$2"
     else
         timeout -k 1 4 "$1" "$2"
@@ -151,7 +154,7 @@ verify_binary() {
     fi
     header=$(od -An -tx1 -N6 "$1" | tr -d '[:space:]')
     elf_machine=$(od -An -tx1 -j18 -N2 "$1" | tr -d '[:space:]')
-    if [[ $architecture == armv7 ]]; then
+    if [[ $architecture == armv7 || $architecture == mipsel ]]; then
         [[ $header == 7f454c460101 && $elf_machine == "$machine" ]] || fail "Expected an ELF32 binary for $architecture"
     else
         [[ $header == 7f454c460201 && $elf_machine == "$machine" ]] || fail "Expected an ELF64 binary for $architecture"
@@ -234,7 +237,9 @@ extract_xray() {
             return
         fi
         [[ -z $source_dir ]] || fail 'Offline Xray extraction requires unzip or bsdtar'
-        if [[ $platform == android ]]; then
+        if [[ $platform == entware ]]; then
+            fail 'Install unzip with Entware opkg to use a private Xray'
+        elif [[ $platform == android ]]; then
             command -v pkg >/dev/null || fail 'Install unzip in Termux to extract the verified Xray archive'
             printf 'Installing unzip with the Termux package manager.\n'
             pkg install -y unzip
@@ -250,8 +255,105 @@ extract_xray() {
     unzip -p "$work/xray.zip" xray > "$work/xray"
 }
 
+prepare_entware() {
+    local -a needed=()
+    local tool answer
+    local engine=/opt/sbin/xray
+    if ! check_xray "$engine" && ! check_xray "$private_xray" && [[ $with_xray == true && -z $source_dir ]]; then
+        if [[ -e $engine || -L $engine ]]; then
+            [[ -f $engine ]] && trusted_path "$engine" &&
+                /opt/bin/opkg files xray-core | grep -Fx "$engine" >/dev/null ||
+                fail "Manage the existing $engine yourself or use --without-xray"
+        fi
+        needed+=(xray-core)
+    fi
+    for tool in supervise svc svok svstat; do
+        if [[ ! -x /opt/bin/$tool ]]; then needed+=(daemontools-encore); break; fi
+    done
+    if (( ${#needed[@]} )); then
+        [[ -z $source_dir ]] || fail "Offline install requires these Entware packages: ${needed[*]}"
+        if [[ $entware_packages != true && $interactive == true ]]; then
+            printf 'Update Entware package lists and install or upgrade %s? [y/N] ' "${needed[*]}"
+            read -r answer || answer=''
+            if [[ $answer == [yY] ]]; then entware_packages=true; fi
+        fi
+        [[ $entware_packages == true ]] || fail "Install ${needed[*]} first, or use --with-entware-packages"
+        /opt/bin/opkg update 9<&-
+        for tool in "${needed[@]}"; do
+            if [[ $tool == xray-core ]]; then
+                if /opt/bin/opkg list xray-core 9<&- | grep -F 'xray-core - ' >/dev/null; then
+                    /opt/bin/opkg install xray-core 9<&-
+                    if check_xray "$engine"; then xray_changed=true; fi
+                fi
+            else
+                /opt/bin/opkg install "$tool" 9<&-
+            fi
+        done
+    fi
+    for tool in supervise svc svok svstat; do
+        [[ -x /opt/bin/$tool ]] && trusted_path "/opt/bin/$tool" || fail "Missing or unsafe /opt/bin/$tool"
+    done
+    if [[ $with_xray == true && -z $selected_xray ]]; then
+        # Some CPUs cannot run upstream's hard-float executable. Probe before replacing anything.
+        ulimit -c 0
+        install_private_xray
+    fi
+}
+
+install_entware_service() {
+    local dir=/opt/var/service/proxywatch receipts=/opt/lib/proxywatch
+    ensure_directory /opt/etc/proxywatch
+    chmod 0700 /opt/etc/proxywatch
+    ensure_directory /opt/var/service
+    if [[ ! -e $dir && ! -L $dir ]]; then
+        # svscan ignores dot directories. Publish only after creating the down marker.
+        service_stage=$(mktemp -d /opt/var/service/.proxywatch.XXXXXXXX)
+        : > "$service_stage/down"
+        mv -T -- "$service_stage" "$dir"
+        service_stage=''
+    fi
+    [[ -d $dir && -f $dir/down ]] && trusted_path "$dir/down" || fail "Refusing to replace $dir"
+    install_unit "$work/run" "$dir/run" "$receipts/run.sha256" '' 0755
+    [[ $installed_unit_managed == true ]] || fail 'Review the existing supervisor script first'
+    if [[ $installed_unit_changed == true ]]; then service_changed=true; fi
+    install_unit "$work/S95proxywatch" "$unit" "$receipts/init.sha256" '' 0755
+    [[ $installed_unit_managed == true ]] || fail "Review the existing $unit first"
+    if [[ $installed_unit_changed == true ]]; then service_changed=true; fi
+}
+
+finish_entware() {
+    local changed=$1
+    local receipt=/opt/lib/proxywatch/binary.sha256
+    [[ ! -L $receipt && ( ! -e $receipt || -f $receipt ) ]] || fail 'Unsafe Entware binary receipt'
+    if [[ ! -f $receipt || $(sha256sum < "$binary") != "$(<"$receipt")" ]]; then
+        unit_stage=$(mktemp "${receipt%/*}/.binary-digest.XXXXXXXX")
+        sha256sum < "$binary" > "$unit_stage"
+        replace_file "$unit_stage" "$receipt"
+    fi
+    if name_is_free pwch; then link_command proxywatch "$alias_path"; fi
+    if [[ $changed == true || $service_changed == true ]]; then
+        if "$unit" pid >/dev/null; then
+            "$unit" restart 9<&- || fail "Installed on disk. Check $unit status before restarting"
+            printf 'Restarted the Entware service.\n'
+        elif [[ $? != 1 ]]; then
+            fail "Installed on disk. Cannot verify the running instance. Check $unit status"
+        fi
+    fi
+    unlock_install
+    if [[ ! -s /opt/etc/proxywatch/settings.json ]]; then
+        if [[ $interactive == true ]]; then
+            cleanup
+            trap - EXIT HUP INT TERM
+            exec env PROXYWATCH_INSTALL_SETUP=1 "PROXYWATCH_SETUP_XRAY=$selected_xray" "$binary" tui
+        fi
+        printf 'Run proxywatch to configure the service.\n'
+    fi
+    printf 'Use %s {start|stop|restart|status} to manage the Entware service.\n' "$unit"
+}
+
 prepare_xray() {
-    local path archive expected actual directory
+    if [[ $platform == entware ]]; then prepare_entware; return; fi
+    local path
     local -a candidates=(/usr/local/bin/xray /usr/bin/xray)
     if [[ $platform == android ]]; then
         candidates=("$HOME/.local/lib/proxywatch/xray" "$PREFIX/bin/xray")
@@ -274,7 +376,13 @@ prepare_xray() {
         printf 'Xray installation skipped (--without-xray). Set the engine path before starting Proxywatch.\n'
         return 0
     fi
+    install_private_xray
+}
+
+install_private_xray() {
+    local archive expected actual directory
     case "$platform-$architecture" in
+        entware-mipsel) archive=Xray-linux-mips32le.zip; expected=793dc40029283eb9ccead188b05abf0d34b64aab16ad1f6eadd204963a54837b ;;
         linux-x86_64) archive=Xray-linux-64.zip; expected=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 ;;
         linux-aarch64) archive=Xray-linux-arm64-v8a.zip; expected=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be ;;
         linux-armv7) archive=Xray-linux-arm32-v7a.zip; expected=19c51e08a6562705fb1cb032a84fd87df21d7e27b194f035be7e754dbe3a97b3 ;;
@@ -297,7 +405,12 @@ prepare_xray() {
     [[ ! -L $private_xray && ( ! -e $private_xray || -f $private_xray ) ]] || fail 'Unsafe private Xray target'
     xray_stage=$(mktemp "$directory/.xray.XXXXXXXX")
     install -m 0755 -- "$work/xray" "$xray_stage"
-    check_xray "$xray_stage" "$xray_version" >/dev/null || fail "Xray cannot run on this $platform system"
+    if ! check_xray "$xray_stage" "$xray_version" >/dev/null; then
+        if [[ $platform == entware ]]; then
+            fail "The official Xray cannot run here. Install soft-float xray-core $minimum_xray or newer with Entware."
+        fi
+        fail "Xray cannot run on this $platform system"
+    fi
     replace_file "$xray_stage" "$private_xray"
     selected_xray=$private_xray
     xray_changed=true
@@ -368,9 +481,9 @@ install_unit() {
     elif [[ ! -e $receipt ]]; then
         installed_unit_new=true
     fi
-    if [[ $current != "$digest" ]]; then
+    if [[ $current != "$digest" || ${5:-0644} == 0755 && ! -x $target ]]; then
         unit_stage=$(mktemp "${target%/*}/.proxywatch-service.XXXXXXXX")
-        install -m 0644 -- "$source" "$unit_stage"
+        install -m "${5:-0644}" -- "$source" "$unit_stage"
         mv -fT -- "$unit_stage" "$target"
         installed_unit_changed=true
         printf 'Installed the Proxywatch service definition at %s.\n' "$target"
@@ -498,6 +611,7 @@ apply_update() {
 
 finish_install() {
     local changed=$1 recovery=false
+    if [[ $platform == entware ]]; then finish_entware "$changed"; return; fi
     install_commands
     if [[ $platform != linux ]]; then
         unlock_install
@@ -546,6 +660,7 @@ finish_install() {
 version=''
 source_dir=''
 with_xray=true
+entware_packages=false
 interactive=false
 if [[ -t 0 && -t 1 ]]; then interactive=true; fi
 parse_options() {
@@ -555,6 +670,7 @@ parse_options() {
                 (($# >= 2)) && [[ -n $2 && $2 != --* ]] || fail "Missing argument for $1"
                 if [[ $1 == --version ]]; then version=$2; else source_dir=$2; fi
                 shift 2 ;;
+            --with-entware-packages) entware_packages=true; shift ;;
             --with-xray) with_xray=true; shift ;;
             --without-xray) with_xray=false; shift ;;
             --non-interactive) interactive=false; shift ;;
@@ -576,12 +692,36 @@ fi
 case "$host_arch" in
     x86_64|amd64) architecture=x86_64; machine=3e00 ;;
     aarch64|arm64) architecture=aarch64; machine=b700 ;;
+    mips|mipsel|mipsle)
+        [[ $platform == linux && $EUID == 0 && -x /opt/bin/opkg ]] ||
+            fail 'MIPS requires root and Entware mipselsf-k3.4 mounted at /opt'
+        platform=entware
+        architecture=mipsel
+        machine=0800
+        export PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        export HOME=/opt/etc/proxywatch TMPDIR=/opt/tmp
+        for tool in stat od timeout install ln mv flock tar gzip; do
+            [[ -x /opt/bin/$tool ]] || fail 'Install bash curl coreutils-stat coreutils-od coreutils-timeout coreutils-install coreutils-ln coreutils-mv flock tar gzip with Entware opkg first'
+        done
+        trusted_path /opt/bin/opkg && trusted_path /opt/etc/entware_release &&
+            grep -qx 'arch=mipsel' /opt/etc/entware_release &&
+            grep -qx 'float=soft' /opt/etc/entware_release ||
+            fail 'Expected a trusted Entware mipselsf-k3.4 installation'
+        verify_binary /opt/bin/opkg
+        ;;
     armv7|armv7l|armv8l)
         [[ $platform == linux ]] || fail "Unsupported architecture: $host_arch"
         architecture=armv7; machine=2800 ;;
     *) fail "Unsupported architecture: $host_arch" ;;
 esac
-if [[ $platform == android ]]; then
+if [[ $platform == entware ]]; then
+    install_prefix=/opt
+    temporary_root=/opt/tmp
+    if [[ ! -e $temporary_root ]]; then mkdir -m 0700 "$temporary_root"; fi
+    [[ -d $temporary_root && ! -L $temporary_root ]] &&
+        { trusted_path "$temporary_root" || [[ $(stat -c '%u:%a' "$temporary_root") == 0:1777 ]]; } ||
+        fail 'Unsafe Entware temporary directory'
+elif [[ $platform == android ]]; then
     [[ $architecture == aarch64 ]] || fail 'Termux requires Android ARM64'
     install_prefix=$PREFIX
     temporary_root=${TMPDIR:-$PREFIX/tmp}
@@ -610,6 +750,8 @@ xray_changed=false
 binary=$install_prefix/bin/proxywatch
 alias_path=$install_prefix/bin/pwch
 unit=/usr/local/lib/systemd/user/proxywatch.service
+service_changed=false
+if [[ $platform == entware ]]; then unit=/opt/etc/init.d/S95proxywatch; fi
 system_unit=/usr/local/lib/systemd/system/proxywatch.service
 unit_receipt=/usr/local/lib/proxywatch/system-unit.sha256
 
@@ -619,6 +761,7 @@ binary_stage=''
 unit_stage=''
 xray_stage=''
 legacy_stage=''
+service_stage=''
 macos_lock=''
 unlock_install() {
     if [[ $platform == macos ]]; then
@@ -630,11 +773,12 @@ unlock_install() {
 }
 cleanup() {
     if [[ -n $macos_lock ]]; then unlock_install; fi
+    if [[ -n $service_stage ]]; then rm -f -- "$service_stage/down"; rmdir -- "$service_stage"; fi
     if [[ -n $legacy_stage ]]; then rm -f -- "$legacy_stage/proxywatch"; rmdir -- "$legacy_stage"; fi
     if [[ -n $binary_stage ]]; then rm -f -- "$binary_stage"; fi
     if [[ -n $unit_stage ]]; then rm -f -- "$unit_stage"; fi
     if [[ -n $xray_stage ]]; then rm -f -- "$xray_stage"; fi
-    rm -f -- "$work/xray.zip" "$work/xray" "$work/SHA256SUMS" "$work/archive" "$work/proxywatch" "$work/proxywatch.service" "$work/system.service"
+    rm -f -- "$work/xray.zip" "$work/xray" "$work/SHA256SUMS" "$work/archive" "$work/proxywatch" "$work/proxywatch.service" "$work/system.service" "$work/run" "$work/S95proxywatch"
     rmdir -- "$work"
 }
 trap cleanup EXIT
@@ -649,7 +793,9 @@ else
     download "$releases/latest/download/SHA256SUMS" "$work/SHA256SUMS"
 fi
 
-pattern="^([[:xdigit:]]{64})[[:blank:]]+\*?(proxywatch-(${semver})-${platform}-${architecture}\.tar\.gz)$"
+archive_platform=$platform
+if [[ $platform == entware ]]; then archive_platform=linux; fi
+pattern="^([[:xdigit:]]{64})[[:blank:]]+\*?(proxywatch-(${semver})-${archive_platform}-${architecture}\.tar\.gz)$"
 count=0
 while IFS= read -r line || [[ -n $line ]]; do
     [[ $line =~ $pattern ]] || continue
@@ -671,7 +817,10 @@ actual=$(archive_checksum < "$work/archive")
 [[ ${actual%% *} == "$(printf '%s' "$digest" | tr '[:upper:]' '[:lower:]')" ]] || fail 'Archive SHA-256 mismatch, nothing installed'
 archive_root=${asset%.tar.gz}
 regular_member "$archive_root/proxywatch" "$work/proxywatch"
-if [[ $platform == linux ]]; then
+if [[ $platform == entware ]]; then
+    regular_member "$archive_root/deploy/entware/S95proxywatch" "$work/S95proxywatch"
+    regular_member "$archive_root/deploy/entware/run" "$work/run"
+elif [[ $platform == linux ]]; then
     regular_member "$archive_root/deploy/proxywatch.service" "$work/proxywatch.service"
     system_member="$archive_root/deploy/system/proxywatch.service"
     if tar --list --gzip --file="$work/archive" -- "$system_member" >/dev/null 2>&1; then
@@ -707,15 +856,27 @@ elif [[ -e $binary && ! -f $binary ]]; then
 fi
 if [[ $platform != linux ]]; then
     chmod 0700 "$work/proxywatch"
-    [[ $(probe_version "$work/proxywatch" --version) == "proxywatch ${tag#v}" ]] ||
+    expected_version="proxywatch ${tag#v}"
+    if [[ $platform == entware ]]; then expected_version+=' (lite)'; fi
+    [[ $(probe_version "$work/proxywatch" --version) == "$expected_version" ]] ||
         fail "Proxywatch cannot run on this $platform system or the version does not match the archive"
 fi
 if [[ $platform == macos && -f $binary ]]; then
     installed_version=$(probe_version "$binary" --version 2>/dev/null) || installed_version=''
     [[ $installed_version =~ ^proxywatch[[:space:]]${semver}$ ]] || fail "Refusing to replace an unrelated file at $binary"
 fi
+if [[ $platform == entware && -f $binary ]]; then
+    receipt=/opt/lib/proxywatch/binary.sha256
+    if ! cmp -s "$work/proxywatch" "$binary"; then
+        [[ -f $receipt ]] && trusted_path "$receipt" && trusted_path "$binary" &&
+            [[ $(sha256sum < "$binary") == "$(<"$receipt")" ]] ||
+            fail "Refusing to replace an unrelated binary at $binary"
+    fi
+fi
 prepare_xray
-if [[ $platform == linux ]]; then
+if [[ $platform == entware ]]; then
+    install_entware_service
+elif [[ $platform == linux ]]; then
     # Releases through 0.1.2 predate the user-unit receipt and share this exact fragment.
     install_unit "$work/proxywatch.service" "$unit" /usr/local/lib/proxywatch/user-unit.sha256 \
         3f3b0dc7552a938dad3e9a83e4b261f9146f2409f074ee3eaf8f4bd694567745

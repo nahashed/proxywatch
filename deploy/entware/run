@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+export PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/opt/etc/proxywatch TMPDIR=/opt/tmp
+umask 077
+# svscan may have started at boot with a different environment.
+if [ -f "$HOME/GOMEMLIMIT" ]; then
+    GOMEMLIMIT=$(cat "$HOME/GOMEMLIMIT")
+    export GOMEMLIMIT
+fi
+if [ -f "$HOME/GOMAXPROCS" ]; then
+    GOMAXPROCS=$(cat "$HOME/GOMAXPROCS")
+    export GOMAXPROCS
+fi
+exec /opt/bin/proxywatch --directory /opt/etc/proxywatch run

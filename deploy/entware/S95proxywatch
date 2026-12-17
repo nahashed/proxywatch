@@ -1,0 +1,82 @@
+#!/bin/sh
+# Entware rc.unslung starts this after S03daemontools-encore.
+set -u
+export PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C HOME=/opt/etc/proxywatch TMPDIR=/opt/tmp
+umask 077
+service=/opt/var/service/proxywatch
+binary=/opt/bin/proxywatch
+for tool in supervise svc svok svstat; do
+    [ -x "/opt/bin/$tool" ] || { echo "Install daemontools-encore first." >&2; exit 2; }
+done
+
+# Exit 1 only for a stopped service. A transition or unrelated process is unknown.
+pid() {
+    /opt/bin/svok "$service" 2>/dev/null || return 1
+    state=$(/opt/bin/svstat "$service") || return 2
+    case "$state" in
+        *"want up"*) return 2 ;;
+        *"down "*"stopped") return 1 ;;
+        *"up (pid "*"running") ;;
+        *) return 2 ;;
+    esac
+    current=${state#*"(pid "}
+    current=${current%%)*}
+    case "$current" in ''|0|1|*[!0-9]*) return 2 ;; esac
+    exe=$(readlink "/proc/$current/exe") || return 2
+    [ "$exe" = "$binary" ] || [ "$exe" = "$binary (deleted)" ] || return 2
+    args=$(tr '\000' ' ' < "/proc/$current/cmdline") || return 2
+    [ "$args" = "$binary --directory $HOME run " ] || return 2
+    printf '%s\n' "$current"
+}
+
+start() {
+    [ -s "$HOME/settings.json" ] || { echo 'Run proxywatch to save settings first.' >&2; return 1; }
+    [ -x "$binary" ] && [ -x "$service/run" ] && [ -f "$service/down" ] || return 2
+    # The package may have been installed after boot. Never restart a shared svscan.
+    if ! /opt/bin/svok "$service" 2>/dev/null; then
+        /opt/bin/supervise "$service" </dev/null >/dev/null 2>&1 &
+    fi
+    n=0
+    until /opt/bin/svok "$service" 2>/dev/null; do
+        [ "$n" -lt 6 ] || return 2
+        n=$((n+1))
+        sleep 1
+    done
+    /opt/bin/svc -u "$service" || return 2
+    n=0
+    until pid >/dev/null; do
+        [ "$n" -lt 10 ] || return 2
+        n=$((n+1))
+        sleep 1
+    done
+}
+
+stop() {
+    /opt/bin/svok "$service" 2>/dev/null || return 0
+    pid >/dev/null || [ "$?" = 1 ] || return 2
+    /opt/bin/svc -d "$service" || return 2
+    n=0
+    while [ "$n" -lt 35 ]; do
+        pid >/dev/null || { [ "$?" = 1 ] && return 0; }
+        n=$((n+1))
+        sleep 1
+    done
+    return 2
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop && start ;;
+    pid) pid ;;
+    status|check)
+        if current_pid=$(pid); then
+            echo "Proxywatch running (pid $current_pid)"
+        else
+            rc=$?
+            if [ "$rc" = 1 ]; then echo 'Proxywatch stopped'; else echo 'Unknown service state' >&2; fi
+            exit "$rc"
+        fi ;;
+    *) echo 'Usage: S95proxywatch {start|stop|restart|status|check|pid}' >&2; exit 2 ;;
+esac
