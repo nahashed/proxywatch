@@ -54,11 +54,24 @@ network() {
     /etc/init.d/network reload
     wait_wan
 }
+engine_ready() {
+    # A saved healthy snapshot can predate the current procd instance.
+    for child in $(pidof xray 2>/dev/null || :); do
+        if awk -v parent="$current" '
+            /^PPid:/ { owned = ($2 == parent) }
+            /^VmRSS:/ { resident = ($2 > 0) }
+            END { exit !(owned && resident) }
+        ' "/proc/$child/status" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
 wait_state() {
     expected=$1
     previous=${2:-}
     for n in $(seq 1 60); do
-        if live "$previous" &&
+        if live "$previous" && { [ "$expected" != healthy ] || engine_ready; } &&
             proxywatch status --json 2>/dev/null | grep -q "\"status\":\"$expected\""; then
             echo "PW_STATE $expected pid=$current"
             return 0

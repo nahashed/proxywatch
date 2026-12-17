@@ -83,7 +83,8 @@ request() {
   curl -q -s --noproxy '' -o "$dir/body" -w '%{http_code}' --max-time 6 --proxy "http://127.0.0.1:$port" "$@" http://192.0.2.1/check
 }
 lan() {
-  for i in {1..10}; do
+  local end=$((SECONDS+120))
+  while (( SECONDS < end )); do
     if [[ $(request || :) == 407 && $(request --proxy-user nahashed:fixture-only || :) == 200 ]] && grep -qx wan-pass "$dir/body"; then
       echo "PASS $arch $ram LAN 407 and 200"; return
     fi
