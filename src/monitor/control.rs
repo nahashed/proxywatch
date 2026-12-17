@@ -189,7 +189,7 @@ impl Control {
         }
     }
 
-    fn change(
+    pub(super) fn change(
         &mut self,
         path: &str,
         body: Value,

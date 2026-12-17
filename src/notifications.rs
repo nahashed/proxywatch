@@ -13,6 +13,7 @@ use serde_json::json;
 use std::{io::Read, time::Duration};
 
 pub(crate) struct Alert {
+    language: Language,
     pub(crate) title: String,
     pub(crate) summary: &'static str,
     sections: Vec<Vec<Line>>,
@@ -122,6 +123,7 @@ impl Alert {
             sections.push(time_block(lang, words.start, event.started_at));
         }
         Ok(Self {
+            language: lang,
             title,
             summary,
             sections,
@@ -374,7 +376,7 @@ fn panel_label(value: &str, fallback: &str, limit: usize) -> String {
     safe_text(value, fallback, limit)
 }
 
-fn safe_label(value: &str, fallback: &str) -> String {
+pub(crate) fn safe_label(value: &str, fallback: &str) -> String {
     safe_text(value, fallback, 100)
 }
 
@@ -462,18 +464,18 @@ fn send_telegram(
     timeout: Duration,
 ) -> Result<()> {
     Telegram::validate_token(&config.token)?;
-    let response = client
-        .post(format!(
-            "https://api.telegram.org/bot{}/sendMessage",
-            config.token
-        ))
+    let mut body = json!({
+        "chat_id": config.chat_id,
+        "parse_mode": "HTML",
+        "text": alert.html(),
+        "link_preview_options": {"is_disabled": true}
+    });
+    if config.control {
+        body["reply_markup"] = json!({"inline_keyboard": crate::monitor::telegram::navigation(alerts(alert.language))});
+    }
+    let response = crate::monitor::telegram::request(client, config, "sendMessage")
         .timeout(timeout)
-        .json(&json!({
-            "chat_id": config.chat_id,
-            "parse_mode": "HTML",
-            "text": alert.html(),
-            "link_preview_options": {"is_disabled": true}
-        }))
+        .json(&body)
         .send()
         .map_err(|_| anyhow!(alerts(language()).unreachable))?;
     ensure!(response.status().is_success(), alerts(language()).rejected);

@@ -254,6 +254,7 @@ fn keeps_large_snapshots_within_telegrams_limit_after_html_parsing() {
 fn delayed_outage_and_recovery_both_reach_telegram_when_the_proxy_returns() {
     let settings = Settings {
         telegram: Some(Telegram {
+            control: false,
             token: "synthetic".into(),
             chat_id: "test".into(),
         }),
@@ -292,6 +293,7 @@ fn periodic_summary_uses_telegram_through_a_live_route_and_direct_smtp_during_ou
 {
     let settings = Settings {
         telegram: Some(Telegram {
+            control: false,
             token: "fixture".into(),
             chat_id: "room".into(),
         }),
@@ -549,6 +551,7 @@ fn routes_subscription_events_in_summary_and_changes_modes() -> Result<()> {
         let settings = Settings {
             notification_mode,
             telegram: Some(Telegram {
+                control: false,
                 token: "fixture".into(),
                 chat_id: "room".into(),
             }),
@@ -684,6 +687,7 @@ fn saved_failures_render_in_both_channels_and_languages() -> Result<()> {
         let settings = Settings {
             language,
             telegram: Some(Telegram {
+                control: false,
                 token: "fixture".into(),
                 chat_id: "room".into(),
             }),

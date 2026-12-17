@@ -1,0 +1,445 @@
+//! Optional control on the monitor's existing command path. All Bot API calls
+//! borrow the same proxied client as notifications, including long polls.
+use super::{Action, Node, Paths, Settings, State, control::Control};
+use crate::{
+    alert_text::{AlertText, alerts},
+    notifications::safe_label,
+    storage::Telegram,
+};
+use reqwest::blocking::{Client, RequestBuilder};
+use serde_json::{Value, json};
+use std::{
+    io::Read,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+const POLL: u64 = 20;
+const PAGE: usize = 6;
+const RETRY: Duration = Duration::from_secs(10);
+
+pub(crate) fn request(client: &Client, config: &Telegram, method: &str) -> RequestBuilder {
+    #[cfg(not(test))]
+    const API: &str = "https://api.telegram.org";
+    #[cfg(test)]
+    const API: &str = "http://api.telegram.invalid";
+    #[cfg(test)]
+    assert!(matches!(config.token.as_str(), "123:synthetic"));
+    client.post(format!("{API}/bot{}/{method}", config.token))
+}
+
+fn button(text: &str, data: &str) -> Value {
+    json!({"text": text, "callback_data": data})
+}
+
+pub(crate) fn navigation(w: &AlertText) -> Vec<Value> {
+    vec![json!([
+        button(w.bot_status, "pw:status"),
+        button(w.bot_nodes, "pw:nodes")
+    ])]
+}
+
+enum Command {
+    Status,
+    Nodes(usize),
+    Select(Node, Option<crate::relay::Choice>),
+    Auto,
+    Refresh,
+    Pause,
+    Resume,
+}
+
+// Only navigation is public. Mutating buttons are opaque, bound to one
+// sender, short lived, and consumed before dispatch (including on failure).
+struct Menu {
+    owner: u64,
+    created: Instant,
+    actions: Vec<(String, Command)>,
+}
+
+impl Menu {
+    fn add(&mut self, label: &str, action: Command) -> Value {
+        let Ok(random) = ring::rand::generate::<[u8; 16]>(&ring::rand::SystemRandom::new()) else {
+            return button(label, "pw:expired");
+        };
+        let id = uuid::Uuid::from_bytes(random.expose()).simple().to_string();
+        self.actions.push((id.clone(), action));
+        button(label, &id)
+    }
+}
+
+enum Poll {
+    Update(Value),
+    Retry(Duration),
+    Conflict,
+}
+
+fn poll(client: &Client, config: &Telegram, offset: i64) -> Poll {
+    let Ok(response) = request(client, config, "getUpdates")
+        .timeout(Duration::from_secs(POLL + 10))
+        .json(&json!({"timeout":POLL, "limit":1, "offset":offset,
+            "allowed_updates":["message","callback_query"]}))
+        .send()
+    else {
+        return Poll::Retry(RETRY);
+    };
+    let status = response.status();
+    let body: Value = serde_json::from_reader(response.take(256 * 1024)).unwrap_or_default();
+    if status.as_u16() == 409 || body["error_code"] == 409 {
+        return Poll::Conflict;
+    }
+    if !status.is_success() || body["ok"] != true {
+        let delay = body["parameters"]["retry_after"]
+            .as_u64()
+            .unwrap_or(10)
+            .clamp(10, 86400);
+        return Poll::Retry(Duration::from_secs(delay));
+    }
+    let mut result = body;
+    if result["result"][0].is_object() {
+        Poll::Update(result["result"][0].take())
+    } else {
+        Poll::Retry(Duration::from_secs(1))
+    }
+}
+
+fn post(client: &Client, config: &Telegram, method: &str, body: Value) {
+    // Never log a request error: its URL contains the bot token.
+    let _ = request(client, config, method)
+        .timeout(RETRY)
+        .json(&body)
+        .send();
+}
+
+#[derive(Default)]
+pub(super) struct Bot {
+    config: Option<Telegram>,
+    worker: Option<mpsc::Receiver<Poll>>,
+    retry: Option<Instant>,
+    blocked: bool,
+    offset: i64,
+    reply: Option<Value>,
+    menu: Option<Menu>,
+}
+
+impl Bot {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.retry
+    }
+
+    pub(super) fn drive(
+        &mut self,
+        settings: &Settings,
+        client: Option<&Client>,
+        wake: &mpsc::SyncSender<()>,
+    ) {
+        let config = settings.telegram.as_ref().filter(|t| t.control);
+        if self.config.as_ref() != config {
+            // Finish any old request before starting another poll on the same token.
+            if self.worker.is_some() {
+                return;
+            }
+            *self = Self {
+                config: config.cloned(),
+                ..Self::default()
+            };
+        }
+        let Some(config) = config else { return };
+        if self.blocked || self.worker.is_some() || self.retry.is_some_and(|t| t > Instant::now()) {
+            return;
+        }
+        self.retry = None;
+        let Some(client) = client.cloned() else {
+            return;
+        };
+        let wake = wake.clone();
+        let config = config.clone();
+        let reply = self.reply.take();
+        let offset = self.offset;
+        let w = alerts(settings.language);
+        let (tx, rx) = mpsc::channel();
+        if std::thread::Builder::new()
+            .name("telegram".into())
+            .spawn(move || {
+                if let Some(body) = reply {
+                    post(&client, &config, "sendMessage", body);
+                }
+                let result = poll(&client, &config, offset);
+                match &result {
+                    Poll::Conflict => {
+                        post(
+                            &client,
+                            &config,
+                            "sendMessage",
+                            json!({"chat_id":config.chat_id,"text":w.bot_conflict}),
+                        );
+                    }
+                    Poll::Update(update) if authorized(&config, update).is_some() => {
+                        if let Some(id) = update["callback_query"]["id"].as_str() {
+                            post(
+                                &client,
+                                &config,
+                                "answerCallbackQuery",
+                                json!({"callback_query_id":id}),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = tx.send(result);
+                let _ = wake.try_send(());
+            })
+            .is_ok()
+        {
+            self.worker = Some(rx);
+        } else {
+            self.retry = Some(Instant::now() + RETRY);
+        }
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        control: &mut Control,
+        paths: &Paths,
+        settings: &mut Settings,
+        state: &mut State,
+        nodes: &[Node],
+    ) -> Option<Action> {
+        let result = match self.worker.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Poll::Retry(RETRY),
+        };
+        self.worker = None;
+        let config = settings.telegram.as_ref().filter(|t| t.control)?;
+        if self.config.as_ref() != Some(config) {
+            return None;
+        }
+        let w = alerts(settings.language);
+        let update = match result {
+            Poll::Update(value) => value,
+            Poll::Retry(delay) => {
+                self.retry = Some(Instant::now() + delay);
+                return None;
+            }
+            Poll::Conflict => {
+                self.blocked = true;
+                eprintln!("{}", w.bot_conflict);
+                return None;
+            }
+        };
+        let id = update["update_id"].as_i64()?;
+        if id < self.offset {
+            return None;
+        }
+        self.offset = id.checked_add(1)?;
+        let (owner, data) = authorized(config, &update)?;
+        let chat = config.chat_id.clone();
+        let command = match data {
+            "pw:status" => Some(Command::Status),
+            "pw:nodes" => Some(Command::Nodes(0)),
+            _ => self.take_action(owner, data),
+        };
+        let mut menu = Menu {
+            owner,
+            created: Instant::now(),
+            actions: vec![],
+        };
+        let mut keys = navigation(w);
+        let mut action = Action::None;
+        let text = match command {
+            Some(Command::Status) => status_panel(&mut menu, &mut keys, settings, state),
+            Some(Command::Nodes(start)) => {
+                node_page(&mut menu, &mut keys, settings, state, nodes, start)
+            }
+            Some(Command::Select(ref n, _)) if !nodes.contains(n) => w.bot_expired.to_owned(),
+            Some(command) => {
+                let (path, body, selected) = match command {
+                    Command::Auto => ("/v1/route", json!({"node":"auto"}), None),
+                    Command::Refresh => ("/v1/refresh", json!({}), None),
+                    Command::Pause => ("/v1/pause", json!({}), None),
+                    Command::Resume => ("/v1/resume", json!({}), None),
+                    Command::Select(n, choice) => (
+                        "/v1/route",
+                        json!({"node":n.name,"sessions":choice}),
+                        Some(n),
+                    ),
+                    Command::Status | Command::Nodes(_) => unreachable!(),
+                };
+                match control.change(path, body, paths, settings, state, nodes) {
+                    Ok(next) => {
+                        action = next;
+                        w.bot_accepted.to_owned()
+                    }
+                    Err((_, error))
+                        if error["error"] == "sessions_choice_required" && selected.is_some() =>
+                    {
+                        let n = selected.unwrap();
+                        let name = safe_label(&n.name, w.unnamed);
+                        keys.insert(
+                            0,
+                            json!([
+                                menu.add(
+                                    w.bot_keep,
+                                    Command::Select(n.clone(), Some(crate::relay::Choice::Keep))
+                                ),
+                                menu.add(
+                                    w.bot_close,
+                                    Command::Select(n, Some(crate::relay::Choice::Close))
+                                )
+                            ]),
+                        );
+                        format!("{name}\n{}: {}", w.bot_sessions, error["active_sessions"])
+                    }
+                    Err(_) => w.bot_failed.to_owned(),
+                }
+            }
+            None => w.bot_expired.to_owned(),
+        };
+        if !menu.actions.is_empty() {
+            self.menu = Some(menu);
+        }
+        self.reply = Some(json!({
+            "chat_id": chat,
+            "text": text,
+            "reply_markup": {"inline_keyboard": keys},
+            "link_preview_options": {"is_disabled": true}
+        }));
+        Some(action)
+    }
+
+    fn take_action(&mut self, owner: u64, data: &str) -> Option<Command> {
+        let panel = self.menu.as_ref()?;
+        if panel.owner != owner || panel.created.elapsed() > Duration::from_secs(300) {
+            return None;
+        }
+        let index = panel.actions.iter().position(|(id, _)| id == data)?;
+        Some(self.menu.take()?.actions.swap_remove(index).1)
+    }
+}
+
+fn authorized<'a>(config: &Telegram, update: &'a Value) -> Option<(u64, &'a str)> {
+    let cb = &update["callback_query"];
+    let (message, sender, data) = if cb.is_object() {
+        let msg = &cb["message"];
+        let bot_id = config.token.split_once(':')?.0.parse::<u64>().ok()?;
+        if msg["from"]["id"].as_u64()? != bot_id || cb["id"].as_str()?.is_empty() {
+            return None;
+        }
+        (msg, &cb["from"], cb["data"].as_str()?)
+    } else {
+        let msg = &update["message"];
+        let data = match msg["text"].as_str()? {
+            "/start" | "/help" | "/status" => "pw:status",
+            "/nodes" => "pw:nodes",
+            _ => return None,
+        };
+        (msg, &msg["from"], data)
+    };
+    let owner = sender["id"].as_u64()?;
+    (config.control
+        && owner != 0
+        && sender["is_bot"] == false
+        && message["chat"]["id"].as_i64()?.to_string() == config.chat_id)
+        .then_some((owner, data))
+}
+
+fn status_panel(
+    menu: &mut Menu,
+    keys: &mut Vec<Value>,
+    settings: &Settings,
+    state: &State,
+) -> String {
+    let w = alerts(settings.language);
+    keys.push(json!([
+        menu.add(w.bot_auto, Command::Auto),
+        menu.add(w.bot_refresh, Command::Refresh)
+    ]));
+    keys.push(json!([if state.paused {
+        menu.add(w.bot_resume, Command::Resume)
+    } else {
+        menu.add(w.bot_pause, Command::Pause)
+    }]));
+    let active = state
+        .active
+        .as_deref()
+        .map(|n| safe_label(n, w.unnamed))
+        .unwrap_or_else(|| {
+            if state.main_direct {
+                w.direct.into()
+            } else {
+                w.stopped.into()
+            }
+        });
+    let up = state
+        .nodes
+        .values()
+        .filter(|n| n.available == Some(true))
+        .count();
+    let mut text = format!(
+        "{}\n{}: {active}\n{}: {up} {} {}",
+        safe_label(&settings.instance_name, "Proxywatch"),
+        w.route,
+        w.available,
+        w.of,
+        state.nodes.len()
+    );
+    if state.internet == Some(false) {
+        text.push_str(&format!("\n{}", w.internet_down));
+    }
+    if state.paused {
+        text.push_str(&format!("\n{}", w.bot_paused));
+    }
+    if state.last_probe == Some(false) {
+        text.push_str(&format!("\n{}", w.route_probe_failed));
+    }
+    text
+}
+
+fn node_page(
+    menu: &mut Menu,
+    keys: &mut Vec<Value>,
+    settings: &Settings,
+    state: &State,
+    nodes: &[Node],
+    start: usize,
+) -> String {
+    let w = alerts(settings.language);
+    let mut text = w.node_states.to_owned();
+    for (i, node) in nodes.iter().enumerate().skip(start).take(PAGE) {
+        let name = safe_label(&node.name, w.unnamed);
+        let health = state.nodes.get(&node.name);
+        let status = match health.and_then(|h| h.available) {
+            Some(true) => w.up,
+            Some(false) => health
+                .and_then(|h| h.failure_stage)
+                .map_or(w.down, |stage| w.failure(stage)),
+            None => w.bot_waiting,
+        };
+        let label = format!("{}. {name}", i + 1);
+        text.push_str(&format!("\n{label}: {status}"));
+        if node.name != "auto"
+            && settings.can_pin_main(&node.name)
+            && !settings.excluded_nodes.contains(&node.name)
+        {
+            keys.push(json!([
+                menu.add(&label, Command::Select(node.clone(), None))
+            ]));
+        }
+    }
+    let mut pages = vec![];
+    if start > 0 {
+        pages.push(menu.add(w.bot_previous, Command::Nodes(start.saturating_sub(PAGE))));
+    }
+    if start + PAGE < nodes.len() {
+        pages.push(menu.add(w.bot_next, Command::Nodes(start + PAGE)));
+    }
+    if !pages.is_empty() {
+        keys.push(Value::Array(pages));
+    }
+    text
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/telegram.rs"]
+mod tests;

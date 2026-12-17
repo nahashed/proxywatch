@@ -1,0 +1,353 @@
+use super::*;
+use crate::{
+    monitor::{Current, Measurement, Round},
+    relay::Sessions,
+    storage::FailureStage,
+};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    sync::atomic::AtomicBool,
+};
+
+fn settings() -> Settings {
+    Settings {
+        language: crate::i18n::Language::En,
+        subscription_url: "https://example.invalid/list".into(),
+        instance_name: "test".into(),
+        telegram: Some(Telegram {
+            token: "123:synthetic".into(),
+            chat_id: "-42".into(),
+            control: true,
+        }),
+        ..Default::default()
+    }
+}
+
+fn click(id: i64, data: &str) -> Value {
+    json!({"update_id": id, "callback_query":{"id":"callback","data":data,
+        "message":{"chat":{"id":-42},"from":{"id":123,"is_bot":true}},
+        "from":{"id":45,"is_bot":false}}})
+}
+
+// The unit-test Bot API hostname is reserved. Only this loopback HTTP proxy
+// can answer requests. No DNS, tokens, listening service or real chat needed.
+fn bot_api(listener: TcpListener) {
+    let mut button = String::new();
+    let mut index = 0;
+    let w = alerts(crate::i18n::Language::En);
+    for method in [
+        "sendMessage",
+        "getUpdates",
+        "answerCallbackQuery",
+        "sendMessage",
+        "getUpdates",
+        "answerCallbackQuery",
+        "sendMessage",
+        "getUpdates",
+        "answerCallbackQuery",
+        "sendMessage",
+        "getUpdates",
+        "sendMessage",
+    ] {
+        let (mut socket, peer) = listener.accept().unwrap();
+        assert!(peer.ip().is_loopback());
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        assert!(request.starts_with(&format!(
+            "POST http://api.telegram.invalid/bot123:synthetic/{method} "
+        )));
+        let mut size = 0;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(len) = line.to_lowercase().strip_prefix("content-length: ") {
+                size = len.trim().parse::<u64>().unwrap();
+            }
+        }
+        let body: Value = serde_json::from_reader(reader.take(size)).unwrap();
+        let mut code = 200;
+        let mut response = json!({"ok":true,"result":true});
+        match method {
+            "sendMessage" => {
+                assert_eq!(body["chat_id"], "-42");
+                assert!(!body.to_string().contains("hidden-credential"));
+                let text = body["text"].as_str().unwrap();
+                let keys = &body["reply_markup"]["inline_keyboard"];
+                match index {
+                    0 => {
+                        assert!(text.contains("Failed"));
+                        assert_eq!(keys[0][1]["text"], w.bot_nodes);
+                        button = keys[0][1]["callback_data"].as_str().unwrap().into();
+                    }
+                    1 => {
+                        assert!(text.contains(w.stage_handshake));
+                        assert!(keys[3][0]["text"].as_str().unwrap().contains("Target"));
+                        button = keys[3][0]["callback_data"].as_str().unwrap().into();
+                    }
+                    2 => {
+                        assert!(text.contains("1"));
+                        assert_eq!(keys[0][0]["text"], w.bot_keep);
+                        assert_eq!(keys[0][1]["text"], w.bot_close);
+                        button = keys[0][0]["callback_data"].as_str().unwrap().into();
+                    }
+                    3 => assert_eq!(text, w.bot_accepted),
+                    4 => assert_eq!(text, w.bot_conflict),
+                    _ => unreachable!(),
+                }
+                assert!(button.len() <= 64);
+            }
+            "getUpdates" => {
+                assert_eq!(body["timeout"], POLL);
+                assert_eq!(body["offset"], if index == 0 { 0 } else { 10 + index });
+                assert_eq!(
+                    body["allowed_updates"],
+                    json!(["message", "callback_query"])
+                );
+                index += 1;
+                if index == 4 {
+                    code = 409;
+                    response = json!({"ok":false,"error_code":409});
+                } else {
+                    response["result"] = json!([click(index + 9, &button)]);
+                }
+            }
+            _ => assert_eq!(body["callback_query_id"], "callback"),
+        }
+        let reply = response.to_string();
+        write!(socket,"HTTP/1.1 {code} Test\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",reply.len()).unwrap();
+    }
+}
+
+fn rescan(
+    settings: &Settings,
+    nodes: &[Node],
+    state: &mut State,
+    current: &mut Option<Current<String>>,
+    failed: bool,
+) {
+    Round {
+        balanced: vec![],
+        unresolved: &Default::default(),
+        nodes,
+        settings,
+        scan_reserves: true,
+        threshold: 1,
+        stop: &AtomicBool::new(false),
+    }
+    .check(
+        state,
+        current,
+        |_| Ok(1),
+        |batch| {
+            batch
+                .iter()
+                .map(|n| {
+                    if failed && n.name == "Failed" {
+                        Err(FailureStage::Handshake)
+                    } else {
+                        Ok(Measurement {
+                            engine: n.name.clone(),
+                            latency: if n.name == "Current" { 1 } else { 10 },
+                        })
+                    }
+                })
+                .collect()
+        },
+        |_, _| Ok(()),
+        || Ok(1000),
+    )
+    .unwrap();
+}
+
+#[test]
+fn telegram_control_smoke() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(dir.path().into()))?;
+    let mut settings = settings();
+    paths.save_settings(&settings)?;
+    let nodes = ["Current", "Failed", "Target"].map(|name| Node {
+        name: name.into(),
+        outbound: json!({"password":"hidden-credential"}),
+    });
+    let mut state = State::default();
+    let mut current = None;
+    rescan(&settings, &nodes, &mut state, &mut current, false);
+    state.pending.clear();
+    let sessions = Sessions::default();
+    let (_lease, deadline) = sessions.test_session("Current");
+    let mut control = Control::new(sessions.clone());
+    rescan(&settings, &nodes, &mut state, &mut current, true);
+    assert_eq!(state.active.as_deref(), Some("Current"));
+    assert_eq!(state.nodes["Failed"].available, Some(false));
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let client = Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(format!(
+            "http://{}",
+            listener.local_addr()?
+        ))?)
+        .build()?;
+    let api = std::thread::spawn(move || bot_api(listener));
+    crate::notifications::deliver(&settings, state.pending.last().unwrap(), Some(&client))?;
+    let mut bot = Bot::default();
+    let (wake, rx) = mpsc::sync_channel(1);
+    bot.drive(&settings, None, &wake);
+    assert!(bot.worker.is_none());
+    for step in 0..4 {
+        bot.drive(&settings, Some(&client), &wake);
+        rx.recv_timeout(Duration::from_secs(8))?;
+        let action = bot.receive(&mut control, &paths, &mut settings, &mut state, &nodes);
+        match step {
+            0 | 1 => {
+                assert!(matches!(action, Some(Action::None)));
+                assert!(settings.fixed_node.is_none());
+                assert!(deadline.borrow().is_none());
+            }
+            2 => {
+                assert!(matches!(action, Some(Action::Rescan)));
+                rescan(&settings, &nodes, &mut state, &mut current, true);
+                assert_eq!(state.active.as_deref(), Some("Target"));
+                assert_eq!(current.as_ref().unwrap().engine, "Target");
+                assert_eq!(sessions.counts()["Current"], 1);
+                assert!(
+                    deadline
+                        .borrow()
+                        .is_some_and(|at| at > tokio::time::Instant::now())
+                );
+                assert!(paths.load_settings()?.fixed_node.is_none());
+            }
+            _ => assert!(action.is_none() && bot.blocked),
+        }
+    }
+    api.join().unwrap();
+    bot.drive(&settings, Some(&client), &wake);
+    assert!(bot.worker.is_none() && bot.deadline().is_none());
+    Ok(())
+}
+
+#[test]
+fn legacy_config_never_polls_and_control_requires_an_exact_numeric_chat() {
+    let mut cfg = settings();
+    cfg.telegram = Some(
+        serde_json::from_value(json!({"chat_id":"@channel","token":"123:synthetic"})).unwrap(),
+    );
+    assert!(cfg.validate_for_save().is_ok());
+    let mut bot = Bot::default();
+    let (wake, _) = mpsc::sync_channel(1);
+    bot.drive(&cfg, Some(&Client::new()), &wake);
+    assert!(bot.config.is_none() && bot.worker.is_none());
+    assert!(
+        serde_json::to_value(&cfg).unwrap()["telegram"]
+            .get("control")
+            .is_none()
+    );
+    cfg.telegram.as_mut().unwrap().control = true;
+    for id in ["@channel", "0", "0123", " 123", "-1.0"] {
+        cfg.telegram.as_mut().unwrap().chat_id = id.into();
+        assert!(cfg.validate().is_err());
+    }
+    let cfg = settings().telegram.unwrap();
+    let good = click(1, "pw:nodes");
+    assert_eq!(authorized(&cfg, &good), Some((45, "pw:nodes")));
+    for (field, value) in [
+        ("/callback_query/message/chat/id", json!(42)),
+        ("/callback_query/message/from/id", json!(999)),
+        ("/callback_query/from/is_bot", json!(true)),
+        ("/callback_query/from/id", Value::Null),
+    ] {
+        let mut bad = good.clone();
+        *bad.pointer_mut(field).unwrap() = value;
+        assert!(authorized(&cfg, &bad).is_none());
+    }
+    for (chat, command) in [
+        (42, "/nodes"),
+        (-42, "/reload"),
+        (-42, "/pause"),
+        (-42, "/v1/route"),
+    ] {
+        assert!(authorized(&cfg,&json!({"message":{"chat":{"id":chat},"from":{"id":45,"is_bot":false},"text":command}})).is_none());
+    }
+}
+
+#[test]
+fn menu_binds_the_sender_and_rejects_reuse_expiry_and_stale_profiles() -> anyhow::Result<()> {
+    let mut settings = settings();
+    let mut state = State {
+        status: "healthy".into(),
+        active: Some("A".into()),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(dir.path().into()))?;
+    let mut bot = Bot {
+        config: settings.telegram.clone(),
+        ..Bot::default()
+    };
+    let mut control = Control::default();
+    let mut nodes = vec![Node {
+        name: "B".into(),
+        outbound: Value::Null,
+    }];
+    let mut serial = 0;
+    let mut feed = |bot: &mut Bot, settings: &mut Settings, nodes: &[Node], data: &str| {
+        serial += 1;
+        let (tx, rx) = mpsc::channel();
+        tx.send(Poll::Update(click(serial, data))).ok().unwrap();
+        bot.worker = Some(rx);
+        bot.receive(&mut control, &paths, settings, &mut state, nodes)
+    };
+    let get = |bot: &Bot, r: usize, i: usize| {
+        bot.reply.as_ref().unwrap()["reply_markup"]["inline_keyboard"][r][i]["callback_data"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    feed(&mut bot, &mut settings, &nodes, "pw:nodes");
+    let id = get(&bot, 1, 0);
+    assert!(bot.take_action(77, &id).is_none());
+    nodes[0].outbound = json!({"name":"changed"});
+    assert!(matches!(
+        feed(&mut bot, &mut settings, &nodes, &id),
+        Some(Action::None)
+    ));
+    assert!(settings.fixed_node.is_none());
+    assert!(bot.take_action(45, &id).is_none());
+    feed(&mut bot, &mut settings, &nodes, "pw:status");
+    let id = get(&bot, 1, 1);
+    bot.menu.as_mut().unwrap().created -= Duration::from_secs(301);
+    assert!(matches!(
+        feed(&mut bot, &mut settings, &nodes, &id),
+        Some(Action::None)
+    ));
+    settings.language = crate::i18n::Language::Ru;
+    settings.fixed_node = Some("B".into());
+    for (row, column, refresh) in [(1, 0, false), (2, 0, false), (2, 0, false), (1, 1, true)] {
+        feed(&mut bot, &mut settings, &nodes, "pw:status");
+        let id = get(&bot, row, column);
+        let result = feed(&mut bot, &mut settings, &nodes, &id);
+        assert!(if refresh {
+            matches!(result, Some(Action::Refresh))
+        } else {
+            matches!(result, Some(Action::Rescan))
+        });
+        assert_eq!(
+            bot.reply.as_ref().unwrap()["text"],
+            alerts(settings.language).bot_accepted
+        );
+        assert!(matches!(
+            feed(&mut bot, &mut settings, &nodes, &id),
+            Some(Action::None)
+        ));
+    }
+    assert!(settings.fixed_node.is_none());
+    assert!(!state.paused);
+    Ok(())
+}

@@ -10,6 +10,7 @@ mod services;
 mod sessions;
 mod subscription_watch;
 mod systemd;
+pub(crate) mod telegram;
 use crate::runtime_text::message;
 use crate::{
     notifications,
@@ -767,6 +768,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     let relay = Relay::open(&settings)?;
     relay.sessions.notify(notifier.clone());
     let mut controls = control::Control::new(relay.sessions.clone());
+    let mut bot = telegram::Bot::default();
     let service_ports: Vec<_> = settings.service_listeners().map(|(_, port)| port).collect();
     if service_ports.is_empty() {
         serde_json::to_writer(&lock, &(settings.listen_address, settings.ports()))?;
@@ -926,6 +928,14 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 Action::Reload(None)
             } else if let Some(command) = server.try_command() {
                 controls.command(command, paths, &mut settings, &mut state, inventory(&data))
+            } else if let Some(action) = bot.receive(
+                &mut controls,
+                paths,
+                &mut settings,
+                &mut state,
+                inventory(&data),
+            ) {
+                action
             } else {
                 break;
             };
@@ -1343,6 +1353,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             if updates.poll(&settings, &mut state, now()?) || geo_changed {
                 checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
             }
+            bot.drive(&settings, proxy, &notifier);
             notifications.deliver_due(paths, &mut state, Instant::now(), now()?, |event| {
                 systemd.progress();
                 notifications::deliver(&settings, event, proxy)
@@ -1399,6 +1410,9 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 next = next.min(diagnostic);
             }
             if let Some(deadline) = notifications.deadline(&state) {
+                next = next.min(deadline);
+            }
+            if let Some(deadline) = bot.deadline() {
                 next = next.min(deadline);
             }
             if controls.pending() {

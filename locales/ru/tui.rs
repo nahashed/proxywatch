@@ -344,6 +344,7 @@ macro_rules! tui_ru {
     (notify_changes) => { "Только при изменениях" };
     (notify_interval) => { "Интервал уведомлений в секундах (1800 секунд = 30 минут)" };
     (telegram_token) => { "Токен бота Telegram" };
+    (telegram_control) => { "Разрешить всем участникам чата управлять Proxywatch? Нужны отдельный бот и числовой ID чата." };
     (telegram_chat_id) => { "ID чата Telegram" };
     (smtp_host) => { "Сервер SMTP" };
     (smtp_port) => { "Порт SMTP" };

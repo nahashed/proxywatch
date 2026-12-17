@@ -106,6 +106,11 @@ impl Sessions {
         self.0.lock().unwrap().wake = Some(wake);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_session(&self, name: &str) -> (impl Drop, watch::Receiver<Option<Instant>>) {
+        self.register(name)
+    }
+
     pub(super) fn register(&self, name: &str) -> (Lease, watch::Receiver<Option<Instant>>) {
         let mut registry = self.0.lock().unwrap();
         registry.next += 1;

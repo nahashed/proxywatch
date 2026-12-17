@@ -77,6 +77,7 @@ fn monitor_is_opt_in_and_persists_a_single_notification_per_release() -> Result<
     assert!(serde_json::from_value::<Settings>(json!({"update_check_hours":0})).is_err());
     settings.update_check_hours = NonZeroU32::new(1);
     settings.telegram = Some(crate::storage::Telegram {
+        control: false,
         token: "fixture".into(),
         chat_id: "fixture".into(),
     });

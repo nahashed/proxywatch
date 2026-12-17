@@ -4,6 +4,7 @@ use crate::storage::Telegram;
 fn settings(mode: NotificationMode) -> Settings {
     Settings {
         telegram: Some(Telegram {
+            control: false,
             token: "fixture".into(),
             chat_id: "fixture".into(),
         }),

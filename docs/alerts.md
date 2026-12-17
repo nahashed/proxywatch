@@ -10,6 +10,21 @@ For a summary every half hour, use `proxywatch configure --stdin --merge` with `
 
 A change to the main direct fallback emits `route.direct` when it starts, `route.proxy` when a node recovers or `route.blocked` when forwarding stops. Summaries show the current route. Telegram still requires a working proxy. Configure SMTP for delivery during an outage.
 
+## Control from Telegram
+
+By default the bot only sends alerts. To enable control, use a dedicated bot, a numeric chat ID and **Settings → Notifications**. Prefer a private chat. In a group, every member who can interact with the bot can control the proxy.
+
+For an existing alert bot, enable control and reload the service with these commands.
+
+```sh
+printf '%s\n' '{"telegram":{"control":true}}' | pwch configure --stdin --merge
+pwch reload
+```
+
+Open **Status** or **Nodes** under an alert, or send `/status` or `/nodes`. Status shows the current route and lets you refresh subscriptions, pause or resume switching, and restore automatic selection. The node list shows the stage of a failed check when known. Select a node to route new connections through it. If other connections are open, **Keep** lets them finish within `drain_seconds` and **Close** disconnects them immediately. Confirm in the same account within five minutes. Open a new menu if the buttons expire. Chat actions never rewrite the saved configuration.
+
+Control uses [Bot API long polling](https://core.telegram.org/bots/api#getupdates) through the same active proxy as alerts. When all routes fail, control waits for recovery. A webhook or another client polling the same bot can cause a conflict. Proxywatch reports the conflict and stops polling. Resolve it and restart Proxywatch. To return to alerts only, set `telegram.control` to `false` and reload.
+
 ## Webhooks
 
 Replace the address and secret in this example for `configure --stdin --merge`, then run `pwch reload`.

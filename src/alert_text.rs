@@ -1,6 +1,23 @@
 use crate::i18n::Language;
 
 pub struct AlertText {
+    pub bot_status: &'static str,
+    pub bot_nodes: &'static str,
+    pub bot_paused: &'static str,
+    pub bot_waiting: &'static str,
+    pub bot_pause: &'static str,
+    pub bot_resume: &'static str,
+    pub bot_refresh: &'static str,
+    pub bot_auto: &'static str,
+    pub bot_sessions: &'static str,
+    pub bot_keep: &'static str,
+    pub bot_close: &'static str,
+    pub bot_accepted: &'static str,
+    pub bot_failed: &'static str,
+    pub bot_expired: &'static str,
+    pub bot_conflict: &'static str,
+    pub bot_previous: &'static str,
+    pub bot_next: &'static str,
     pub internet_down: &'static str,
     pub internet_up: &'static str,
     pub delayed: &'static str,

@@ -1649,6 +1649,10 @@ impl Interface {
                     existing.map_or("", |t| t.chat_id.as_str()),
                     false,
                 )?,
+                control: self.confirm(
+                    tui!(self.language, telegram_control),
+                    existing.is_some_and(|t| t.control),
+                )?,
             })
         } else {
             None

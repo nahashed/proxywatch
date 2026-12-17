@@ -47,6 +47,8 @@ impl DiagnosticResource {
 pub struct Telegram {
     pub token: String,
     pub chat_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub control: bool,
 }
 
 impl Telegram {
@@ -512,6 +514,15 @@ impl Settings {
                 !t.token.trim().is_empty() && !t.chat_id.trim().is_empty(),
                 message!(telegram_credentials)
             );
+            if t.control {
+                Telegram::validate_token(&t.token)?;
+                ensure!(
+                    t.chat_id
+                        .parse::<i64>()
+                        .is_ok_and(|id| id != 0 && id.to_string() == t.chat_id),
+                    message!(telegram_control_chat)
+                );
+            }
         }
         if let Some(s) = &self.smtp {
             ensure!(
