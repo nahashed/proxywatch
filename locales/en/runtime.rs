@@ -195,6 +195,7 @@ macro_rules! text {
     (invalid_diagnostics) => { "Specify the Xray path and up to 16 diagnostic URLs" };
     (telegram_token_format) => { "Invalid Telegram token format. Use a numeric bot ID, a colon, and a secret containing only ASCII letters, digits, underscores or hyphens." };
     (telegram_control_chat) => { "Telegram control requires a numeric chat ID" };
+    (telegram_shared_control) => { "Enable telegram.control before using telegram.shared" };
     (telegram_credentials) => { "Telegram requires a bot token and a chat ID" };
     (smtp_settings) => { "Check the SMTP settings and email addresses" };
     (truncated_history) => { "History was truncated before it could be saved" };

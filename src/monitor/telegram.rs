@@ -1,5 +1,7 @@
 //! Optional control on the monitor's existing command path. All Bot API calls
 //! borrow the same proxied client as notifications, including long polls.
+mod shared;
+
 use super::{Action, Node, Paths, Settings, State, control::Control};
 use crate::{
     alert_text::{AlertText, alerts},
@@ -9,6 +11,7 @@ use crate::{
 use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     io::{BufReader, Read},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -37,6 +40,20 @@ pub(crate) fn navigation(w: &AlertText) -> Vec<Value> {
         button(w.bot_status, "pw:status"),
         button(w.bot_nodes, "pw:nodes")
     ])]
+}
+
+pub(crate) fn keyboard(mut keys: Vec<Value>, shared: bool, name: &str) -> Value {
+    if shared {
+        let tag = shared::tag(name);
+        for row in &mut keys {
+            for key in row.as_array_mut().expect("inline keyboard row") {
+                if let Some(data) = key["callback_data"].as_str() {
+                    key["callback_data"] = shared::encode(&tag, data).into();
+                }
+            }
+        }
+    }
+    json!({"inline_keyboard":keys})
 }
 
 enum Command {
@@ -72,6 +89,8 @@ enum Poll {
     Identity(String),
     Baseline { offset: i64, ready: bool },
     Update(Value),
+    Batch(Vec<Value>),
+    Empty,
     Retry(Duration),
     Conflict,
 }
@@ -81,22 +100,46 @@ struct Response<T> {
     ok: bool,
     result: Option<T>,
     error_code: Option<u16>,
+    description: Option<String>,
     parameters: Option<Value>,
 }
 
-fn fetch<T: serde::de::DeserializeOwned>(request: RequestBuilder, limit: u64) -> Result<T, Poll> {
-    let response = request.send().map_err(|_| Poll::Retry(RETRY))?;
+fn fetch<T: serde::de::DeserializeOwned>(
+    request: RequestBuilder,
+    limit: u64,
+    shared: bool,
+) -> Result<T, Poll> {
+    let transient = || {
+        if shared {
+            Poll::Empty
+        } else {
+            Poll::Retry(RETRY)
+        }
+    };
+    let response = request.send().map_err(|_| transient())?;
     let status = response.status();
-    if status.as_u16() == 409 {
-        return Err(Poll::Conflict);
-    }
-    let body: Response<T> = serde_json::from_reader(BufReader::new(response.take(limit)))
-        .map_err(|_| Poll::Retry(RETRY))?;
-    if body.error_code == Some(409) {
-        return Err(Poll::Conflict);
+    let body: Response<T> =
+        serde_json::from_reader(BufReader::new(response.take(limit))).map_err(|_| {
+            if status.as_u16() == 409 {
+                Poll::Conflict
+            } else {
+                transient()
+            }
+        })?;
+    if status.as_u16() == 409 || body.error_code == Some(409) {
+        return Err(
+            if shared && body.description.as_deref().is_some_and(shared::collision) {
+                Poll::Empty
+            } else {
+                Poll::Conflict
+            },
+        );
     }
     if status.is_success() && body.ok {
-        return body.result.ok_or(Poll::Retry(RETRY));
+        return body.result.ok_or_else(transient);
+    }
+    if shared && status.as_u16() != 429 && body.error_code != Some(429) {
+        return Err(Poll::Empty);
     }
     let delay = body
         .parameters
@@ -114,7 +157,7 @@ fn identify(client: &Client, config: &Telegram) -> Poll {
     let req = request(client, config, "getMe")
         .timeout(RETRY)
         .json(&json!({}));
-    match fetch::<User>(req, 64 * 1024) {
+    match fetch::<User>(req, 64 * 1024, false) {
         Ok(user) if !user.username.is_empty() => Poll::Identity(user.username),
         Ok(_) => Poll::Retry(RETRY),
         Err(result) => result,
@@ -136,7 +179,7 @@ fn poll(client: &Client, config: &Telegram, offset: i64, startup: bool) -> Poll 
         struct Queued {
             update_id: i64,
         }
-        let page = match fetch::<Vec<Queued>>(req, 8 * 1024 * 1024) {
+        let page = match fetch::<Vec<Queued>>(req, 8 * 1024 * 1024, false) {
             Ok(page) => page,
             Err(result) => return result,
         };
@@ -150,7 +193,7 @@ fn poll(client: &Client, config: &Telegram, offset: i64, startup: bool) -> Poll 
             ready: page.len() != 1 && page.len() < PAGE_SIZE,
         };
     }
-    match fetch::<Vec<Value>>(req, 256 * 1024) {
+    match fetch::<Vec<Value>>(req, 256 * 1024, false) {
         Ok(updates) => updates
             .into_iter()
             .next()
@@ -160,7 +203,23 @@ fn poll(client: &Client, config: &Telegram, offset: i64, startup: bool) -> Poll 
     }
 }
 
+fn shared_poll(client: &Client, config: &Telegram, offset: Option<i64>) -> Poll {
+    let mut query =
+        json!({"timeout":0, "limit":100, "allowed_updates":["message","callback_query"]});
+    if let Some(id) = offset {
+        query["offset"] = id.into();
+    }
+    let req = request(client, config, "getUpdates")
+        .timeout(RETRY)
+        .json(&query);
+    match fetch(req, 8 * 1024 * 1024, true) {
+        Ok(page) => Poll::Batch(page),
+        Err(result) => result,
+    }
+}
+
 struct Deferred {
+    retry: bool,
     at: Instant,
     method: &'static str,
     body: Value,
@@ -178,6 +237,18 @@ struct Outbox {
 }
 
 impl Replies {
+    fn schedule(&self, method: &'static str, body: Value, delay: Duration) {
+        let mut queue = self.0.lock().unwrap();
+        if queue.pending.len() < 256 {
+            queue.pending.push(Deferred {
+                at: Instant::now() + delay,
+                method,
+                body,
+                retry: false,
+            });
+        }
+    }
+
     fn post(
         &self,
         client: &Client,
@@ -204,8 +275,9 @@ impl Replies {
             .unwrap_or(RETRY.as_secs())
             .min(86400);
         let mut queue = self.0.lock().unwrap();
-        if queue.pending.len() < 16 {
+        if queue.pending.len() < 256 {
             queue.pending.push(Deferred {
+                retry: true,
                 at: Instant::now() + Duration::from_secs(delay),
                 method,
                 body,
@@ -235,16 +307,20 @@ impl Replies {
         let reply = queue.pending.remove(index);
         let client = client.clone();
         let config = config.clone();
-        let pending = self.0.clone();
+        let pending = self.clone();
         let wake = wake.clone();
         queue.sending = std::thread::Builder::new()
             .name("telegram-retry".into())
             .spawn(move || {
-                let _ = request(&client, &config, reply.method)
-                    .timeout(RETRY)
-                    .json(&reply.body)
-                    .send();
-                pending.lock().unwrap().sending = false;
+                if reply.retry {
+                    let _ = request(&client, &config, reply.method)
+                        .timeout(RETRY)
+                        .json(&reply.body)
+                        .send();
+                } else {
+                    pending.post(&client, &config, reply.method, reply.body, &wake);
+                }
+                pending.0.lock().unwrap().sending = false;
                 let _ = wake.try_send(());
             })
             .is_ok();
@@ -269,6 +345,8 @@ pub(super) struct Bot {
     offset: i64,
     reply: Option<Value>,
     menu: Option<Menu>,
+    queue: shared::Queue,
+    inbox: VecDeque<shared::Address>,
 }
 
 impl Bot {
@@ -292,6 +370,9 @@ impl Bot {
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
+        if !self.inbox.is_empty() {
+            return Some(Instant::now());
+        }
         self.retry.into_iter().chain(self.next_reply).min()
     }
 
@@ -326,6 +407,7 @@ impl Bot {
         let reply = self.reply.take();
         let replies = self.replies.clone();
         let offset = self.offset;
+        let confirmed = self.queue.offset(Instant::now());
         let startup = !self.initialized;
         let username = self.username.clone();
         let w = alerts(settings.language);
@@ -336,10 +418,12 @@ impl Bot {
                 if let Some(body) = reply {
                     replies.post(&client, &config, "sendMessage", body, &wake);
                 }
-                let result = if username.is_some() {
-                    poll(&client, &config, offset, startup)
-                } else {
+                let result = if username.is_none() {
                     identify(&client, &config)
+                } else if config.shared {
+                    shared_poll(&client, &config, confirmed)
+                } else {
+                    poll(&client, &config, offset, startup)
                 };
                 match &result {
                     Poll::Conflict => {
@@ -389,45 +473,26 @@ impl Bot {
         state: &mut State,
         nodes: &[Node],
     ) -> Option<Action> {
-        let result = match self.worker.as_ref()?.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Poll::Retry(RETRY),
-        };
-        self.worker = None;
-        let config = settings.telegram.as_ref().filter(|t| t.control)?;
-        if self.config.as_ref() != Some(config) {
+        let config = settings.telegram.as_ref().filter(|t| t.control);
+        if self.config.as_ref() != config {
+            self.inbox.clear();
+            if let Some(worker) = &self.worker
+                && !matches!(worker.try_recv(), Err(mpsc::TryRecvError::Empty))
+            {
+                self.worker = None;
+            }
             return None;
         }
+        let config = config?;
         let w = alerts(settings.language);
-        let update = match result {
-            Poll::Identity(username) => {
-                self.username = Some(username);
-                return None;
-            }
-            Poll::Baseline { offset, ready } => {
-                self.offset = offset;
-                self.initialized = ready;
-                return None;
-            }
-            Poll::Update(value) => value,
-            Poll::Retry(delay) => {
-                self.retry = Some(Instant::now() + delay);
-                return None;
-            }
-            Poll::Conflict => {
-                self.blocked = true;
-                eprintln!("{}", w.bot_conflict);
-                return None;
-            }
+        let address = match self.inbox.pop_front() {
+            Some(address) => address,
+            None => self.receive_update(settings, config, w, state)?,
         };
-        let id = update["update_id"].as_i64()?;
-        if id < self.offset {
-            return None;
-        }
-        self.offset = id.checked_add(1)?;
-        let (owner, data) = authorized(config, &update, self.username.as_deref())?;
+        let owner = address.owner;
+        let data = address.data.as_str();
         let chat = config.chat_id.clone();
+        let shared = config.shared;
         let command = match data {
             "pw:status" => Some(Command::Status),
             "pw:nodes" => Some(Command::Nodes(0)),
@@ -492,13 +557,108 @@ impl Bot {
         if !menu.actions.is_empty() {
             self.menu = Some(menu);
         }
-        self.reply = Some(json!({
+        let body = json!({
             "chat_id": chat,
             "text": text,
-            "reply_markup": {"inline_keyboard": keys},
+            "reply_markup": keyboard(keys,shared,&settings.instance_name),
             "link_preview_options": {"is_disabled": true}
-        }));
+        });
+        if shared {
+            let delay = if address.targeted {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(u64::from(shared::jitter()))
+            };
+            self.replies.schedule("sendMessage", body, delay);
+        } else {
+            self.reply = Some(body);
+        }
         Some(action)
+    }
+
+    fn receive_update(
+        &mut self,
+        settings: &Settings,
+        config: &Telegram,
+        w: &AlertText,
+        state: &mut State,
+    ) -> Option<shared::Address> {
+        let result = match self.worker.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Poll::Retry(RETRY),
+        };
+        self.worker = None;
+        let now = Instant::now();
+        match result {
+            Poll::Identity(username) => self.username = Some(username),
+            Poll::Baseline { offset, ready } => {
+                self.offset = offset;
+                self.initialized = ready;
+            }
+            Poll::Update(update) => {
+                let id = update["update_id"].as_i64()?;
+                if id < self.offset {
+                    return None;
+                }
+                self.offset = id.checked_add(1)?;
+                let (owner, data) = authorized(config, &update, self.username.as_deref())?;
+                return Some(shared::Address {
+                    owner,
+                    data: data.to_owned(),
+                    targeted: true,
+                    expired: false,
+                });
+            }
+            Poll::Batch(page) => {
+                let count = page.len();
+                let username = self.username.as_deref()?;
+                let bot = shared::tag(config.token.split_once(':')?.0);
+                let at = super::now().ok()?;
+                if self.queue.latest().is_none()
+                    && let Some((saved, id, when)) = &state.telegram_cursor
+                    && saved == &bot
+                    && at.abs_diff(*when) < 86400
+                {
+                    self.queue.restore(*id);
+                }
+                let previous = self.queue.latest();
+                let updates = self.queue.page(now, page);
+                if self.queue.latest() != previous {
+                    state.telegram_cursor = Some((bot, self.queue.latest()?, at));
+                }
+                for update in updates {
+                    let Some(address) =
+                        shared::address(config, &update, username, &settings.instance_name)
+                    else {
+                        continue;
+                    };
+                    if address.targeted {
+                        self.queue.accelerate(now);
+                    }
+                    if let Some(id) = update["callback_query"]["id"].as_str() {
+                        let mut answer = json!({"callback_query_id":id});
+                        if address.expired {
+                            answer["text"] = w.bot_expired.into();
+                        }
+                        self.replies
+                            .schedule("answerCallbackQuery", answer, Duration::ZERO);
+                    }
+                    if !address.expired {
+                        self.inbox.push_back(address);
+                    }
+                }
+                self.retry = Some(now + self.queue.delay(now, count, shared::jitter()));
+                return self.inbox.pop_front();
+            }
+            Poll::Empty => self.retry = Some(now + self.queue.delay(now, 0, shared::jitter())),
+            Poll::Retry(delay) => self.retry = Some(now + delay),
+            Poll::Conflict => {
+                self.blocked = true;
+                eprintln!("{}", w.bot_conflict);
+            }
+        }
+        None
     }
 
     fn take_action(&mut self, owner: u64, data: &str) -> Option<Command> {
@@ -527,6 +687,11 @@ fn authorized<'a>(
     } else {
         let msg = &update["message"];
         let text = msg["text"].as_str()?;
+        let text = if config.shared {
+            text.split_whitespace().next()?
+        } else {
+            text
+        };
         let command = match text.split_once('@') {
             Some((cmd, to)) if to.eq_ignore_ascii_case(username?) => cmd,
             Some(_) => return None,
@@ -608,7 +773,15 @@ fn node_page(
     start: usize,
 ) -> String {
     let w = alerts(settings.language);
-    let mut text = w.node_states.to_owned();
+    let mut text = if settings.telegram.as_ref().is_some_and(|t| t.shared) {
+        format!(
+            "{}\n{}",
+            safe_label(&settings.instance_name, "Proxywatch"),
+            w.node_states
+        )
+    } else {
+        w.node_states.to_owned()
+    };
     for (i, node) in nodes.iter().enumerate().skip(start).take(PAGE) {
         let name = safe_label(&node.name, w.unnamed);
         let health = state.nodes.get(&node.name);
@@ -646,3 +819,7 @@ fn node_page(
 #[cfg(test)]
 #[path = "../../tests/unit/telegram.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/telegram_shared.rs"]
+mod shared_tests;

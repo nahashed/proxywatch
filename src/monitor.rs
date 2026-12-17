@@ -924,6 +924,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     }
     while !stop.load(Ordering::Relaxed) {
         systemd.progress();
+        let cursor = state.telegram_cursor.clone();
         for _ in 0..16 {
             let action = if crate::stop::take_reload() {
                 Action::Reload(None)
@@ -1063,7 +1064,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             }
         }
         let control = bot.status(&settings);
-        if control != state.telegram_control {
+        if control != state.telegram_control || state.telegram_cursor != cursor {
             state.telegram_control = control;
             checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
         }

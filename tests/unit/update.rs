@@ -78,6 +78,7 @@ fn monitor_is_opt_in_and_persists_a_single_notification_per_release() -> Result<
     settings.update_check_hours = NonZeroU32::new(1);
     settings.telegram = Some(crate::storage::Telegram {
         control: false,
+        shared: false,
         token: "fixture".into(),
         chat_id: "fixture".into(),
     });

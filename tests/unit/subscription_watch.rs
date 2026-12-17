@@ -10,6 +10,7 @@ fn config() -> Settings {
         subscription_url: "https://example.invalid/private-canary".into(),
         telegram: Some(Telegram {
             control: false,
+            shared: false,
             token: "123:fixture".into(),
             chat_id: "fixture".into(),
         }),

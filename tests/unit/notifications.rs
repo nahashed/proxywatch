@@ -255,6 +255,7 @@ fn delayed_outage_and_recovery_both_reach_telegram_when_the_proxy_returns() {
     let settings = Settings {
         telegram: Some(Telegram {
             control: false,
+            shared: false,
             token: "synthetic".into(),
             chat_id: "test".into(),
         }),
@@ -294,6 +295,7 @@ fn periodic_summary_uses_telegram_through_a_live_route_and_direct_smtp_during_ou
     let settings = Settings {
         telegram: Some(Telegram {
             control: false,
+            shared: false,
             token: "fixture".into(),
             chat_id: "room".into(),
         }),
@@ -426,7 +428,14 @@ fn legacy_malformed_token_falls_back_to_smtp_before_a_telegram_request() -> Resu
         &event,
         Some(&client),
         |config, client, alert, timeout| {
-            send_telegram(config, client, alert, timeout, TelegramControl::Disabled)
+            send_telegram(
+                config,
+                client,
+                alert,
+                timeout,
+                TelegramControl::Disabled,
+                "test",
+            )
         },
         |_, _, _| {
             sent_by_mail = true;
@@ -554,6 +563,7 @@ fn routes_subscription_events_in_summary_and_changes_modes() -> Result<()> {
             notification_mode,
             telegram: Some(Telegram {
                 control: false,
+                shared: false,
                 token: "fixture".into(),
                 chat_id: "room".into(),
             }),
@@ -690,6 +700,7 @@ fn saved_failures_render_in_both_channels_and_languages() -> Result<()> {
             language,
             telegram: Some(Telegram {
                 control: false,
+                shared: false,
                 token: "fixture".into(),
                 chat_id: "room".into(),
             }),

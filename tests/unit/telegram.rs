@@ -19,6 +19,7 @@ fn settings() -> Settings {
             token: "123:synthetic".into(),
             chat_id: "-42".into(),
             control: true,
+            shared: false,
         }),
         ..Default::default()
     }
@@ -542,5 +543,140 @@ fn rate_limited_reply_is_retried_once_through_the_current_proxy() -> anyhow::Res
     rx.recv_timeout(Duration::from_secs(5))?;
     api.join().unwrap();
     assert!(replies.0.lock().unwrap().pending.is_empty());
+    Ok(())
+}
+
+#[test]
+fn shared_http_distinguishes_competing_poll_from_webhook() -> anyhow::Result<()> {
+    let (listener, client) = loopback()?;
+    let mut cfg = settings().telegram.unwrap();
+    cfg.shared = true;
+    let server = std::thread::spawn(move || {
+        for (index, description) in [
+            "Conflict: terminated by other getUpdates request",
+            "Conflict: can't use getUpdates method while webhook is active",
+            "Conflict: terminated by other getUpdates request",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (socket, body) = accept(&listener, "getUpdates");
+            if index == 0 {
+                assert!(body.get("offset").is_none());
+            } else {
+                assert_eq!(body["offset"], 91);
+            }
+            if index < 2 {
+                assert_eq!(body["timeout"], 0);
+                assert_eq!(body["limit"], 100);
+            } else {
+                assert_eq!(body["timeout"], POLL);
+            }
+            respond(
+                socket,
+                409,
+                json!({"ok":false,"error_code":409,"description":description}),
+            );
+        }
+    });
+    assert!(matches!(shared_poll(&client, &cfg, None), Poll::Empty));
+    assert!(matches!(
+        shared_poll(&client, &cfg, Some(91)),
+        Poll::Conflict
+    ));
+    cfg.shared = false;
+    assert!(matches!(poll(&client, &cfg, 91, false), Poll::Conflict));
+    server.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn shared_panels_route_clicks_and_filter_commands_before_dispatch() -> anyhow::Result<()> {
+    let mut cfg = settings();
+    cfg.instance_name = "Сервер CT707".into();
+    cfg.telegram.as_mut().unwrap().shared = true;
+    let mut bot = Bot {
+        config: cfg.telegram.clone(),
+        username: Some("WatcherBot".into()),
+        ..Default::default()
+    };
+    let w = alerts(cfg.language);
+    let nav = keyboard(
+        navigation(w),
+        cfg.telegram.as_ref().unwrap().shared,
+        &cfg.instance_name,
+    );
+    let nodes = nav["inline_keyboard"][0][1]["callback_data"]
+        .as_str()
+        .unwrap();
+    let other = shared::encode(&shared::tag("CT717"), "pw:status");
+    let dir = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(dir.path().into()))?;
+    let mut state = State::default();
+    let mut control = Control::default();
+    let mut feed = |bot: &mut Bot, page| {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Poll::Batch(page)).ok().unwrap();
+        bot.worker = Some(rx);
+        bot.receive(&mut control, &paths, &mut cfg, &mut state, &[])
+    };
+    assert!(feed(&mut bot, vec![message(1, "/status")]).is_none());
+    assert!(
+        feed(
+            &mut bot,
+            vec![
+                click(2, &other),
+                message(3, "/status@OtherBot CT7"),
+                message(4, "/status CT717"),
+                click(5, "legacy-action"),
+            ]
+        )
+        .is_none()
+    );
+    let requests = |bot: &Bot| {
+        bot.replies
+            .0
+            .lock()
+            .unwrap()
+            .pending
+            .iter()
+            .map(|q| (q.method, q.body.clone()))
+            .collect::<Vec<_>>()
+    };
+    let recorded = requests(&bot);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, "answerCallbackQuery");
+    assert_eq!(recorded[0].1["text"], w.bot_expired);
+    assert!(matches!(
+        feed(&mut bot, vec![click(6, nodes)]),
+        Some(Action::None)
+    ));
+    assert!(feed(&mut bot, vec![click(6, nodes)]).is_none());
+    let recorded = requests(&bot);
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[1].0, "answerCallbackQuery");
+    assert_eq!(recorded[2].0, "sendMessage");
+    assert!(
+        recorded[2].1["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Сервер CT707")
+    );
+    assert!(matches!(
+        feed(&mut bot, vec![message(7, "/status@WatcherBot сЕРВер cT7")]),
+        Some(Action::None)
+    ));
+    let panel = &requests(&bot)[3].1["reply_markup"]["inline_keyboard"];
+    let prefix = format!("pw1:{}:", shared::tag("Сервер CT707"));
+    for row in panel.as_array().unwrap() {
+        for button in row.as_array().unwrap() {
+            let data = button["callback_data"].as_str().unwrap();
+            assert!(data.starts_with(&prefix) && data.len() <= 64);
+        }
+    }
+    assert!(matches!(
+        feed(&mut bot, vec![click(8, "pw:status")]),
+        Some(Action::None)
+    ));
     Ok(())
 }

@@ -422,7 +422,16 @@ pub fn deliver(
         settings,
         event,
         proxy_client,
-        |config, client, alert, timeout| send_telegram(config, client, alert, timeout, control),
+        |config, client, alert, timeout| {
+            send_telegram(
+                config,
+                client,
+                alert,
+                timeout,
+                control,
+                &settings.instance_name,
+            )
+        },
         send_email,
     )
 }
@@ -474,6 +483,7 @@ fn send_telegram(
     alert: &Alert,
     timeout: Duration,
     control: TelegramControl,
+    instance: &str,
 ) -> Result<()> {
     Telegram::validate_token(&config.token)?;
     let mut body = json!({
@@ -483,7 +493,11 @@ fn send_telegram(
         "link_preview_options": {"is_disabled": true}
     });
     if config.control && control == TelegramControl::Running {
-        body["reply_markup"] = json!({"inline_keyboard": crate::monitor::telegram::navigation(alerts(alert.language))});
+        body["reply_markup"] = crate::monitor::telegram::keyboard(
+            crate::monitor::telegram::navigation(alerts(alert.language)),
+            config.shared,
+            instance,
+        );
     }
     let response = crate::monitor::telegram::request(client, config, "sendMessage")
         .timeout(timeout)

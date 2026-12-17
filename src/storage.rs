@@ -49,6 +49,8 @@ pub struct Telegram {
     pub chat_id: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub control: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 impl Telegram {
@@ -514,6 +516,7 @@ impl Settings {
                 !t.token.trim().is_empty() && !t.chat_id.trim().is_empty(),
                 message!(telegram_credentials)
             );
+            ensure!(!t.shared || t.control, message!(telegram_shared_control));
             if t.control {
                 Telegram::validate_token(&t.token)?;
                 ensure!(
@@ -622,6 +625,9 @@ pub enum TelegramControl {
 #[serde(default)]
 pub struct State {
     pub telegram_control: TelegramControl,
+    // Bot ID digest, last update seen and snapshot time. No message contents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram_cursor: Option<(String, i64, u64)>,
     pub update: crate::update::Watch,
     pub geo_update: Option<crate::geo::Watch>,
     pub active_sessions: BTreeMap<String, usize>,

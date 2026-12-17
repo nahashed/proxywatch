@@ -1642,17 +1642,20 @@ impl Interface {
                     Err(error) => self.line(&error.to_string())?,
                 }
             };
+            let chat_id = self.text(
+                tui!(self.language, telegram_chat_id),
+                existing.map_or("", |t| t.chat_id.as_str()),
+                false,
+            )?;
+            let control = self.confirm(
+                tui!(self.language, telegram_control),
+                existing.is_some_and(|t| t.control),
+            )?;
             Some(Telegram {
                 token,
-                chat_id: self.text(
-                    tui!(self.language, telegram_chat_id),
-                    existing.map_or("", |t| t.chat_id.as_str()),
-                    false,
-                )?,
-                control: self.confirm(
-                    tui!(self.language, telegram_control),
-                    existing.is_some_and(|t| t.control),
-                )?,
+                chat_id,
+                control,
+                shared: control && existing.is_some_and(|t| t.shared),
             })
         } else {
             None

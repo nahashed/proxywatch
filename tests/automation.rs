@@ -449,6 +449,47 @@ fn notification_preferences_default_and_merge_without_touching_credentials() -> 
 }
 
 #[test]
+fn sharing_a_bot_requires_control_and_preserves_legacy_settings() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path();
+    let file = path.join("settings.json");
+    let merge = |patch: &[u8]| cli(path, &["configure", "--stdin", "--merge"], patch);
+    let old = br#"{"subscription_url":"https://example.invalid/sub","telegram":{"token":"123:private-canary","chat_id":"-42"}}"#;
+    fs::write(&file, old)?;
+    let error = merge(br#"{"telegram":{"shared":true}}"#)?;
+    assert!(!error.status.success() && error.stdout.is_empty());
+    assert!(!String::from_utf8(error.stderr)?.contains("private-canary"));
+    assert_eq!(fs::read(&file)?, old);
+
+    assert!(merge(br#"{"telegram":{"control":true}}"#)?.status.success());
+    let single: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    assert!(single["telegram"].get("shared").is_none());
+    assert!(merge(br#"{"telegram":{"shared":true}}"#)?.status.success());
+    let saved = fs::read(&file)?;
+    let current: Value = serde_json::from_slice(&saved)?;
+    assert_eq!(current["telegram"]["shared"], true);
+    assert_eq!(current["telegram"]["control"], true);
+    assert_eq!(current["telegram"]["token"], "123:private-canary");
+    assert!(
+        !merge(br#"{"telegram":{"control":false}}"#)?
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&file)?, saved);
+    assert!(
+        merge(br#"{"telegram":{"control":false,"shared":false}}"#)?
+            .status
+            .success()
+    );
+    let disabled: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    assert_eq!(
+        disabled["telegram"],
+        serde_json::from_slice::<Value>(old)?["telegram"]
+    );
+    Ok(())
+}
+
+#[test]
 fn malformed_telegram_tokens_cannot_replace_or_merge_into_saved_settings() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path();

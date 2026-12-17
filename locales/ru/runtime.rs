@@ -195,6 +195,7 @@ macro_rules! text {
     (invalid_diagnostics) => { "Укажите путь Xray и до 16 диагностических URL" };
     (telegram_token_format) => { "Неверный формат токена Telegram. Введите числовой ID бота и двоеточие. После двоеточия допустимы латинские буквы, цифры, подчёркивания и дефисы." };
     (telegram_control_chat) => { "Для управления через Telegram нужен числовой ID чата" };
+    (telegram_shared_control) => { "Для общего режима telegram.shared включите управление telegram.control" };
     (telegram_credentials) => { "Для Telegram нужны токен и ID чата" };
     (smtp_settings) => { "Проверьте параметры SMTP и адреса почты" };
     (truncated_history) => { "История была усечена перед сохранением" };

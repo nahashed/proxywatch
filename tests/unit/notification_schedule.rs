@@ -5,6 +5,7 @@ fn settings(mode: NotificationMode) -> Settings {
     Settings {
         telegram: Some(Telegram {
             control: false,
+            shared: false,
             token: "fixture".into(),
             chat_id: "fixture".into(),
         }),
