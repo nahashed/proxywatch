@@ -69,21 +69,35 @@ fn message(id: i64, text: &str) -> Value {
 }
 
 fn startup(listener: &TcpListener) {
+    let (socket, _) = accept(listener, "getMe");
+    respond(
+        socket,
+        200,
+        json!({"ok":true,"result":{"username":"WatcherBot"}}),
+    );
     let (socket, body) = accept(listener, "getUpdates");
     assert_eq!(body["offset"], 0);
     assert_eq!(body["timeout"], 0);
     assert_eq!(body["limit"], 100);
-    let queued: Vec<_> = (4..9).map(|id| message(id, "/status")).collect();
+    let queued: Vec<_> = (3..8).map(|id| message(id, "/status")).collect();
     respond(socket, 200, json!({"ok":true,"result":queued}));
 
-    // No replies for stale commands. Only a new command gets a panel.
+    // Stale commands and commands for another bot both stay silent.
+    let (socket, body) = accept(listener, "getUpdates");
+    assert_eq!(body["offset"], 8);
+    respond(
+        socket,
+        200,
+        json!({"ok":true,"result":[message(8, "/status@OtherBot")]}),
+    );
+
     let (socket, body) = accept(listener, "getUpdates");
     assert_eq!(body["offset"], 9);
     assert_eq!(body["timeout"], POLL);
     respond(
         socket,
         200,
-        json!({"ok":true,"result":[message(9, "/status")]}),
+        json!({"ok":true,"result":[message(9, "/status@watcherbot")]}),
     );
     let (socket, body) = accept(listener, "sendMessage");
     assert!(body["text"].as_str().unwrap().contains("Current"));
@@ -272,12 +286,16 @@ fn telegram_control_smoke() -> anyhow::Result<()> {
     let (wake, rx) = mpsc::sync_channel(1);
     bot.drive(&settings, None, &wake);
     assert!(bot.worker.is_none());
-    for step in -2..4 {
+    for step in -4..4 {
         bot.drive(&settings, Some(&client), &wake);
         rx.recv_timeout(Duration::from_secs(8))?;
         let action = bot.receive(&mut control, &paths, &mut settings, &mut state, &nodes);
         match step {
-            -2 => {
+            -4 => {
+                assert!(action.is_none() && !bot.initialized);
+                assert_eq!(bot.username.as_deref(), Some("WatcherBot"));
+            }
+            -3 | -2 => {
                 assert!(action.is_none() && bot.reply.is_none());
                 assert!(bot.initialized);
             }
@@ -331,7 +349,7 @@ fn legacy_config_never_polls_and_control_requires_an_exact_numeric_chat() {
     }
     let cfg = settings().telegram.unwrap();
     let good = click(1, "pw:nodes");
-    assert_eq!(authorized(&cfg, &good), Some((45, "pw:nodes")));
+    assert_eq!(authorized(&cfg, &good, None), Some((45, "pw:nodes")));
     for (field, value) in [
         ("/callback_query/message/chat/id", json!(42)),
         ("/callback_query/message/from/id", json!(999)),
@@ -340,15 +358,26 @@ fn legacy_config_never_polls_and_control_requires_an_exact_numeric_chat() {
     ] {
         let mut bad = good.clone();
         *bad.pointer_mut(field).unwrap() = value;
-        assert!(authorized(&cfg, &bad).is_none());
+        assert!(authorized(&cfg, &bad, None).is_none());
     }
     for (chat, command) in [
         (42, "/nodes"),
         (-42, "/reload"),
         (-42, "/pause"),
         (-42, "/v1/route"),
+        (-42, "/status@"),
+        (-42, "/status@WatcherBot@other"),
+        (42, "/status@WatcherBot"),
     ] {
-        assert!(authorized(&cfg,&json!({"message":{"chat":{"id":chat},"from":{"id":45,"is_bot":false},"text":command}})).is_none());
+        let mut update = message(1, command);
+        update["message"]["chat"]["id"] = json!(chat);
+        assert!(authorized(&cfg, &update, Some("WatcherBot")).is_none());
+    }
+    for cmd in ["/nodes", "/nodes@WatcherBot"] {
+        assert_eq!(
+            authorized(&cfg, &message(1, cmd), Some("WatcherBot")),
+            Some((45, "pw:nodes"))
+        );
     }
 }
 

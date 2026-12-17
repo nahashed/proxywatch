@@ -69,6 +69,7 @@ impl Menu {
 }
 
 enum Poll {
+    Identity(String),
     Baseline { offset: i64, ready: bool },
     Update(Value),
     Retry(Duration),
@@ -103,6 +104,21 @@ fn fetch<T: serde::de::DeserializeOwned>(request: RequestBuilder, limit: u64) ->
         .unwrap_or(10)
         .clamp(10, 86400);
     Err(Poll::Retry(Duration::from_secs(delay)))
+}
+
+fn identify(client: &Client, config: &Telegram) -> Poll {
+    #[derive(serde::Deserialize)]
+    struct User {
+        username: String,
+    }
+    let req = request(client, config, "getMe")
+        .timeout(RETRY)
+        .json(&json!({}));
+    match fetch::<User>(req, 64 * 1024) {
+        Ok(user) if !user.username.is_empty() => Poll::Identity(user.username),
+        Ok(_) => Poll::Retry(RETRY),
+        Err(result) => result,
+    }
 }
 
 fn poll(client: &Client, config: &Telegram, offset: i64, startup: bool) -> Poll {
@@ -159,6 +175,7 @@ pub(super) struct Bot {
     retry: Option<Instant>,
     blocked: bool,
     initialized: bool,
+    username: Option<String>,
     offset: i64,
     reply: Option<Value>,
     menu: Option<Menu>,
@@ -199,6 +216,7 @@ impl Bot {
         let reply = self.reply.take();
         let offset = self.offset;
         let startup = !self.initialized;
+        let username = self.username.clone();
         let w = alerts(settings.language);
         let (tx, rx) = mpsc::channel();
         if std::thread::Builder::new()
@@ -207,7 +225,11 @@ impl Bot {
                 if let Some(body) = reply {
                     post(&client, &config, "sendMessage", body);
                 }
-                let result = poll(&client, &config, offset, startup);
+                let result = if username.is_some() {
+                    poll(&client, &config, offset, startup)
+                } else {
+                    identify(&client, &config)
+                };
                 match &result {
                     Poll::Conflict => {
                         post(
@@ -217,7 +239,9 @@ impl Bot {
                             json!({"chat_id":config.chat_id,"text":w.bot_conflict}),
                         );
                     }
-                    Poll::Update(update) if authorized(&config, update).is_some() => {
+                    Poll::Update(update)
+                        if authorized(&config, update, username.as_deref()).is_some() =>
+                    {
                         if let Some(id) = update["callback_query"]["id"].as_str() {
                             post(
                                 &client,
@@ -260,6 +284,10 @@ impl Bot {
         }
         let w = alerts(settings.language);
         let update = match result {
+            Poll::Identity(username) => {
+                self.username = Some(username);
+                return None;
+            }
             Poll::Baseline { offset, ready } => {
                 self.offset = offset;
                 self.initialized = ready;
@@ -281,7 +309,7 @@ impl Bot {
             return None;
         }
         self.offset = id.checked_add(1)?;
-        let (owner, data) = authorized(config, &update)?;
+        let (owner, data) = authorized(config, &update, self.username.as_deref())?;
         let chat = config.chat_id.clone();
         let command = match data {
             "pw:status" => Some(Command::Status),
@@ -366,7 +394,11 @@ impl Bot {
     }
 }
 
-fn authorized<'a>(config: &Telegram, update: &'a Value) -> Option<(u64, &'a str)> {
+fn authorized<'a>(
+    config: &Telegram,
+    update: &'a Value,
+    username: Option<&str>,
+) -> Option<(u64, &'a str)> {
     let cb = &update["callback_query"];
     let (message, sender, data) = if cb.is_object() {
         let msg = &cb["message"];
@@ -377,7 +409,13 @@ fn authorized<'a>(config: &Telegram, update: &'a Value) -> Option<(u64, &'a str)
         (msg, &cb["from"], cb["data"].as_str()?)
     } else {
         let msg = &update["message"];
-        let data = match msg["text"].as_str()? {
+        let text = msg["text"].as_str()?;
+        let command = match text.split_once('@') {
+            Some((cmd, to)) if to.eq_ignore_ascii_case(username?) => cmd,
+            Some(_) => return None,
+            None => text,
+        };
+        let data = match command {
             "/start" | "/help" | "/status" => "pw:status",
             "/nodes" => "pw:nodes",
             _ => return None,
