@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.12.1](https://github.com/nahashed/proxywatch/releases/tag/v1.12.1)
+
+- The experimental Linux gateway now checks HTTP through the running Xray process every three seconds. In `selected` mode it also tests the DNS listener. A failed probe removes LAN interception and records `intercept.dns` or `intercept.request`. Two successful rounds restore it.
+- Keep intercepted HTTPS out of the router's management TLS filter on systems with that filter. Connections to the router itself still follow its access rules.
+- In `selected` mode, allow Xray at least 35 seconds to load domain lists on slower routers. Network probe timeouts stay unchanged.
+
 ## [1.12.0](https://github.com/nahashed/proxywatch/releases/tag/v1.12.0)
 
 - Route LAN devices through the [experimental Linux gateway](https://nahashed.github.io/proxywatch/guide/gateway.html). Intercept selected destinations or all eligible traffic. The gateway removes its rules during Xray downtime or low memory.
