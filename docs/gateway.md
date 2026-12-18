@@ -21,6 +21,10 @@ Before attaching LAN rules, Proxywatch checks for the TPROXY target in both IP f
 
 If a target is still missing, the LAN keeps its normal direct route. `pwch status --json` reports `intercept.state` as `suspended` and `intercept.reason` as `tproxy_unavailable`. History records `intercept.tproxy_unavailable`. Check the module and the service's permission to load it. Proxywatch retries automatically and checks Xray before attaching the rules.
 
+### Start with one device
+
+Reserve a DHCP address for the test device. Restrict `sources` to its IPv4 address with `/32` and its IPv6 addresses with `/128`. Cover each address family used on the interface. Keep a second device outside the list to verify ordinary connectivity.
+
 Save the example as `gateway.json`. Replace the LAN interface, source addresses and test domains. Include all IPv6 source addresses used by the device, including temporary addresses. Omitting `sources` covers the entire interface. **Merging replaces the listed arrays.** Keep a copy of the original routing rules.
 
 ```json
@@ -59,6 +63,8 @@ For other service managers, use `/etc/init.d/proxywatch restart` or `/opt/etc/in
 
 Check `intercept.state` in a fresh `status --json` snapshot. The value `active` means the rules are installed. The value `disabled` means interception is off. If the state is `suspended`, look at `intercept.reason`. The values `xray`, `memory` and `firewall` indicate an unavailable process or listener, low memory or a problem installing or checking the rules.
 
+Read `intercept.checks` for the latest probe time (`checked_at`, Unix seconds), shared `budget_ms` and `consecutive_failures`. Each of `dns` and `http` has `elapsed_ms` and a `result` of `ok`, `failed` or `timeout`. A skipped stage is `null`. Check the timestamp when the local API is unavailable and the CLI uses a saved probe. Transition events include the measurements available at the time.
+
 Every three seconds, the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also asks the interception DNS listener for a known local answer over TCP. Both checks share a 1.5 second deadline. A failure removes the LAN rules and records `intercept.dns` or `intercept.request` in history. The gateway waits for two successful rounds before restoring interception.
 
 These local checks can catch a stalled Xray even when its ports remain open. They do not test your ISP, the upstream DNS server or the path from a particular device. When diagnosing a problem, test from a LAN client as well. Devices may need to refresh cached synthetic addresses after interception stops.
@@ -73,6 +79,10 @@ curl -6 --noproxy '*' https://example.net/
 ```
 
 In `selected`, expect addresses in `198.18.0.0/15` and `fc00::/18`. Check the source address on a server you control to confirm the expected exit. A blocked request must fail. An ordinary domain should resolve to real addresses and open directly. Repeat after stopping the service to confirm normal forwarding returns.
+
+## Expand to the LAN
+
+Check DNS and several fresh HTTPS connections to ordinary and selected sites on the test device. Confirm the second device still uses its original routes. When these checks pass, replace `sources` with the LAN subnets and restart the service. To cover the entire interface, set `"sources": []` explicitly. Omitting the field with `--merge` preserves the earlier restriction. Repeat the checks on both devices.
 
 ## Remove interception
 
