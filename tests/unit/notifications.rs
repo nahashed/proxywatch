@@ -52,6 +52,7 @@ fn both_channels_distinguish_node_changes_from_the_active_route() {
             language,
             instance_name: "Test instance".into(),
             instance_description: "Monitoring".into(),
+            time_zone: Some("UTC0".into()),
             ..Settings::default()
         };
         let alert = Alert::from_event(&settings, &event, false).unwrap();
@@ -65,31 +66,51 @@ fn both_channels_distinguish_node_changes_from_the_active_route() {
             let tail = message.strip_prefix(&expected[prefix]).unwrap();
             let blocks: Vec<_> = tail.strip_prefix("\n\n").unwrap().split("\n\n").collect();
             assert_eq!(blocks.len(), 2);
-            for (block, key, utc_key, seconds) in [
-                (blocks[0], "event_heading", "utc_event", event.at),
-                (blocks[1], "start_heading", "utc_start", event.started_at),
+            for (block, key, utc_key) in [
+                (blocks[0], "event_heading", "utc_event"),
+                (blocks[1], "start_heading", "utc_start"),
             ] {
-                let (heading, dates) = block.split_once('\n').unwrap();
                 let label = &expected[key];
-                if bold {
-                    assert_eq!(heading, format!("<b>{label}</b>"));
+                let date = &expected[utc_key];
+                let line = if bold {
+                    format!("<b>{label}:</b> {date}")
                 } else {
-                    assert_eq!(heading, label);
-                }
-                let mut dates = dates.lines();
-                assert_eq!(dates.next(), Some(expected[utc_key].as_str()));
-                let (_, local) = crate::server_time::event_times(language, seconds).unwrap();
-                if let Some(local) = local {
-                    let label = &expected["server_label"];
-                    let field = if bold {
-                        format!("<b>{label}</b> {local}")
-                    } else {
-                        format!("{label} {local}")
-                    };
-                    assert_eq!(dates.next(), Some(field.as_str()));
-                }
-                assert_eq!(dates.next(), None);
+                    format!("{label}: {date}")
+                };
+                assert_eq!(block, line);
             }
+        }
+    }
+}
+
+#[test]
+fn both_channels_use_the_instance_zone_for_every_time() {
+    let settings = Settings {
+        time_zone: Some("MSK-3".into()),
+        ..Settings::default()
+    };
+    let event = Event {
+        at: 180,
+        started_at: 60,
+        kind: "nodes".into(),
+        ..Event::default()
+    };
+    for (event, expected) in [
+        (event, "03:01 MSK (UTC+03:00)"),
+        (
+            subscription_event("subscription_expiring"),
+            "03:00 MSK (UTC+03:00)",
+        ),
+        (
+            subscription_event("subscription_quota"),
+            "03:00 MSK (UTC+03:00)",
+        ),
+    ] {
+        let alert = Alert::from_event(&settings, &event, false).unwrap();
+        for text in [alert.text(), alert.html()] {
+            assert_eq!(text.matches("UTC").count(), 2);
+            assert_eq!(text.matches(" MSK (UTC+03:00)").count(), 2);
+            assert!(text.contains(expected));
         }
     }
 }
@@ -484,6 +505,7 @@ fn renders_only_relevant_subscription_details_in_both_languages_and_channels() -
         let expected = test_fixtures::messages(language);
         let settings = Settings {
             language,
+            time_zone: Some("UTC0".into()),
             ..Settings::default()
         };
         for (kind, fields) in [

@@ -3,25 +3,40 @@ use std::{env, ffi::OsStr};
 use time::{OffsetDateTime, UtcOffset};
 use tz::TimeZone;
 
-pub(crate) fn event_times(lang: Language, seconds: u64) -> Option<(String, Option<String>)> {
-    event_times_in(lang, seconds, env::var_os("TZ").as_deref())
+pub(crate) fn configured_zone(value: &str) -> Option<TimeZone> {
+    // tz-rs can open arbitrary absolute paths, including after a leading colon.
+    // Only allow names relative to system zoneinfo directories and POSIX rules.
+    let name = value.strip_prefix(':').unwrap_or(value);
+    if name.is_empty()
+        || name.len() > 255
+        || !name.bytes().all(|c| c.is_ascii_graphic())
+        || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return None;
+    }
+    if value == "UTC" {
+        return Some(TimeZone::utc());
+    }
+    TimeZone::from_posix_tz(value).ok()
 }
 
-fn event_times_in(
-    lang: Language,
-    seconds: u64,
-    zone: Option<&OsStr>,
-) -> Option<(String, Option<String>)> {
+pub(crate) fn instance_zone(configured: Option<&str>) -> Option<TimeZone> {
+    match configured {
+        Some(value) => configured_zone(value),
+        None => server_zone(env::var_os("TZ").as_deref()),
+    }
+}
+
+pub(crate) fn event_time(lang: Language, seconds: u64, zone: Option<&TimeZone>) -> Option<String> {
     let instant = OffsetDateTime::from_unix_timestamp(seconds.try_into().ok()?).ok()?;
-    let utc = format!("{} UTC", calendar(lang, instant));
-    let local = server_zone(zone).and_then(|zone| {
+    let local = zone.and_then(|zone| {
         let kind = zone.find_local_time_type(instant.unix_timestamp()).ok()?;
         let offset = UtcOffset::from_whole_seconds(kind.ut_offset()).ok()?;
-        if offset.is_utc() {
+        let name = kind.time_zone_designation();
+        if offset.is_utc() && (name.is_empty() || name == "UTC") {
             return None;
         }
         let date = calendar(lang, instant.checked_to_offset(offset)?);
-        let name = kind.time_zone_designation();
         let offset = offset_label(offset);
         Some(if name.is_empty() {
             format!("{date} {offset}")
@@ -29,7 +44,7 @@ fn event_times_in(
             format!("{date} {name} ({offset})")
         })
     });
-    Some((utc, local))
+    Some(local.unwrap_or_else(|| format!("{} UTC", calendar(lang, instant))))
 }
 
 fn server_zone(zone: Option<&OsStr>) -> Option<TimeZone> {

@@ -19,7 +19,6 @@
   "outage_route": "Active route: stopped",
   "utc_event": "1970-01-01 00:03 UTC",
   "utc_start": "1970-01-01 00:01 UTC",
-  "server_label": "Server time:",
   "node_states": "Node status",
   "subscription_expiring": "Subscription expiry reminder",
   "subscription_quota": "Subscription traffic threshold reached",

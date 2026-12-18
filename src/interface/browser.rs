@@ -130,6 +130,7 @@ impl Interface {
                 tui!(lang, identity),
                 tui!(lang, language_choice),
                 tui!(lang, xray_path),
+                tui!(lang, time_zone),
                 tui!(lang, back),
             ],
             0,
@@ -144,6 +145,14 @@ impl Interface {
             Some(2) => {
                 settings.xray_binary =
                     self.text(tui!(lang, xray_binary), &settings.xray_binary, false)?
+            }
+            Some(3) => {
+                let value = self.text(
+                    tui!(lang, time_zone_prompt),
+                    settings.time_zone.as_deref().unwrap_or_default(),
+                    true,
+                )?;
+                settings.time_zone = (!value.is_empty()).then_some(value);
             }
             _ => {}
         }

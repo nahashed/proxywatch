@@ -2,13 +2,24 @@ English | [Русский](alerts.ru.md) | [Quick start](quickstart.md)
 
 # Notifications, webhooks and metrics
 
-Receive a status summary every 30 minutes by default when a notification channel is configured. Telegram sends through the active proxy. Direct SMTP provides a fallback during a total outage or if Telegram delivery fails. Alerts show UTC and the server’s local time when it differs.
+Receive a status summary every 30 minutes by default when a notification channel is configured. Telegram sends through the active proxy. Direct SMTP provides a fallback during a total outage or if Telegram delivery fails.
 
 In **Settings → Notifications**, choose periodic summaries or delivery only when something changes, and set the delivery interval. The first report can be sent immediately. Later changes share a report for the interval. Detailed events remain in local history. The Telegram bot sends messages to the configured chat. Paste the full token from BotFather in the form `bot_id:secret` and enter the chat ID. Proxywatch stores the credentials in `settings.json` with access limited to the account that runs the service.
 
 For a summary every half hour, use `proxywatch configure --stdin --merge` with `{"notification_mode":"summary","notification_interval_seconds":1800}`. Use `"changes"` to send only when something changes.
 
 A change to the main direct fallback emits `route.direct` when it starts, `route.proxy` when a node recovers or `route.blocked` when forwarding stops. Summaries show the current route. Telegram still requires a working proxy. Configure SMTP for delivery during an outage.
+
+## Alert time zone
+
+Telegram and email show each timestamp on one line, for example `2026-12-18 08:15 MSK (UTC+03:00)`. By default, `time_zone` is `null`. Proxywatch uses the system time zone and falls back to UTC if it cannot determine the zone.
+
+Under **Settings → Installation, language and Xray → Alert time zone**, enter an installed zone name such as `Europe/Moscow` or a POSIX rule. On a router without a time zone database, use `MSK-3` for Moscow time. To restore system time, clear the field or set `time_zone` to `null`. Proxywatch rejects unknown values before saving.
+
+```sh
+printf '%s\n' '{"time_zone":"MSK-3"}' | pwch configure --stdin --merge
+pwch reload
+```
 
 ## Control from Telegram
 

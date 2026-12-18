@@ -21,7 +21,6 @@ AlertText {
     delayed: "Ранее все узлы были недоступны",
     unknown_kind: "Неизвестный тип уведомления",
     instance: "Установка",
-    server_time: "На сервере",
     purpose: "Назначение",
     unspecified: "не указано",
     up: "доступен",

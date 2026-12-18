@@ -61,6 +61,7 @@ impl Alert {
     ) -> Result<Self> {
         let lang = settings.language;
         let words = alerts(lang);
+        let zone = crate::server_time::instance_zone(settings.time_zone.as_deref());
         let title = safe_label(&settings.instance_name, "Proxywatch");
         let summary = if delayed_outage && event.kind == "outage" {
             words.delayed
@@ -124,13 +125,18 @@ impl Alert {
                 Line::Field(words.reason, reason.into()),
             ]);
         } else if subscription_event {
-            subscription_details(lang, event, &mut sections);
+            subscription_details(lang, zone.as_ref(), event, &mut sections);
         } else {
             node_details(words, event, &mut sections);
         }
-        sections.push(time_block(lang, words.event, event.at));
+        sections.push(time_block(lang, zone.as_ref(), words.event, event.at));
         if !subscription_event && event.started_at != 0 && event.started_at / 60 != event.at / 60 {
-            sections.push(time_block(lang, words.start, event.started_at));
+            sections.push(time_block(
+                lang,
+                zone.as_ref(),
+                words.start,
+                event.started_at,
+            ));
         }
         Ok(Self {
             language: lang,
@@ -241,18 +247,15 @@ fn node_details(words: &AlertText, event: &Event, sections: &mut Vec<Vec<Line>>)
     }
 }
 
-fn time_block(lang: Language, label: &'static str, seconds: u64) -> Vec<Line> {
-    let words = alerts(lang);
-    let mut block = vec![Line::Heading(label)];
-    if let Some((utc, local)) = crate::server_time::event_times(lang, seconds) {
-        block.push(Line::Text(utc));
-        if let Some(local) = local {
-            block.push(Line::Field(words.server_time, local));
-        }
-    } else {
-        block.push(Line::Text(words.unknown_time.into()));
-    }
-    block
+fn time_block(
+    lang: Language,
+    zone: Option<&tz::TimeZone>,
+    label: &'static str,
+    seconds: u64,
+) -> Vec<Line> {
+    let value = crate::server_time::event_time(lang, seconds, zone)
+        .unwrap_or_else(|| alerts(lang).unknown_time.into());
+    vec![Line::Field(label, value)]
 }
 
 pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
@@ -299,7 +302,12 @@ pub(crate) fn traffic_size(lang: Language, bytes: u64) -> String {
     format!("{value} {}", units[unit])
 }
 
-fn subscription_details(lang: Language, event: &Event, sections: &mut Vec<Vec<Line>>) {
+fn subscription_details(
+    lang: Language,
+    zone: Option<&tz::TimeZone>,
+    event: &Event,
+    sections: &mut Vec<Vec<Line>>,
+) {
     let words = alerts(lang);
     let Some(profile) = &event.subscription else {
         return;
@@ -368,7 +376,7 @@ fn subscription_details(lang: Language, event: &Event, sections: &mut Vec<Vec<Li
         sections.push(details);
     }
     if let Some((label, at)) = date.filter(|&(_, at)| at != 0) {
-        sections.push(time_block(lang, label, at));
+        sections.push(time_block(lang, zone, label, at));
     }
 }
 

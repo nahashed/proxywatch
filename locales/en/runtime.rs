@@ -178,6 +178,7 @@ macro_rules! text {
     (unknown_quic_unit) => { "Unknown QUIC bandwidth unit" };
     (unknown_fingerprint) => { "Unknown or unsupported fingerprint for Xray" };
     (invalid_node_selection) => { "Use unique subscription node names. A fixed node cannot also be excluded." };
+    (invalid_time_zone) => { "Unknown time zone. Use a POSIX rule such as MSK-3 or an installed zone such as Europe/Moscow." };
     (invalid_labels) => { "Use up to 64 characters for the name and 160 for the description. Omit links and control characters." };
     (invalid_backoff) => { "Use nondecreasing retry delays from 1 to 2592000 seconds or an empty list to turn off backoff." };
     (invalid_volume) => { "Use positive values for bytes and min_kbps. The node check interval must be 1 to 2592000 seconds." };

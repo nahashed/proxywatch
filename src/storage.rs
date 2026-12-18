@@ -200,6 +200,7 @@ pub struct Settings {
     pub language: crate::i18n::Language,
     pub instance_name: String,
     pub instance_description: String,
+    pub time_zone: Option<String>,
     pub subscription_url: String,
     pub subscription_format: crate::subscription::Format,
     pub subscription_user_agent: Option<String>,
@@ -266,6 +267,7 @@ impl Default for Settings {
                 .filter(|name| valid_label(name, 64) && !name.trim().is_empty())
                 .unwrap_or_else(|| "Proxywatch".into()),
             instance_description: String::new(),
+            time_zone: None,
             subscription_url: String::new(),
             subscription_format: crate::subscription::Format::Auto,
             subscription_user_agent: None,
@@ -384,6 +386,12 @@ impl Settings {
                 && valid_label(&self.instance_name, 64)
                 && valid_label(&self.instance_description, 160),
             message!(invalid_labels)
+        );
+        ensure!(
+            self.time_zone
+                .as_deref()
+                .is_none_or(|value| crate::server_time::configured_zone(value).is_some()),
+            message!(invalid_time_zone)
         );
         let mut names = std::collections::HashSet::new();
         ensure!(

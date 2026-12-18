@@ -15,6 +15,7 @@
 ```json
 {
   "language": "en", "instance_name": "Example", "instance_description": "",
+  "time_zone": null,
   "subscription_url": "https://example.invalid/sub", "subscription_format": "auto",
   "subscription_user_agent": null, "fallback_subscription_urls": [], "manual_links": [],
   "subscription_hwid": false, "device_model": null, "resolve_doh": null,

@@ -21,7 +21,6 @@ AlertText {
     delayed: "All nodes were previously unavailable",
     unknown_kind: "Unknown notification type",
     instance: "Instance",
-    server_time: "Server time",
     purpose: "Purpose",
     unspecified: "unspecified",
     up: "available",

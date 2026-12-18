@@ -415,6 +415,34 @@ fn parallel_merges_retain_each_other_changes() -> Result<()> {
 }
 
 #[test]
+fn alert_time_zone_preserves_valid_settings_on_bad_input() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("settings.json");
+    fs::write(
+        &file,
+        br#"{"subscription_url":"https://example.invalid/sub"}"#,
+    )?;
+    let args = ["configure", "--stdin", "--merge"];
+    for value in [json!("MSK-3"), json!("Europe/Moscow"), Value::Null] {
+        let patch = serde_json::to_vec(&json!({"time_zone":value}))?;
+        assert!(cli(dir.path(), &args, &patch)?.status.success());
+        let saved = fs::read(&file)?;
+        let settings: Value = serde_json::from_slice(&saved)?;
+        assert_eq!(settings["time_zone"], value);
+        let result = cli(
+            dir.path(),
+            &args,
+            br#"{"time_zone":"Missing/private-canary"}"#,
+        )?;
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(!String::from_utf8(result.stderr)?.contains("private-canary"));
+        assert_eq!(saved, fs::read(&file)?);
+    }
+    Ok(())
+}
+
+#[test]
 fn notification_preferences_default_and_merge_without_touching_credentials() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path();

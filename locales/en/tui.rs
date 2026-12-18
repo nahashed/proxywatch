@@ -216,6 +216,8 @@ macro_rules! tui_en {
     (checks) => { "Checks and intervals" };
     (notifications) => { "Notifications" };
     (xray_path) => { "Xray path" };
+    (time_zone) => { "Alert time zone" };
+    (time_zone_prompt) => { "Time zone (e.g. MSK-3 or Europe/Moscow, blank for system time)" };
     (identity) => { "Installation name and purpose" };
     (discard) => { "Exit without saving" };
     (invalid_settings) => { "Check your settings. {}" };
