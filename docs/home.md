@@ -2,6 +2,8 @@ English | [Русский](home.ru.md) | [Quick start](quickstart.md)
 
 # A home network through Proxywatch
 
+If the gateway runs Linux, [transparent interception](gateway.md) can route traffic for LAN devices without a proxy client. The instructions below use a proxy client on the gateway.
+
 Start with one device. Save the current gateway policy and keep a way to administer the router without the proxy. **To roll back, reassign the device or group to its original internet policy.** Test this before moving more devices.
 
 ## Connect the gateway

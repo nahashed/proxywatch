@@ -15,6 +15,7 @@ Closing the menu leaves a separately running monitor active.
 | --- | --- |
 | Open the terminal menu | `proxywatch` or `pwch` |
 | Stop the instance for the current configuration | `pwch stop` |
+| [Remove remaining gateway rules](gateway.md) after stopping the service | `proxywatch intercept-cleanup` |
 | Pin a node temporarily | `pwch select "Node name"` |
 | Restore automatic selection and save it | `pwch select auto --persist` |
 | Apply saved settings to the running monitor | `pwch reload` |

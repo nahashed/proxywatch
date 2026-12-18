@@ -1,0 +1,76 @@
+English | [Русский](gateway.ru.md) | [Quick start](quickstart.md)
+
+# Transparent Linux gateway (experimental)
+
+Use `intercept` when devices on your LAN already use this Linux gateway and cannot configure an HTTP or SOCKS proxy. Proxywatch sends intercepted traffic to the Xray process it already manages. The same [routing and service rules](routing.md) apply. For a gateway with its own proxy client, see [Home network](home.md).
+
+**To restore ordinary forwarding, stop the service.** For a systemd system service, run `systemctl stop proxywatch.service`. Keep local access to the gateway and test with one device first. While interception is off, traffic follows the gateway's ordinary policy and may go directly to the internet. Use independent firewall rules if you need to prevent this.
+
+## Choose the scope
+
+- **`selected` (default)** requires `routing.default` set to `direct`. Proxywatch intercepts plain DNS and returns synthetic addresses for blocked domains, independently routed services and proxy rules. Xray recovers the name from the address. The gateway also intercepts matching IP networks. Other domains get real addresses and their traffic follows the normal forwarding path.
+- **`all`** intercepts TCP and, by default, UDP. Xray uses visible HTTP Host, TLS SNI or QUIC names to select a route while keeping the original destination address. Private networks, reserved addresses and the gateway's own addresses are excluded from general interception. The default route determines how unmatched traffic leaves Xray.
+
+**Encrypted DNS can bypass domain rules in `selected`.** A device using its own encrypted resolver receives real addresses. A connection to such an address can bypass Proxywatch unless an IP rule also matches. Cached addresses can have the same effect. In `all`, an encrypted or missing server name can still prevent a domain match.
+
+## Enable interception
+
+Use the same account and settings directory as the service. The gateway needs administrative network privileges, `ip`, `iptables`, `ip6tables` and kernel TPROXY support for **both IPv4 and IPv6**. Proxywatch checks these requirements before saving. Reserve loopback ports `39121` (TCP), `39122` (UDP) and `39153` (DNS), routing table `192` and policy rule priority `19191`. Stop any earlier interception script first. Keep `tun` set to `null`.
+
+Save the example as `gateway.json`. Replace the LAN interface, source addresses and test domains. Include all IPv6 source addresses used by the device, including temporary addresses. Omitting `sources` covers the entire interface. **Merging replaces the listed arrays.** Keep a copy of the original routing rules.
+
+```json
+{
+  "routing": {
+    "default": "direct",
+    "proxy": ["domain:example.net"],
+    "block": ["domain:example.org"]
+  },
+  "intercept": {
+    "interface": "lan0",
+    "sources": ["192.168.1.20/32", "2001:db8:1::20/128"],
+    "scope": "selected",
+    "udp": true,
+    "dns": null,
+    "min_available_mib": null
+  }
+}
+```
+
+With `dns: null`, ordinary lookups use the gateway's resolver. To choose another upstream, supply its IP address without a port. Set `udp` to `false` to leave UDP data traffic alone. In `selected`, DNS still uses TCP and UDP. Set `min_available_mib` to a positive memory threshold in MiB to suspend interception when available memory runs low. The default `null` leaves the memory check off.
+
+Save and restart the service. The commands below assume a systemd system service.
+
+```sh
+proxywatch configure --stdin --merge < gateway.json &&
+  systemctl restart proxywatch.service
+proxywatch status --json
+```
+
+For other service managers, use `/etc/init.d/proxywatch restart` or `/opt/etc/init.d/S95proxywatch restart`. Restart after changing interception settings or destinations in `selected`.
+
+## Verify the route
+
+Check `intercept.state` in the current `status --json` snapshot. `active` means the rules are installed. `disabled` means interception is off. For `suspended`, check `intercept.reason`. Its values are `xray`, `memory` and `firewall`. If you see `firewall`, inspect the gateway rules and routing table for conflicts. Proxywatch removes its rules during Xray downtime or a low-memory suspension and restores them after recovery.
+
+From the test device, clear cached DNS answers and run these commands with your test domains.
+
+```sh
+dig +short example.net A
+dig +short example.net AAAA
+curl -4 --noproxy '*' https://example.net/
+curl -6 --noproxy '*' https://example.net/
+```
+
+In `selected`, expect addresses in `198.18.0.0/15` and `fc00::/18`. Check the source address on a server you control to confirm the expected exit. A blocked request must fail. An ordinary domain should resolve to real addresses and open directly. Repeat after stopping the service to confirm normal forwarding returns.
+
+## Remove interception
+
+Packaged services run cleanup on exit. After a crash, **stop the service first** to prevent an automatic restart. If rules remain, run `proxywatch intercept-cleanup` with the same settings directory. The command is safe to repeat. Clear client DNS caches and reconnect. No gateway reboot is needed.
+
+To leave Proxywatch running without interception, remove the setting and restart. This keeps your routing rules for clients using the explicit proxy ports. Restore earlier rules separately if needed.
+
+```sh
+printf '%s\n' '{"intercept":null}' | proxywatch configure --stdin --merge &&
+  systemctl restart proxywatch.service
+```

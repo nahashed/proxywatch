@@ -74,7 +74,11 @@ You can change routing, services, node pins and exclusions, subscription sources
 - A [Mihomo](https://wiki.metacubex.one/en/config/proxies/wg/) `type: wireguard` entry takes `private-key`, `ip` or `ipv6` or both, and optional `mtu`, `reserved` and `persistent-keepalive`. Supply `server`, `port`, `public-key` and optional `pre-shared-key` and `allowed-ips` directly or inside `peers`.
 - Use Base64 keys of 32 bytes each. MTU defaults to 1420. All peers must share the same three `reserved` bytes, default `[0,0,0]`. With multiple peers, specify CIDR ranges for each, without duplicate prefixes. For a single peer in a link or Mihomo entry, omitted ranges cover both IP families. With `resolve_doh`, an unresolved peer makes the entire node unavailable.
 
+**Transparent gateway (experimental).** Set `intercept` to enable [Linux network interception](gateway.md). The default is `null`. In `selected` mode, changing the intercepted destinations also requires a restart.
+
 ## status --json
+
+The CLI and API report `intercept.state` as `disabled`, `active` or `suspended`. A suspended gateway sets `intercept.reason` to `xray`, `memory` or `firewall`. History records transitions. Proxywatch checks `internet` when the main route is unavailable and `internet_check_urls` is configured. If every direct check fails, history records `internet.down`. Recovery records `internet.up`. These checks measure connectivity from the gateway. Clients can still have local network problems.
 
 With `status --check`, the CLI exits silently with code 0 for `healthy` or `degraded` and 1 for any other status. Read errors also return 1. Use `status --json --check` to print the same snapshot with these exit codes. Without `--check`, reading the snapshot successfully returns 0 regardless of status.
 

@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-chapters=(quickstart install entware commands ports subscriptions checks routing home alerts automation zapret interfaces tun reference troubleshooting build)
+chapters=(quickstart install entware commands ports subscriptions checks routing home gateway alerts automation zapret interfaces tun reference troubleshooting build)
 out=$PWD/target/site
 mkdir -p "$out/ru"
 work=$(mktemp -d "$PWD/target/book.XXXXXXXX")
