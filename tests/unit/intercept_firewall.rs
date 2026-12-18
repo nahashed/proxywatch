@@ -22,6 +22,7 @@ fn owner() -> Owner {
     Owner {
         interface: "lan0".into(),
         marker: 0x4123abcd,
+        management_tls: false,
         families: vec![Family::V4, Family::V6],
     }
 }
@@ -103,5 +104,22 @@ fn cleanup_matches_only_owned_routes_and_ignores_absent_journals() -> Result<()>
     cleanup(dir.path())?;
     cleanup(dir.path())?;
     assert!(!healthy(dir.path()));
+    Ok(())
+}
+
+#[test]
+fn management_https_exception_requires_the_exact_gateway_mark() -> Result<()> {
+    let mut gateway: Owner =
+        serde_json::from_str(r#"{"interface":"lan0","marker":1092856781,"families":["V4"]}"#)?;
+    assert!(gateway.tls_rule(Family::V4).is_none());
+    gateway.management_tls = true;
+    assert!(gateway.tls_rule(Family::V6).is_none());
+    assert_eq!(
+        gateway.tls_rule(Family::V4).unwrap(),
+        format!(
+            "_NDM_HTTP_INPUT_TLS_ -i lan0 -p tcp --dport 443 -m mark --mark {}/0xffffffff -j RETURN",
+            gateway.mark()
+        )
+    );
     Ok(())
 }

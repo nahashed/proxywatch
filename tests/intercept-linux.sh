@@ -82,6 +82,7 @@ while IFS= read -r header && [ "$header" != "$cr" ]; do :; done
 printf 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s' "${#SOCAT_PEERADDR}" "$SOCAT_PEERADDR"
 SCRIPT
 chmod +x "$dir/http"
+external socat TCP4-LISTEN:443,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
 external socat TCP4-LISTEN:8080,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
 external socat TCP6-LISTEN:8080,ipv6only=1,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
 external "$probe" listen 9.9.9.2:8081 &
@@ -112,10 +113,10 @@ expect() {
     [[ $1 == "$received" ]] || { echo "Expected $1, got $2" >&2; exit 1; }
 }
 http() {
-    echo "Checking HTTP $1" >&2
+    echo "Checking HTTP $1:${3:-8080}" >&2
     local addr=$1
     [[ $addr != *:* ]] || addr=[$addr]
-    lan curl -gfsS --noproxy '*' --max-time 4 -H "Host: $2" "http://$addr:8080/"
+    lan curl -gfsS --noproxy '*' --max-time 4 -H "Host: $2" "http://$addr:${3:-8080}/"
 }
 udp() {
     echo "Checking UDP $1" >&2
@@ -151,6 +152,9 @@ selected() {
     [[ $proxied != "$denied" ]]
     # Do not reveal the domain in Host. Xray has to recover it from FakeDNS.
     expect 127.0.0.2 "$(http "$proxied" unrelated.test)"
+    if [[ $type == A ]]; then
+        expect 127.0.0.2 "$(http "$proxied" unrelated.test 443)"
+    fi
     blocked "$denied"
     expect "$real" "$(resolve "$resolver" ordinary.test "$type")"
     expect "$peer" "$(http "$real" ordinary.test)"
@@ -176,7 +180,7 @@ wait_for() {
     for _ in {1..100}; do
         systemctl is-active --quiet "$unit"
         if cli status --json >"$dir/status.log" && jq -e --arg target "$1" \
-            '.status == "healthy" and (.intercept.reason // .intercept.state) == $target' "$dir/status.log" >/dev/null; then
+            '($target == "xray" or .status == "healthy") and (.intercept.reason // .intercept.state) == $target' "$dir/status.log" >/dev/null; then
             return
         fi
         sleep 0.2
@@ -184,6 +188,12 @@ wait_for() {
     echo "Gateway did not reach $1" >&2
     exit 1
 }
+# Model a router that applies its own management TLS policy in INPUT.
+# An unmarked connection to the gateway must still reach that policy.
+gw iptables -t mangle -N _NDM_HTTP_INPUT_TLS_
+gw iptables -t mangle -A _NDM_HTTP_INPUT_TLS_ -j DROP
+gw iptables -t mangle -A INPUT -p tcp --dport 443 -j _NDM_HTTP_INPUT_TLS_
+gw socat TCP4-LISTEN:443,bind=10.75.0.1,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
 sleep 0.5
 direct
 rules >"$dir/before"
@@ -212,11 +222,17 @@ JSON
     gw ip -4 rule del pref 19191 lookup main
     start
     rules >"$dir/active"
+    if lan curl -fsS --noproxy '*' --max-time 1 http://10.75.0.1:443/ 2>/dev/null; then
+        echo 'Management policy no longer enforced' >&2
+        exit 1
+    fi
+    gw iptables -t mangle -nvxL _NDM_HTTP_INPUT_TLS_ | awk '$3=="DROP" && $1>0 {ok=1} END {exit !ok}'
     if [[ $scope == selected ]]; then
         selected 9.9.9.2 A 9.9.9.2 10.75.0.2
         selected 2606:4700::2 AAAA 2606:4700::2 fd75::2
     else
         expect 9.9.9.1 "$(http 9.9.9.2 ordinary.test)"
+        expect 9.9.9.1 "$(http 9.9.9.2 ordinary.test 443)"
         expect 2606:4700::1 "$(http 2606:4700::2 ordinary.test)"
         expect 9.9.9.1 "$(udp 9.9.9.2:8081)"
         expect 2606:4700::1 "$(udp '[2606:4700::2]:8081')"
@@ -234,6 +250,7 @@ JSON
             sleep 0.1
         done
         diff -u "$dir/before" "$dir/paused"
+        wait_for xray
         kill -KILL "$child"
         wait_for active
         selected 9.9.9.2 A 9.9.9.2 10.75.0.2

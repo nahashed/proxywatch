@@ -16,6 +16,7 @@ use std::{
 const CHAIN: &str = "PW_INTERCEPT";
 const TABLE: &str = "192";
 const PRIORITY: &str = "19191";
+const MANAGEMENT_TLS: &str = "_NDM_HTTP_INPUT_TLS_";
 const JOURNAL: &str = "intercept-owner.json";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -174,6 +175,8 @@ struct Owner {
     interface: String,
     marker: u32,
     families: Vec<Family>,
+    #[serde(default)]
+    management_tls: bool,
 }
 
 impl Owner {
@@ -281,6 +284,19 @@ fn chain(family: Family, name: &str) -> Result<Option<String>> {
 }
 
 impl Owner {
+    // Some routers apply their management UI's SNI restriction in mangle
+    // INPUT. TPROXY also delivers forwarded traffic there. Return only this
+    // installation's intercepted HTTPS to the caller, preserving INPUT ACLs.
+    fn tls_rule(&self, family: Family) -> Option<String> {
+        (self.management_tls && matches!(family, Family::V4)).then(|| {
+            format!(
+                "{MANAGEMENT_TLS} -i {} -p tcp --dport 443 -m mark --mark {}/0xffffffff -j RETURN",
+                self.interface,
+                self.mark()
+            )
+        })
+    }
+
     fn policy(&self) -> String {
         format!("pref {PRIORITY} fwmark {} lookup {TABLE}", self.mark())
     }
@@ -310,6 +326,9 @@ impl Owner {
     }
 
     fn check(&self, family: Family) -> Result<()> {
+        if let Some(rule) = self.tls_rule(family) {
+            run(family.tool(), &format!("-t mangle -C {rule}"), None)?;
+        }
         let rules = family.ip("rule show")?;
         let table = family.table()?;
         ensure!(
@@ -349,6 +368,11 @@ impl Owner {
                 &format!("-t mangle -D {}", self.jump()),
                 None,
             )?;
+        }
+        if let Some(rule) = self.tls_rule(family)
+            && run(family.tool(), &format!("-t mangle -C {rule}"), None).is_ok()
+        {
+            run(family.tool(), &format!("-t mangle -D {rule}"), None)?;
         }
         let entry = self.name();
         if let Some(dispatch) = chain(family, &entry)? {
@@ -396,6 +420,9 @@ impl Owner {
             family.restore(&self.plan(family, lan, config, networks, ports)?, false)?;
             family.ip(&format!("route add {}", self.route()))?;
             family.ip(&format!("rule add {}", self.policy()))?;
+            if let Some(rule) = self.tls_rule(family) {
+                run(family.tool(), &format!("-t mangle -I {rule}"), None)?;
+            }
         }
         for &family in &self.families {
             run(
@@ -419,6 +446,7 @@ fn preflight(config: &Intercept) -> Result<Lan> {
     let probe = Owner {
         interface: config.interface.clone(),
         marker: 1,
+        management_tls: false,
         families: vec![],
     };
     for family in [Family::V4, Family::V6] {
@@ -438,6 +466,7 @@ pub(super) fn require_free(config: &Intercept) -> Result<()> {
     Owner {
         interface: config.interface.clone(),
         marker: 0x4000_0000,
+        management_tls: false,
         families: [Family::V4, Family::V6]
             .into_iter()
             .filter(|f| lan.serves(*f))
@@ -530,6 +559,8 @@ pub(super) fn install(
         .expose();
     let owner = Owner {
         interface: config.interface.clone(),
+        management_tls: lan.serves(Family::V4)
+            && run("iptables", &format!("-t mangle -nL {MANAGEMENT_TLS}"), None).is_ok(),
         marker: (u32::from_be_bytes(bytes) & 0x1fff_ffff) | 0x4000_0000,
         families: [Family::V4, Family::V6]
             .into_iter()
