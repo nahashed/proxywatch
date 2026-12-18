@@ -2,6 +2,14 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.12.0](https://github.com/nahashed/proxywatch/releases/tag/v1.12.0)
+
+- Route LAN devices through the [experimental Linux gateway](https://nahashed.github.io/proxywatch/guide/gateway.html). Intercept selected destinations or all eligible traffic. The gateway removes its rules during Xray downtime or low memory.
+- Retry a stalled direct HTTPS subscription handshake on Linux with smaller TCP segments. A fresh installation can recover without a cached subscription. TLS certificate verification stays enabled.
+- Choose a service route in Telegram without changing the main route or saved configuration. Use `pwch routes --expand` or search the routing menu to see which domains follow each rule.
+- A service with `allow_direct: true` can now fall back to direct when its pinned node fails. The direct route stays usable even when its health check fails. Status reports the failed check separately. Leave `allow_direct` off to block traffic instead.
+- Set `time_zone` for the installation. Telegram and email show each timestamp once with the local zone and UTC offset.
+
 ## [1.11.1](https://github.com/nahashed/proxywatch/releases/tag/v1.11.1)
 
 - Keep an independent service on its current node until `failure_threshold` consecutive checks fail. Retries use the main check interval.
