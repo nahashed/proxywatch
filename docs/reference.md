@@ -78,7 +78,7 @@ You can change routing, services, node pins and exclusions, subscription sources
 
 ## status --json
 
-The CLI and API report `intercept.state` as `disabled`, `active` or `suspended`. A suspended gateway sets `intercept.reason` to `xray`, `memory` or `firewall`. History records transitions. Proxywatch checks `internet` when the main route is unavailable and `internet_check_urls` is configured. If every direct check fails, history records `internet.down`. Recovery records `internet.up`. These checks measure connectivity from the gateway. Clients can still have local network problems.
+The CLI and API report `intercept.state` as `disabled`, `active` or `suspended`. A suspended gateway sets `intercept.reason` to `xray`, `dns`, `request`, `memory` or `firewall`. History records transitions. Proxywatch checks `internet` when the main route is unavailable and `internet_check_urls` is configured. If every direct check fails, history records `internet.down`. Recovery records `internet.up`. These checks measure connectivity from the gateway. Clients can still have local network problems.
 
 With `status --check`, the CLI exits silently with code 0 for `healthy` or `degraded` and 1 for any other status. Read errors also return 1. Use `status --json --check` to print the same snapshot with these exit codes. Without `--check`, reading the snapshot successfully returns 0 regardless of status.
 

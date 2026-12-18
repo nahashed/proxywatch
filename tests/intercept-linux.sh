@@ -163,7 +163,7 @@ selected() {
 # topology and every rule, normalizing only that token and counters.
 rules() {
     for command in iptables-save ip6tables-save; do
-        gw "$command" | awk '/^-A / || $2=="-" {print}' | sed -E 's/\[[0-9]+:[0-9]+\]/[]/g; s/PW_IN_[[:xdigit:]]{8}/PW_IN_ID/g; s/0x[45][[:xdigit:]]{7}/MARK/g'
+        gw "$command" | awk '/^-A / || $2=="-" {print}' | sed -E 's/\[[0-9]+:[0-9]+\]/[]/g; s/PW_IN_[[:xdigit:]]{8}/PW_IN_ID/g; s/PW_DNS_[[:xdigit:]]{8}/PW_DNS_ID/g; s/0x[45][[:xdigit:]]{7}/MARK/g'
     done
     for family in -4 -6; do
         ip -n "$gateway" "$family" rule show | sed -E 's/0x[45][[:xdigit:]]{7}/MARK/g'
@@ -242,6 +242,24 @@ JSON
     if [[ $scope == selected ]]; then
         main=$(systemctl show -p MainPID --value "$unit")
         child=$(pgrep -P "$main" -x "$(basename "$xray" | cut -c1-15)")
+        # Leave every socket and process up, but lose real replies.
+        for failure in dns request; do
+            case $failure in
+                dns) drop=(-o lo -p tcp -d 127.0.0.2 --dport 39153) ;;
+                request) drop=(-o lo -p tcp -d 127.0.0.2 --dport 39121) ;;
+            esac
+            echo "Simulating a stalled $failure probe"
+            gw iptables -I OUTPUT 1 "${drop[@]}" -j DROP
+            wait_for "$failure"
+            kill -0 "$child"
+            direct
+            gw iptables -D OUTPUT "${drop[@]}" -j DROP
+            wait_for active
+            kill -0 "$child"
+            selected 9.9.9.2 A 9.9.9.2 10.75.0.2
+            rules >"$dir/recovered"
+            diff -u "$dir/active" "$dir/recovered"
+        done
         # Hold Xray stopped so even a fast restart cannot hide a stale jump.
         kill -STOP "$child"
         for _ in {1..50}; do

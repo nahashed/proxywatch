@@ -933,7 +933,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 .single
                 .as_ref()
                 .filter(|_| !state.paused && (active.is_some() || state.main_direct));
-            if guard.update(ready.map(|s| s.pid()), &mut state, now()?) {
+            if guard.update(ready, &mut state, now()?) {
                 checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
             }
         }
@@ -1320,7 +1320,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             if let Some(guard) = &gateway {
                 let ready =
                     single.filter(|_| !state.paused && (active.is_some() || state.main_direct));
-                guard.update(ready.map(|s| s.pid()), &mut state, now()?);
+                guard.update(ready, &mut state, now()?);
             }
             let next_retry = single
                 .filter(|_| state.internet != Some(false))

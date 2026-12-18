@@ -59,13 +59,14 @@ fn selected_recovers_routed_names_and_uses_the_shared_selectors() -> Result<()> 
     assert_eq!(config["fakedns"][0]["ipPool"], "198.18.0.0/15");
     assert_eq!(config["fakedns"][1]["ipPool"], "fc00::/18");
     let rules = config["routing"]["rules"].as_array().unwrap();
+    assert_eq!(dns["hosts"]["full:probe.proxywatch.invalid"], "192.0.2.1");
     assert_eq!(
-        rules[0]["inboundTag"],
+        rules[2]["inboundTag"],
         json!(["gateway4-dns", "gateway6-dns"])
     );
-    assert_eq!(rules[0]["outboundTag"], "gateway-dns");
-    assert_eq!(rules[1]["inboundTag"][0], dns["tag"]);
-    assert_eq!(rules[1]["outboundTag"], "gateway-upstream");
+    assert_eq!(rules[2]["outboundTag"], "gateway-dns");
+    assert_eq!(rules[3]["inboundTag"][0], dns["tag"]);
+    assert_eq!(rules[3]["outboundTag"], "gateway-upstream");
     for (family, address) in [("4", "127.0.0.1"), ("6", "::1")] {
         let dns = find(&config, &format!("gateway{family}-dns"));
         assert_eq!(dns["settings"]["network"], "tcp,udp");
@@ -82,7 +83,11 @@ fn selected_recovers_routed_names_and_uses_the_shared_selectors() -> Result<()> 
             assert_ne!(entry["sniffing"]["routeOnly"], true);
             let targets = rules
                 .iter()
-                .filter(|rule| rule["inboundTag"].as_array().unwrap().contains(&json!(tag)))
+                .filter(|rule| {
+                    rule["inboundTag"]
+                        .as_array()
+                        .is_some_and(|tags| tags.contains(&json!(tag)))
+                })
                 .map(|rule| {
                     rule["balancerTag"]
                         .as_str()
@@ -137,5 +142,39 @@ fn selected_without_domains_uses_the_system_resolver_and_honors_tcp_only() -> Re
             .iter()
             .all(|entry| entry["settings"]["network"] != "udp")
     );
+    Ok(())
+}
+
+#[test]
+fn only_the_private_authenticated_check_can_reach_the_local_responder() -> Result<()> {
+    for scope in [Scope::Selected, Scope::All] {
+        let settings = Settings {
+            intercept: Some(gateway(scope, true)),
+            ..Settings::default()
+        };
+        let cfg = config(&settings)?;
+        let probe = find(&cfg, "probe-gateway");
+        assert_eq!(probe["listen"], "127.0.0.1");
+        assert_eq!(probe["protocol"], "http");
+        let account = &probe["settings"]["accounts"][0];
+        assert!(!account["user"].as_str().unwrap().is_empty());
+        assert!(!account["pass"].as_str().unwrap().is_empty());
+        let rules = &cfg["routing"]["rules"];
+        assert_eq!(rules[0]["inboundTag"], json!(["probe-gateway"]));
+        assert_eq!(rules[0]["source"], json!(["127.0.0.1/32"]));
+        assert_eq!(rules[0]["outboundTag"], "gateway-check");
+        for index in [0, 1] {
+            assert_eq!(rules[index]["ip"], json!(["127.0.0.2/32"]));
+            assert_eq!(rules[index]["port"], "39121");
+        }
+        assert_eq!(rules[1]["outboundTag"], "block");
+        let exit = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["tag"] == "gateway-check")
+            .unwrap();
+        assert_eq!(exit["settings"]["redirect"], "127.0.0.2:39121");
+    }
     Ok(())
 }

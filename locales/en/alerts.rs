@@ -30,6 +30,8 @@ AlertText {
     intercept_disabled: "Interception disabled",
     intercept_active: "Interception active",
     intercept_xray: "Interception suspended. Waiting for Xray",
+    intercept_dns: "Interception suspended. Gateway DNS check failed",
+    intercept_request: "Interception suspended. HTTP check through Xray failed",
     intercept_memory: "Interception suspended. Low memory",
     intercept_firewall: "Interception error. Check firewall rules",
     internet_down: "Internet unavailable",

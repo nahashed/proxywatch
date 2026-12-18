@@ -74,6 +74,7 @@ pub(super) struct Plan {
     pub service_ports: BTreeMap<u16, SocketAddr>,
     pub dispatch: Dispatch,
     pub bypass: Option<(SocketAddr, ProxyAuth)>,
+    pub gateway: Option<(SocketAddr, ProxyAuth)>,
     pub inbounds: Vec<Value>,
     pub outbounds: Vec<Value>,
     pub rules: Vec<Value>,
@@ -173,6 +174,14 @@ impl Plan {
             probe["tag"] = json!("probe-direct-dpi");
             self.inbounds.push(probe);
             self.bypass = Some((address, auth));
+        }
+        if settings.intercept.is_some() {
+            let address = self.reserve()?;
+            let auth = credentials()?;
+            let mut probe = inbound("http", address.port(), Some(&auth), false);
+            probe["tag"] = json!(crate::intercept::xray::CONTROL);
+            self.inbounds.push(probe);
+            self.gateway = Some((address, auth));
         }
         let mut endpoint = |protocol: &str, port: Option<u16>| -> Result<Option<SocketAddr>> {
             if port.is_none() {

@@ -47,6 +47,8 @@ pub struct Single {
     selected: Mutex<BTreeMap<String, String>>,
     services: BTreeMap<usize, (bool, bool)>,
     bypass: Option<(SocketAddr, ProxyAuth)>,
+    #[cfg(target_os = "linux")]
+    pub(crate) gateway: Option<(SocketAddr, ProxyAuth)>,
     aliases: Mutex<BTreeMap<String, String>>,
     sessions: crate::relay::Sessions,
     binary: String,
@@ -85,6 +87,8 @@ impl Single {
             dispatch: plan.dispatch,
             balanced: None,
             bypass: plan.bypass,
+            #[cfg(target_os = "linux")]
+            gateway: plan.gateway,
             route,
             selected: Mutex::new(BTreeMap::new()),
             services: Self::permissions(settings),

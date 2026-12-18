@@ -2,11 +2,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const IN: u16 = 1;
 const CNAME: u16 = 5;
-pub(super) const A: u16 = 1;
-pub(super) const AAAA: u16 = 28;
+pub(crate) const A: u16 = 1;
+pub(crate) const AAAA: u16 = 28;
 
 // RFC 8484 assigns each response to its own HTTP request, so the DNS ID is zero.
-pub(super) fn question(host: &str, kind: u16) -> Option<Vec<u8>> {
+pub(crate) fn question(host: &str, kind: u16) -> Option<Vec<u8>> {
     let mut bytes = vec![0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
     if !host.is_ascii() || host.len() > 253 {
         return None;
@@ -82,7 +82,7 @@ impl<'a> Packet<'a> {
 }
 
 // An empty, valid answer permits an AAAA query. Never trust unrelated glue records.
-pub(super) fn answer(bytes: &[u8], host: &str, kind: u16) -> Option<Option<(IpAddr, u32)>> {
+pub(crate) fn answer(bytes: &[u8], host: &str, kind: u16) -> Option<Option<(IpAddr, u32)>> {
     let mut packet = Packet { bytes, pos: 0 };
     // Require a complete, successful standard response with one question.
     if packet.word()? != 0 || packet.word()? & 0xfa4f != 0x8000 || packet.word()? != 1 {

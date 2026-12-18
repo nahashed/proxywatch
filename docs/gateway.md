@@ -51,7 +51,11 @@ For other service managers, use `/etc/init.d/proxywatch restart` or `/opt/etc/in
 
 ## Verify the route
 
-Check `intercept.state` in the current `status --json` snapshot. `active` means the rules are installed. `disabled` means interception is off. For `suspended`, check `intercept.reason`. Its values are `xray`, `memory` and `firewall`. If you see `firewall`, inspect the gateway rules and routing table for conflicts. Proxywatch removes its rules during Xray downtime or a low-memory suspension and restores them after recovery.
+Check `intercept.state` in a fresh `status --json` snapshot. The value `active` means the rules are installed. The value `disabled` means interception is off. If the state is `suspended`, look at `intercept.reason`. The values `xray`, `memory` and `firewall` indicate an unavailable process or listener, low memory or a problem installing or checking the rules.
+
+Every three seconds, the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also asks the interception DNS listener for a known local answer over TCP. Both checks share a 1.5 second deadline. A failure removes the LAN rules and records `intercept.dns` or `intercept.request` in history. The gateway waits for two successful rounds before restoring interception.
+
+These local checks can catch a stalled Xray even when its ports remain open. They do not test your ISP, the upstream DNS server or the path from a particular device. When diagnosing a problem, test from a LAN client as well. Devices may need to refresh cached synthetic addresses after interception stops.
 
 From the test device, clear cached DNS answers and run these commands with your test domains.
 

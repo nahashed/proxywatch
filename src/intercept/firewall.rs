@@ -531,12 +531,99 @@ fn lock(directory: &Path) -> Result<fs::File> {
     Ok(lock)
 }
 
-pub(super) fn cleanup(directory: &Path) -> Result<()> {
-    if !directory.join(JOURNAL).try_exists()? {
+// Connecting directly to a dokodemo TCP listener is rejected as a loop.
+// A direct UDP probe is worse: Xray binds reply sockets to the listener's
+// own port, stealing subsequent LAN packets. Give the local DNS check its
+// own original destination and send it through TPROXY before attaching LAN.
+const PROBE: &str = "intercept-probe.json";
+
+fn probe_name(marker: u32) -> String {
+    format!("PW_DNS_{marker:08x}")
+}
+
+fn probe_marker(directory: &Path) -> Result<u32> {
+    let marker: u32 = serde_json::from_slice(&fs::read(directory.join(PROBE))?)?;
+    ensure!(
+        (0x4000_0000..0x6000_0000).contains(&marker),
+        "invalid probe marker"
+    );
+    Ok(marker)
+}
+
+pub(super) fn prepare_probe(directory: &Path) -> Result<()> {
+    let _lock = lock(directory)?;
+    let record = directory.join(PROBE);
+    let marker = if record.try_exists()? {
+        probe_marker(directory)?
+    } else {
+        let marker = random_marker()?;
+        ensure!(
+            chain(Family::V4, &probe_name(marker))?.is_none(),
+            "probe chain is occupied"
+        );
+        save(directory, PROBE, &marker)?;
+        marker
+    };
+    let name = probe_name(marker);
+    let port = super::PORTS[2];
+    let host = super::xray::ORIGIN;
+    // Only loopback TCP traffic to this single address and port is eligible.
+    Family::V4.restore(&format!(
+        "*mangle\n-N {name}\n-A {name} -s 127.0.0.1 -d {host} -p tcp --dport {port} -j TPROXY --on-ip 127.0.0.1 --on-port {port}\n-I PREROUTING -i lo -j {name}\nCOMMIT\n"
+    ), false)
+}
+
+fn detach_probe(directory: &Path, keep_marker: bool) -> Result<()> {
+    let record = directory.join(PROBE);
+    if !record.try_exists()? {
+        return Ok(());
+    }
+    let name = probe_name(probe_marker(directory)?);
+    if chain(Family::V4, &name)?.is_some() {
+        let jump = format!("PREROUTING -i lo -j {name}");
+        let mut undo = String::from("*mangle\n");
+        if Family::V4
+            .show("PREROUTING")?
+            .lines()
+            .any(|line| line == format!("-A {jump}"))
+        {
+            undo.push_str(&format!("-D {jump}\n"));
+        }
+        undo.push_str(&format!("-F {name}\n-X {name}\nCOMMIT\n"));
+        Family::V4.restore(&undo, false)?;
+    }
+    if !keep_marker {
+        fs::remove_file(record)?;
+    }
+    Ok(())
+}
+
+pub(super) fn suspend(directory: &Path, keep_marker: bool) -> Result<()> {
+    if !directory.join(JOURNAL).try_exists()? && !directory.join(PROBE).try_exists()? {
         return Ok(());
     }
     let _lock = lock(directory)?;
-    remove(directory)
+    // Attempt both detachments even if one stack has become unavailable.
+    remove(directory).and(detach_probe(directory, keep_marker))
+}
+
+pub(super) fn cleanup(directory: &Path) -> Result<()> {
+    suspend(directory, false)
+}
+
+fn random_marker() -> Result<u32> {
+    let bytes = ring::rand::generate::<[u8; 4]>(&ring::rand::SystemRandom::new())
+        .map_err(|_| anyhow::anyhow!("missing firewall entropy"))?
+        .expose();
+    Ok((u32::from_be_bytes(bytes) & 0x1fff_ffff) | 0x4000_0000)
+}
+
+fn save(directory: &Path, name: &str, value: &impl Serialize) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(&mut tmp, value)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(directory.join(name))?;
+    Ok(())
 }
 
 pub(super) fn install(
@@ -554,24 +641,18 @@ pub(super) fn install(
         "invalid intercept port"
     );
     let lan = preflight(config)?;
-    let bytes = ring::rand::generate::<[u8; 4]>(&ring::rand::SystemRandom::new())
-        .map_err(|_| anyhow::anyhow!("missing firewall entropy"))?
-        .expose();
     let owner = Owner {
         interface: config.interface.clone(),
         management_tls: lan.serves(Family::V4)
             && run("iptables", &format!("-t mangle -nL {MANAGEMENT_TLS}"), None).is_ok(),
-        marker: (u32::from_be_bytes(bytes) & 0x1fff_ffff) | 0x4000_0000,
+        marker: random_marker()?,
         families: [Family::V4, Family::V6]
             .into_iter()
             .filter(|&f| lan.serves(f))
             .collect(),
     };
     owner.available()?;
-    let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(&mut tmp, &owner)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(directory.join(JOURNAL))?;
+    save(directory, JOURNAL, &owner)?;
     if let Err(error) = owner.activate(&lan, config, networks, ports) {
         remove(directory).context("intercept rollback failed")?;
         return Err(error);

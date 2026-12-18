@@ -32,6 +32,8 @@ pub struct AlertText {
     pub intercept_disabled: &'static str,
     pub intercept_active: &'static str,
     pub intercept_xray: &'static str,
+    pub intercept_dns: &'static str,
+    pub intercept_request: &'static str,
     pub intercept_memory: &'static str,
     pub intercept_firewall: &'static str,
     pub internet_down: &'static str,

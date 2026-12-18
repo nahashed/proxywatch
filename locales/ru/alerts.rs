@@ -30,6 +30,8 @@ AlertText {
     intercept_disabled: "Перехват выключен",
     intercept_active: "Перехват работает",
     intercept_xray: "Перехват снят. Ожидание Xray",
+    intercept_dns: "Перехват снят. Не прошла проверка DNS на шлюзе",
+    intercept_request: "Перехват снят. Не прошёл HTTP-запрос через Xray",
     intercept_memory: "Перехват снят. Мало памяти",
     intercept_firewall: "Ошибка перехвата. Проверьте правила сетевого экрана",
     internet_down: "Интернет недоступен",

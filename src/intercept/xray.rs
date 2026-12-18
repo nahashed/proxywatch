@@ -21,6 +21,11 @@ pub(crate) fn rules(settings: &Settings) -> Vec<&str> {
         .collect()
 }
 
+pub(super) const DNS_NAME: &str = "probe.proxywatch.invalid";
+pub(super) const DNS_ANSWER: &str = "192.0.2.1";
+pub(super) const ORIGIN: &str = "127.0.0.2";
+pub(crate) const CONTROL: &str = "probe-gateway";
+
 const FAMILIES: [(&str, &str); 2] = [("127.0.0.1", "4"), ("::1", "6")];
 
 fn transparent(tag: &str, address: &str, port: u16, network: &str) -> Value {
@@ -50,6 +55,18 @@ pub(crate) fn dispatch(
             tags.push(format!("gateway{family}-{network}"));
         }
     }
+    // Only the private, authenticated probe can reach the loopback responder.
+    // Reserve its address before user routing rules, even explicit exemptions.
+    let destination = format!("{ORIGIN}/32");
+    let port = PORTS[0].to_string();
+    rules.push(
+        json!({"type":"field","inboundTag":[CONTROL],"source":["127.0.0.1/32"],
+        "ip":[destination],"network":"tcp","port":port,"outboundTag":"gateway-check"}),
+    );
+    rules.push(json!({"type":"field","ip":[destination],"port":port,"outboundTag":"block"}));
+    exits.push(json!({"tag":"gateway-check","protocol":"freedom","settings":{
+        "redirect":format!("{ORIGIN}:{port}"), "finalRules":[{"action":"allow","ip":[destination]}]
+    }}));
     if intercept.scope != Scope::Selected {
         return;
     }
@@ -111,7 +128,8 @@ pub(crate) fn configure(settings: &Settings, intercept: &Intercept, config: &mut
             .dns
             .map_or_else(|| json!("localhost"), |ip| json!({"address":ip,"port":53})),
     );
-    config["dns"] = json!({"tag":"gateway-resolver","servers":servers});
+    config["dns"] = json!({"tag":"gateway-resolver","servers":servers,
+        "hosts":{(format!("full:{DNS_NAME}")): DNS_ANSWER}});
     config["fakedns"] = json!([
         {"ipPool":"198.18.0.0/15","poolSize":65535},
         {"ipPool":"fc00::/18","poolSize":65535}

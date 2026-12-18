@@ -2,6 +2,8 @@
 mod firewall;
 #[cfg(target_os = "linux")]
 mod guard;
+#[cfg(target_os = "linux")]
+mod probe;
 pub(crate) mod xray;
 
 use crate::{
@@ -85,6 +87,8 @@ pub enum Reason {
     Xray,
     Memory,
     Firewall,
+    Dns,
+    Request,
 }
 
 impl Status {
@@ -105,6 +109,12 @@ impl Status {
             Self::Suspended {
                 reason: Reason::Firewall,
             } => text.intercept_firewall,
+            Self::Suspended {
+                reason: Reason::Dns,
+            } => text.intercept_dns,
+            Self::Suspended {
+                reason: Reason::Request,
+            } => text.intercept_request,
         }
     }
 }

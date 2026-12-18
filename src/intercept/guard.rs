@@ -1,6 +1,7 @@
-use super::{Intercept, PORTS, Reason, Scope, Status, firewall, xray};
+use super::{Intercept, PORTS, Reason, Scope, Status, firewall, probe, xray};
 use crate::{
     runtime_text::message,
+    single::Single,
     storage::{Event, Paths, Settings, State},
 };
 use anyhow::{Context, Result};
@@ -8,17 +9,20 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-        mpsc::{self, Receiver, SyncSender},
-    },
+    sync::mpsc::{self, Receiver, SyncSender},
     thread,
     time::{Duration, Instant},
 };
+use tokio::{runtime::Builder, sync::watch};
+
+#[derive(Default, Clone)]
+struct Target {
+    pid: u32,
+    proxy: Option<probe::Endpoint>,
+}
 
 pub struct Guard {
-    pid: Arc<AtomicU32>,
+    target: watch::Sender<Target>,
     changes: Receiver<Status>,
     worker: Option<thread::JoinHandle<Result<()>>>,
 }
@@ -120,20 +124,25 @@ impl Guard {
         } else {
             vec![]
         };
-        let pid = Arc::new(AtomicU32::new(0));
-        let target = pid.clone();
+        let (target, mut current) = watch::channel(Target::default());
+        let runtime = Builder::new_current_thread().enable_all().build()?;
         let (tx, changes) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("intercept".into())
             .spawn(move || {
                 let mut status = Status::Disabled;
-                let mut last_check = Instant::now();
+                let mut health = Health::default();
+                let mut endpoint = Target::default();
                 loop {
-                    let id = target.load(Ordering::Acquire);
-                    if id == u32::MAX {
+                    if current.has_changed().unwrap_or(true) {
+                        health = Health::default();
+                        endpoint = current.borrow_and_update().clone();
+                    }
+                    if endpoint.pid == u32::MAX {
                         break;
                     }
-                    let next = check(&dir, &config, &nets, id, status, &mut last_check);
+                    let next = runtime
+                        .block_on(health.check(&dir, &config, &nets, &endpoint, &current, status));
                     if next != status {
                         status = next;
                         if tx.send(next).is_err() {
@@ -146,15 +155,22 @@ impl Guard {
                 firewall::cleanup(&dir)
             })?;
         Ok(Some(Self {
-            pid,
+            target,
             changes,
             worker: Some(worker),
         }))
     }
 
-    pub fn update(&self, pid: Option<u32>, state: &mut State, at: u64) -> bool {
-        if self.pid.swap(pid.unwrap_or(0), Ordering::AcqRel) != pid.unwrap_or(0)
-            && let Some(worker) = &self.worker
+    pub fn update(&self, single: Option<&Single>, state: &mut State, at: u64) -> bool {
+        let pid = single.map_or(0, Single::pid);
+        if self.target.send_if_modified(|target| {
+            if target.pid == pid {
+                return false;
+            }
+            target.pid = pid;
+            target.proxy = single.and_then(|s| s.gateway.clone());
+            true
+        }) && let Some(worker) = &self.worker
         {
             worker.thread().unpark();
         }
@@ -172,6 +188,12 @@ impl Guard {
                     Status::Suspended {
                         reason: Reason::Firewall,
                     } => "intercept.firewall",
+                    Status::Suspended {
+                        reason: Reason::Dns,
+                    } => "intercept.dns",
+                    Status::Suspended {
+                        reason: Reason::Request,
+                    } => "intercept.request",
                     _ => "intercept.xray",
                 }
                 .to_owned(),
@@ -184,7 +206,10 @@ impl Guard {
 
     fn stop(&mut self) -> Result<()> {
         if let Some(worker) = self.worker.take() {
-            self.pid.store(u32::MAX, Ordering::Release);
+            self.target.send_replace(Target {
+                pid: u32::MAX,
+                proxy: None,
+            });
             worker.thread().unpark();
             worker
                 .join()
@@ -204,34 +229,87 @@ impl Drop for Guard {
     }
 }
 
-fn check(
-    dir: &Path,
-    cfg: &Intercept,
-    nets: &[String],
-    pid: u32,
-    status: Status,
-    last: &mut Instant,
-) -> Status {
-    let verify = status != Status::Active || last.elapsed() >= Duration::from_secs(10);
-    let reason = if !alive(pid) || (verify && !listeners(cfg)) {
-        Reason::Xray
-    } else if !memory_ok(cfg.min_available_mib) {
-        Reason::Memory
-    } else if status == Status::Active {
-        if !verify || firewall::healthy(dir) {
-            if verify {
-                *last = Instant::now();
-            }
-            return Status::Active;
+#[derive(Default)]
+struct Health {
+    firewall: Option<Instant>,
+    probe: Option<Instant>,
+    recovering: bool,
+}
+
+impl Health {
+    async fn check(
+        &mut self,
+        dir: &Path,
+        cfg: &Intercept,
+        nets: &[String],
+        target: &Target,
+        current: &watch::Receiver<Target>,
+        status: Status,
+    ) -> Status {
+        // PID and memory checks remain independent of Xray request latency.
+        let verify = self
+            .firewall
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(10));
+        if !alive(target.pid) || (verify && !listeners(cfg)) {
+            self.probe = None;
+            return suspend(dir, Reason::Xray);
         }
-        Reason::Firewall
-    } else if firewall::install(cfg, nets, PORTS, dir).is_ok() {
-        *last = Instant::now();
-        return Status::Active;
-    } else {
-        Reason::Firewall
-    };
-    if firewall::cleanup(dir).is_err() {
+        if !memory_ok(cfg.min_available_mib) {
+            self.probe = None;
+            return suspend(dir, Reason::Memory);
+        }
+        let Some(proxy) = &target.proxy else {
+            return suspend(dir, Reason::Xray);
+        };
+        if self
+            .probe
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
+        {
+            self.probe = Some(Instant::now());
+            if cfg.scope == Scope::Selected
+                && status != Status::Active
+                && firewall::prepare_probe(dir).is_err()
+            {
+                return suspend(dir, Reason::Firewall);
+            }
+            if let Err(reason) = probe::check(cfg.scope, proxy).await {
+                self.recovering = true;
+                return suspend(dir, reason);
+            }
+            // Require a second clean round after any failed active probe.
+            if std::mem::take(&mut self.recovering) {
+                if firewall::suspend(dir, true).is_err() {
+                    return suspend(dir, Reason::Firewall);
+                }
+                return status;
+            }
+            if current.has_changed().unwrap_or(true) || !alive(target.pid) {
+                return suspend(dir, Reason::Xray);
+            }
+        } else if status != Status::Active {
+            return status;
+        }
+        if status == Status::Active && !verify {
+            return status;
+        }
+        let ready = if status == Status::Active {
+            firewall::healthy(dir)
+        } else {
+            firewall::install(cfg, nets, PORTS, dir).is_ok()
+        };
+        if ready {
+            self.firewall = Some(Instant::now());
+            Status::Active
+        } else {
+            self.probe = None;
+            suspend(dir, Reason::Firewall)
+        }
+    }
+}
+
+fn suspend(dir: &Path, reason: Reason) -> Status {
+    // Keep the owner token across a failed probe to avoid rewriting flash.
+    if firewall::suspend(dir, matches!(reason, Reason::Dns | Reason::Request)).is_err() {
         return Status::Suspended {
             reason: Reason::Firewall,
         };
