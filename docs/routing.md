@@ -60,7 +60,7 @@ printf '%s\n' '{"internet_check_urls":["https://example.org/"],"allow_direct":tr
 pwch reload
 ```
 
-If all eligible nodes fail and a direct internet check succeeds, new connections on the same HTTP, SOCKS5 and mixed ports use the direct exit. This includes traffic normally sent through the main proxy by `routing.proxy`. Blocks and private address restrictions still apply. A pin or a pause prevents fallback. TUN stays blocked. An independent service can use the direct exit on its own ports and matching destinations only if the service also has `allow_direct: true` and passes its direct check. A service without permission stays blocked. Proxywatch rechecks service routes when a node recovers.
+If all eligible nodes fail and a direct internet check succeeds, new connections on the same HTTP, SOCKS5 and mixed ports use the direct exit. This includes traffic normally sent through the main proxy by `routing.proxy`. Blocks and private address restrictions still apply. A pin or a pause prevents fallback. TUN stays blocked. An independent service can use the direct exit on its own ports and matching destinations only if the service also has `allow_direct: true`. If the service check fails on that path, the route stays direct and status reports `direct: true`, `available: false`. A service without permission stays blocked. Proxywatch rechecks service routes when a node recovers.
 
 If internet checks fail, Proxywatch stops forwarding. Once a node recovers, new connections use the proxy again. Already established direct streams can finish, even when `drain_seconds` is zero. Set the top-level `allow_direct` to `false` to disable this behavior.
 

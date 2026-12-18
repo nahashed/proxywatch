@@ -1037,12 +1037,12 @@ fn service_keeps_its_node_until_three_consecutive_http_errors() -> Result<()> {
         assert_eq!(s["direct"], false);
         assert!(service_events(path)?.is_empty());
     }
-    // Only the third consecutive error can start the direct probe.
-    reply(204)?;
-    wait(|| status().is_ok_and(|s| s["direct"] == true))?;
+    // A failed direct probe must not take the permitted route away.
+    reply(500)?;
+    wait(|| status().is_ok_and(|s| s["direct"] == true && s["available"] == false))?;
     let events = service_events(path)?;
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["service_reason"], "node_check_failed");
+    assert_eq!(events[0]["service_reason"], "direct_check_failed");
     Ok(())
 }
 

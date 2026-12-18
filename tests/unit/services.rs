@@ -244,7 +244,7 @@ fn outage_checks_only_explicitly_allowed_services() {
     assert_eq!(scan.take(), Some(Target::Direct));
     scan.complete(Target::Direct, None);
     let failed = scan.result(&nodes, true, 1);
-    assert!(!failed.direct && !failed.available);
+    assert!(failed.direct && !failed.available);
     assert_eq!(failed.preferred, old.preferred);
     let state = State {
         main_direct: true,
@@ -460,6 +460,12 @@ fn direct_bypass_is_last_and_never_runs_alongside_a_pending_probe() -> Result<()
         assert!(scan.take().is_none() && !scan.finished());
         scan
     };
+    let mut scan = failed_tunnels();
+    scan.complete(Target::Direct, None);
+    assert_eq!(scan.take(), Some(Target::DirectBypass));
+    scan.complete(Target::DirectBypass, None);
+    let degraded = scan.result(&nodes, true, 100);
+    assert!(degraded.direct && !degraded.direct_bypass && !degraded.available);
     let mut scan = failed_tunnels();
     scan.complete(Target::Direct, Some(Duration::ZERO));
     assert!(scan.finished() && scan.take().is_none());

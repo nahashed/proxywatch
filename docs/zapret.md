@@ -6,7 +6,7 @@ Open **Settings → DPI bypass → Compare paths** to measure the running config
 
 Use this option when your server can reach a destination from its own IP, but filtering interferes with the TLS handshake. **The destination sees the server’s IP.** An IP block or a destination’s regional restriction still applies.
 
-Proxywatch checks the service through eligible tunnels first. If they all fail, it tries ordinary direct access only with `allow_direct: true`, then the configured `direct_bypass` only with `allow_direct_bypass: true`. A service pinned to a node stays on that node or becomes unavailable. All forwarding stops when the main route has no working nodes.
+Proxywatch checks the service through eligible tunnels first. If they all fail, it tries ordinary direct access only with `allow_direct: true`, then the configured `direct_bypass` only with `allow_direct_bypass: true`. A pinned service can use plain direct fallback if permitted. It never tries a reserve or DPI bypass. When the main route switches to direct, each independent service still needs its own direct permission. Only a successful bypass check can activate that route.
 
 ## Enable one service
 

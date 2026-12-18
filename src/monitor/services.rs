@@ -38,6 +38,7 @@ struct Scan {
     retry_on_failure: bool,
     node_failed: bool,
     direct_failed: bool,
+    bypass_failed: bool,
 }
 
 impl Scan {
@@ -102,6 +103,7 @@ impl Scan {
                 scan.reserves.push_back(i);
             }
         }
+
         if scan.reserves.is_empty() && scan.candidates.is_empty() {
             scan.fallbacks.clear();
         }
@@ -178,7 +180,8 @@ impl Scan {
         } else {
             match target {
                 Target::Node(_) => self.node_failed = true,
-                Target::Direct | Target::DirectBypass => self.direct_failed = true,
+                Target::Direct => self.direct_failed = true,
+                Target::DirectBypass => self.bypass_failed = true,
             }
         }
         self.advance();
@@ -191,7 +194,7 @@ impl Scan {
             && (status.active == status.preferred || !had_node || !self.node_failed)
         {
             ServiceReason::NodeRecovered
-        } else if self.direct_failed && !status.available {
+        } else if (self.direct_failed || self.bypass_failed) && !status.available {
             ServiceReason::DirectCheckFailed
         } else if state.main_direct
             || (!state.nodes.is_empty()
@@ -215,7 +218,10 @@ impl Scan {
         let selected = self.best.map(|(_, i)| i);
         ServiceState {
             active: selected.map(name),
-            direct: self.fallback == Some(Target::Direct),
+            // A failed plain probe still leaves an explicitly permitted route.
+            // Bypass needs its own successful probe and never grants direct access.
+            direct: self.fallback == Some(Target::Direct)
+                || self.direct_failed && self.fallback.is_none(),
             direct_bypass: self.fallback == Some(Target::DirectBypass),
             available: selected.is_some() || self.fallback.is_some(),
             checked_at: at,
