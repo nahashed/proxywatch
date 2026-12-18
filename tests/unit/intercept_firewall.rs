@@ -1,0 +1,107 @@
+use super::*;
+
+const ADDRESS: &str = "2: lan0@if5: <UP>
+    inet 172.24.2.1/24 brd 172.24.2.255 scope global lan0
+    inet6 2001:db8:1::1/64 scope global
+3: wan0: <UP>
+    inet 198.51.100.1/24 scope global wan0
+    inet6 2001:db8:2::1/64 scope global";
+
+fn config() -> Intercept {
+    Intercept {
+        interface: "lan0".into(),
+        sources: vec!["172.24.2.0/24".into(), "2001:db8:1::/64".into()],
+        scope: Scope::Selected,
+        udp: true,
+        dns: None,
+        min_available_mib: None,
+    }
+}
+
+fn owner() -> Owner {
+    Owner {
+        interface: "lan0".into(),
+        marker: 0x4123abcd,
+        families: vec![Family::V4, Family::V6],
+    }
+}
+
+#[test]
+fn selected_intercepts_dns_and_fake_ranges_before_private_exclusions() -> Result<()> {
+    let cfg = config();
+    let lan = Lan::read(&cfg, ADDRESS)?;
+    let owner = owner();
+    let networks = ["203.0.113.9".into(), "2001:db8:3::/64".into()];
+    let v4 = owner.plan(Family::V4, &lan, &cfg, &networks, [101, 102, 103])?;
+    assert!(v4.contains("-s 172.24.2.0/24 -j PW_INTERCEPT"));
+    assert!(v4.contains("-d 198.51.100.1/32 -j RETURN"));
+    assert!(v4.contains("-d 172.24.2.0/24 -j RETURN"));
+    assert!(v4.contains("-d 203.0.113.9/32 -j TPROXY"));
+    assert!(v4.contains("-d 198.18.0.0/15 -j TPROXY"));
+    assert_eq!(v4.matches("--dport 53").count(), 2);
+    assert!(!v4.contains("2001:db8"));
+    let v6 = owner.plan(Family::V6, &lan, &cfg, &networks, [101, 102, 103])?;
+    assert!(v6.contains("-s 2001:db8:1::/64 -j PW_INTERCEPT"));
+    assert!(v6.contains("-d 2001:db8:3::/64 -j TPROXY"));
+    assert!(v6.contains("-d 2001:db8:2::1/128 -j RETURN"));
+    assert!(v6.find("-d fc00::/18 -j TPROXY").unwrap() < v6.find("-d fc00::/7 -j RETURN").unwrap());
+    assert_eq!(v6.matches("--on-ip ::1 --on-port 103").count(), 2);
+    assert!(!v6.contains("172.24"));
+    Ok(())
+}
+
+#[test]
+fn all_traffic_can_omit_udp_and_does_not_redirect_dns_separately() -> Result<()> {
+    let mut cfg = config();
+    cfg.scope = Scope::All;
+    cfg.udp = false;
+    cfg.sources.clear();
+    let lan = Lan::read(&cfg, ADDRESS)?;
+    for family in [Family::V4, Family::V6] {
+        let rules = owner().plan(family, &lan, &cfg, &[], [101, 0, 0])?;
+        assert!(!rules.contains("--dport") && !rules.contains("udp"));
+        assert_eq!(rules.matches("-j TPROXY").count(), 1);
+        assert!(rules.rfind("-j RETURN").unwrap() < rules.find("-j TPROXY").unwrap());
+    }
+    Ok(())
+}
+
+#[test]
+fn source_restrictions_do_not_expand_to_unrelated_networks() -> Result<()> {
+    let mut cfg = config();
+    cfg.sources.pop();
+    assert!(Lan::read(&cfg, ADDRESS).is_err());
+    let link_local = ADDRESS.replace("2001:db8:1::1/64 scope global", "fe80::1/64 scope link");
+    let lan = Lan::read(&cfg, &link_local)?;
+    assert!(lan.serves(Family::V4));
+    assert!(!lan.serves(Family::V6));
+    cfg.interface = "lan+".to_owned();
+    assert!(Lan::read(&cfg, &link_local).is_err());
+    cfg.interface = "lan0 -j ACCEPT".into();
+    assert!(Lan::read(&cfg, &link_local).is_err());
+    Ok(())
+}
+
+#[test]
+fn cleanup_matches_only_owned_routes_and_ignores_absent_journals() -> Result<()> {
+    let o = owner();
+    let rule = "19191: from all fwmark 0x4123abcd lookup 192";
+    assert!(o.owns_rule(rule));
+    for other in [
+        rule.replace("19191:", "3:"),
+        rule.replace("abcd", "ffff"),
+        rule.replace("192", "191"),
+    ] {
+        assert!(reserved(&other) && !o.owns_rule(&other));
+    }
+    assert!(!reserved("100: from all lookup 1920"));
+    let route = format!("local default dev lo scope host metric {}", o.marker);
+    assert!(o.owns_route(&route));
+    assert!(!o.owns_route(&route.replace("dev lo", "dev lan0")));
+    assert!(!o.owns_route(&format!("{route}0")));
+    let dir = tempfile::tempdir()?;
+    cleanup(dir.path())?;
+    cleanup(dir.path())?;
+    assert!(!healthy(dir.path()));
+    Ok(())
+}

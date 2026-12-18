@@ -9,6 +9,7 @@ Type=notify
 TimeoutStartSec=10min
 WatchdogSec=20min
 ExecStart=/usr/local/bin/proxywatch --directory /root/.config/proxywatch run
+ExecStopPost=/usr/local/bin/proxywatch --directory /root/.config/proxywatch intercept-cleanup
 Restart=on-failure
 RestartSec=5s
 KillMode=control-group

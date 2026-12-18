@@ -31,6 +31,7 @@ pub struct CliText {
     pub selection_cancelled: &'static str,
     pub reload: &'static str,
     pub reload_failed: &'static str,
+    pub intercept_cleanup: &'static str,
     pub routes: &'static str,
     pub routes_expand: &'static str,
     pub routes_json: &'static str,

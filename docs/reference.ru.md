@@ -26,7 +26,7 @@
   "node_filter": {"include": [], "exclude": []},
   "balance": {"mode": "off", "max_nodes": 2},
   "fixed_node": null, "excluded_nodes": [], "drain_seconds": 600, "connection_pacing": null,
-  "tun": null, "direct_bypass": null, "node_bypass": {},
+  "tun": null, "intercept": null, "direct_bypass": null, "node_bypass": {},
   "allow_direct": false,
   "routing": {"default": "proxy", "direct": [], "proxy": [], "block": []},
   "services": [], "geo_dir": null, "geo_update": null,
@@ -65,7 +65,7 @@
 
 Во время работы можно менять маршруты, сервисы, закрепления и исключения узлов, источники подписки, адреса и интервалы проверок, `volume_check`, паузы после ошибок, частоту новых подключений, уведомления и вебхуки. Если выход `direct_bypass` уже настроен, у сервиса можно изменить `allow_direct_bypass`.
 
-**Перезапуск потребуется**, если изменилось хотя бы одно из полей `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `clash_api`, `tun`, `geo_dir`, `geo_update`, `direct_bypass` или `xray_binary`. В [примере для CLI](automation.ru.md) показано, как обработать отказ. Добавление, удаление или изменение выделенного порта и переименование его сервиса требуют перезапуска. В `restart_required.fields` возвращается `services`. Перестановка сервисов без смены привязок поддерживается при `reload`.
+**Перезапуск потребуется**, если изменилось хотя бы одно из полей `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `clash_api`, `tun`, `intercept`, `geo_dir`, `geo_update`, `direct_bypass` или `xray_binary`. В [примере для CLI](automation.ru.md) показано, как обработать отказ. Добавление, удаление или изменение выделенного порта и переименование его сервиса требуют перезапуска. В `restart_required.fields` возвращается `services`. Перестановка сервисов без смены привязок поддерживается при `reload`.
 
 ## WireGuard
 
@@ -85,7 +85,7 @@
 ```json
 {
   "schema_version": 1, "configured": false, "paused": false,
-  "main_direct": false, "telegram_control": "disabled",
+  "main_direct": false, "intercept": {"state":"disabled"}, "telegram_control": "disabled",
   "status": "unknown", "updated_at": 0, "active_is_preferred": null,
   "services": [], "active_sessions": [], "failure_stage": [], "internet": null, "node_traffic": [],
   "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,

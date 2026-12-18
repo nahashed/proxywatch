@@ -1,0 +1,10 @@
+#!/bin/sh
+# daemontools-encore reports both ordinary exits and fatal signals.
+case "${1:-}:${2:-}" in
+    run:exit|run:killed) ;;
+    *) exit 0 ;;
+esac
+export PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/opt/etc/proxywatch TMPDIR=/opt/tmp
+umask 077
+exec /opt/bin/proxywatch --directory /opt/etc/proxywatch intercept-cleanup

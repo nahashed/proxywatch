@@ -7,6 +7,7 @@ mod engine;
 mod geo;
 mod handover;
 mod i18n;
+mod intercept;
 mod interface;
 mod mcp;
 mod monitor;
@@ -125,6 +126,8 @@ enum Command {
     Run,
     #[command(about = text().stop, help_template = template("stop"))]
     Stop,
+    #[command(about = text().intercept_cleanup, help_template = template("intercept-cleanup"))]
+    InterceptCleanup,
     #[command(about = text().tui, help_template = template("tui"))]
     Tui,
     #[command(about = text().configure, help_template = template("configure"))]
@@ -188,7 +191,7 @@ enum Command {
     },
     #[command(about = text().help_command, help_template = template("help"))]
     Help {
-        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "routes", "paths", "refresh", "reload", "events", "update", "mcp", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
+        #[arg(value_parser = ["run", "stop", "intercept-cleanup", "tui", "configure", "status", "select", "routes", "paths", "refresh", "reload", "events", "update", "mcp", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
         command: Option<String>,
     },
 }
@@ -317,6 +320,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode> {
         ),
         Command::Events => api::client::events(&storage::Paths::resolve(arguments.directory)?),
         Command::Update { check } => update::run(check),
+        Command::InterceptCleanup => {
+            intercept::cleanup(&storage::Paths::resolve(arguments.directory)?)
+        }
         Command::Stop => {
             let paths = storage::Paths::resolve(arguments.directory.clone())?;
             println!("{}", stop::request(&paths, arguments.directory.is_some())?);

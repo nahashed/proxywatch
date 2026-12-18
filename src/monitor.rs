@@ -806,6 +806,9 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                     .is_none_or(|node| settings.allows_service_node(service, node))
         })
     });
+    state.intercept = crate::intercept::Status::Disabled;
+    #[cfg(target_os = "linux")]
+    let gateway = crate::intercept::Guard::start(paths, &settings, notifier.clone())?;
     state.restore_watch(&settings);
     #[cfg(target_os = "linux")]
     let tun_guard = settings
@@ -924,6 +927,16 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     }
     while !stop.load(Ordering::Relaxed) {
         systemd.progress();
+        #[cfg(target_os = "linux")]
+        if let Some(guard) = &gateway {
+            let ready = pool
+                .single
+                .as_ref()
+                .filter(|_| !state.paused && (active.is_some() || state.main_direct));
+            if guard.update(ready.map(|s| s.pid()), &mut state, now()?) {
+                checkpoint(paths, &server, &settings, &mut state, &data, vec![])?;
+            }
+        }
         let cursor = state.telegram_cursor.clone();
         for _ in 0..16 {
             let action = if crate::stop::take_reload() {
@@ -1303,6 +1316,12 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                 &mut state,
                 Instant::now(),
             );
+            #[cfg(target_os = "linux")]
+            if let Some(guard) = &gateway {
+                let ready =
+                    single.filter(|_| !state.paused && (active.is_some() || state.main_direct));
+                guard.update(ready.map(|s| s.pid()), &mut state, now()?);
+            }
             let next_retry = single
                 .filter(|_| state.internet != Some(false))
                 .and_then(|_| state.nodes.values().filter_map(|h| h.retry_at).min());
@@ -1441,6 +1460,9 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
         }
     }
     systemd.stopping();
+    #[cfg(target_os = "linux")]
+    drop(gateway);
+    state.intercept = crate::intercept::Status::Disabled;
     relay.set(None)?;
     drop(draining);
     state.active_sessions.clear();

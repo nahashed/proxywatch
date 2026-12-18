@@ -100,6 +100,7 @@ pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -
         "configured": configured,
         "paused": state.paused,
         "telegram_control": if running { state.telegram_control } else { crate::storage::TelegramControl::Disabled },
+        "intercept":state.intercept.snapshot(running),
         "main_direct": running && state.main_direct,
         "internet": state.internet,
         "status": status,

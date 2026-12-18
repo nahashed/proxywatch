@@ -143,10 +143,18 @@ impl Installation<'_> {
             && property("FragmentPath=").map(Path::new) == Some(fragment)
             && fs::symlink_metadata(fragment).is_ok_and(|metadata| metadata.is_file())
             && fs::read_to_string(fragment).is_ok_and(|unit| {
-                // Binary-only upgrades can still have the exact 1.1 service definition.
-                unit == expected
+                if unit == expected {
+                    return true;
+                }
+                // Binary-only upgrades can retain either of the pre-cleanup definitions.
+                // Derive them from the packaged unit, never strip lines from a local edit.
+                let previous: String = expected
+                    .split_inclusive('\n')
+                    .filter(|line| !line.starts_with("ExecStopPost="))
+                    .collect();
+                unit == previous
                     || unit
-                        == expected.replace(
+                        == previous.replace(
                             "Type=notify\nTimeoutStartSec=10min\nWatchdogSec=20min",
                             "Type=simple",
                         )

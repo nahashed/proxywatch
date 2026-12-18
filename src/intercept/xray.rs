@@ -1,0 +1,119 @@
+use super::{Intercept, PORTS, Scope};
+use crate::{routing, storage::Settings};
+use serde_json::{Value, json};
+
+// Keep FakeDNS and the packet filter on the same set of destinations.
+// Check-only services and explicit direct rules must not opt a domain in.
+pub(crate) fn rules(settings: &Settings) -> Vec<&str> {
+    settings
+        .routing
+        .block
+        .iter()
+        .chain(
+            settings
+                .services
+                .iter()
+                .filter(|s| s.own_route)
+                .flat_map(|s| &s.domains),
+        )
+        .chain(&settings.routing.proxy)
+        .map(String::as_str)
+        .collect()
+}
+
+const FAMILIES: [(&str, &str); 2] = [("127.0.0.1", "4"), ("::1", "6")];
+
+fn transparent(tag: &str, address: &str, port: u16, network: &str) -> Value {
+    json!({
+        "tag":tag, "listen":address, "port":port, "protocol":"dokodemo-door",
+        "settings":{"network":network,"followRedirect":true},
+        "streamSettings":{"sockopt":{"tproxy":"tproxy","v6only":address=="::1"}}
+    })
+}
+
+fn data_ports(intercept: &Intercept) -> impl Iterator<Item = (&'static str, u16)> {
+    [("tcp", PORTS[0]), ("udp", PORTS[1])]
+        .into_iter()
+        .take(if intercept.udp { 2 } else { 1 })
+}
+
+pub(crate) fn dispatch(
+    intercept: &Intercept,
+    tags: &mut Vec<String>,
+    rules: &mut Vec<Value>,
+    exits: &mut Vec<Value>,
+) {
+    // All data inbounds share the main selectors, including service pins,
+    // blackholes and failover overrides. DNS never enters these selectors.
+    for (_, family) in FAMILIES {
+        for (network, _) in data_ports(intercept) {
+            tags.push(format!("gateway{family}-{network}"));
+        }
+    }
+    if intercept.scope != Scope::Selected {
+        return;
+    }
+    rules.push(json!({"type":"field","inboundTag":["gateway4-dns","gateway6-dns"],"outboundTag":"gateway-dns"}));
+    exits.push(json!({"tag":"gateway-dns","protocol":"dns"}));
+    // Internal resolver requests otherwise fall through to the first
+    // outbound (blackhole). A LAN resolver may itself have a private IP.
+    rules.push(json!({"type":"field","inboundTag":["gateway-resolver"],"port":"53","outboundTag":"gateway-upstream"}));
+    exits.push(json!({"tag":"gateway-upstream","protocol":"freedom"}));
+}
+
+pub(crate) fn configure(settings: &Settings, intercept: &Intercept, config: &mut Value) {
+    let inbound = config["inbounds"].as_array_mut().unwrap();
+    for (address, family) in FAMILIES {
+        for (network, port) in data_ports(intercept) {
+            let tag = format!("gateway{family}-{network}");
+            let mut listener = transparent(&tag, address, port, network);
+            listener["sniffing"] = match intercept.scope {
+                Scope::Selected => json!({"enabled":true,"destOverride":["fakedns"]}),
+                Scope::All => {
+                    let protocols = if network == "tcp" {
+                        json!(["http", "tls"])
+                    } else {
+                        json!(["quic"])
+                    };
+                    json!({"enabled":true,"destOverride":protocols,"routeOnly":true})
+                }
+            };
+            inbound.push(listener);
+        }
+        if intercept.scope == Scope::Selected {
+            inbound.push(transparent(
+                &format!("gateway{family}-dns"),
+                address,
+                PORTS[2],
+                "tcp,udp",
+            ));
+        }
+    }
+    if intercept.scope != Scope::Selected {
+        return;
+    }
+    let domains = rules(settings)
+        .into_iter()
+        .filter(|item| {
+            !routing::valid_network(item)
+                && !item.starts_with("geoip:")
+                && !item.starts_with("port:")
+        })
+        .collect::<Vec<_>>();
+    let mut servers = Vec::new();
+    if !domains.is_empty() {
+        // FakeDNS must never answer an ordinary lookup. Keep fallback on a
+        // match enabled so a direct exit can resolve the real destination.
+        servers.push(json!({"address":"fakedns","domains":domains,"skipFallback":true}));
+    }
+    servers.push(
+        intercept
+            .dns
+            .map_or_else(|| json!("localhost"), |ip| json!({"address":ip,"port":53})),
+    );
+    config["dns"] = json!({"tag":"gateway-resolver","servers":servers});
+    config["fakedns"] = json!([
+        {"ipPool":"198.18.0.0/15","poolSize":65535},
+        {"ipPool":"fc00::/18","poolSize":65535}
+    ]);
+}

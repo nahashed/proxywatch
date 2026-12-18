@@ -25,11 +25,21 @@ fn restart_fields(old: &Settings, next: &Settings, binary: &str) -> Vec<&'static
         api,
         metrics_listen,
         clash_api,
+        intercept,
         tun,
         geo_dir,
         geo_update,
         direct_bypass
     );
+    if old.intercept == next.intercept
+        && old
+            .intercept
+            .as_ref()
+            .is_some_and(|i| i.scope == crate::intercept::Scope::Selected)
+        && crate::intercept::xray::rules(old) != crate::intercept::xray::rules(next)
+    {
+        fields.push("intercept");
+    }
     // Match by name so a reorder can replace routing without moving a socket.
     fn listeners(
         settings: &Settings,

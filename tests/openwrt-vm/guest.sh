@@ -19,8 +19,18 @@ cd "$disk"
 case "$DISTRIB_RELEASE" in 24.10.*|25.12.*) ;; *) fail firmware ;; esac
 
 pid() {
-    ubus call service list '{"name":"proxywatch"}' 2>/dev/null |
-        jsonfilter -e '@.proxywatch.instances.instance1.pid' 2>/dev/null
+    # procd owns the cleanup wrapper. Target its monitor child, including
+    # when the test kills it to verify respawn and measures its RSS.
+    wrapper=$(ubus call service list '{"name":"proxywatch"}' 2>/dev/null |
+        jsonfilter -e '@.proxywatch.instances.instance1.pid' 2>/dev/null) || return 1
+    case "$wrapper" in ''|*[!0-9]*) return 1 ;; esac
+    for candidate in $(pidof proxywatch 2>/dev/null || :); do
+        if awk -v p="$wrapper" '/^PPid:/ { child = ($2 == p) } END { exit !child }' "/proc/$candidate/status" 2>/dev/null; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
 }
 live() {
     current=$(pid) || return 1

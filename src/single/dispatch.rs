@@ -53,6 +53,9 @@ impl Dispatch {
         if settings.tun.is_some() {
             tags.push("tun".to_owned());
         }
+        if let Some(intercept) = &settings.intercept {
+            crate::intercept::xray::dispatch(intercept, &mut tags, &mut rules, &mut exits);
+        }
         let balancers = routing::configure(settings, &tags, &mut rules, &mut exits)?;
         if settings.direct_bypass.is_some() {
             rules.push(probe_rule("direct-dpi"));

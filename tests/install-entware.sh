@@ -55,10 +55,12 @@ name=${1%.tar.gz}
 version=${name#proxywatch-}
 version=v${version%-linux-mipsel}
 cd /opt/release
-tar -xzf "/release/$1" "$name/proxywatch" "$name/deploy/entware/S95proxywatch" "$name/deploy/entware/run"
+tar -xzf "/release/$1" "$name/proxywatch" "$name/deploy/entware/S95proxywatch" "$name/deploy/entware/run" "$name/deploy/entware/notify"
 # The Linux kernel has no binfmt registration in this test. Account for the QEMU prefix in ps.
 sed -i 's|exec /opt/bin/proxywatch |exec qemu-mipsel -cpu 24Kc /opt/bin/proxywatch |' "$name/deploy/entware/run"
 sed -i 's|= "\$binary --directory|= "qemu-mipsel -cpu 24Kc $binary --directory|' "$name/deploy/entware/S95proxywatch"
+# Record the supervisor event before running the actual cleanup command under QEMU.
+sed -i 's|^exec /opt/bin/proxywatch |echo "$2" >> /opt/tmp/exit-events; exec qemu-mipsel -cpu 24Kc /opt/bin/proxywatch |' "$name/deploy/entware/notify"
 # /proc exposes the host emulator for a supervised guest.
 sed -i 's|= "$binary" ]|= "$(readlink -f "$(command -v qemu-mipsel)")" ]|' "$name/deploy/entware/S95proxywatch"
 pack() { tar czf "$name.tar.gz" "$name";sha256sum "$name.tar.gz" > SHA256SUMS; }
@@ -94,6 +96,13 @@ test "$(readlink /opt/bin/pwch)" = proxywatch
 test ! -e /usr/bin/proxywatch
 test ! -e /usr/local/bin/proxywatch
 svc=/opt/etc/init.d/S95proxywatch
+notify=/opt/var/service/proxywatch/notify
+test -x "$notify"
+cmp "$name/deploy/entware/notify" "$notify"
+echo '# custom' >> "$notify"
+! installer || exit 1
+grep -qx '# custom' "$notify"
+cp "$name/deploy/entware/notify" "$notify"
 ! "$svc" start || exit 1
 echo PASS install
 qemu-mipsel -cpu 24Kc /opt/bin/pwch configure --stdin <<'JSON'
@@ -117,6 +126,7 @@ kill -9 "$first"
 sleep 4
 second=$("$svc" pid)
 test "$second" != "$first"
+grep -qx killed /opt/tmp/exit-events
 echo PASS respawn
 # Preserve the same application version while forcing replacement of the ELF file.
 printf '\0' >>"$name/proxywatch"
@@ -132,6 +142,7 @@ rc=0
 test "$rc" = 1
 sha256sum -c settings.sha
 test "$db" = "$(stat -c %i "$HOME/state.sqlite3")"
+grep -qx exit /opt/tmp/exit-events
 echo PASS stop-and-state
 if [[ -f /fallback.zip ]]; then
     ln -s "$(command -v busybox)" /opt/bin/unzip

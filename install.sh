@@ -321,6 +321,11 @@ install_entware_service() {
     install_unit "$work/run" "$dir/run" "$receipts/run.sha256" '' 0755
     [[ $installed_unit_managed == true ]] || fail 'Review the existing supervisor script first'
     if [[ $installed_unit_changed == true ]]; then service_changed=true; fi
+    if [[ -f $work/notify ]]; then
+        install_unit "$work/notify" "$dir/notify" "$receipts/notify.sha256" '' 0755
+        [[ $installed_unit_managed == true ]] || fail 'Review the existing supervisor notification script first'
+        if [[ $installed_unit_changed == true ]]; then service_changed=true; fi
+    fi
     install_unit "$work/S95proxywatch" "$unit" "$receipts/init.sha256" '' 0755
     [[ $installed_unit_managed == true ]] || fail "Review the existing $unit first"
     if [[ $installed_unit_changed == true ]]; then service_changed=true; fi
@@ -479,7 +484,7 @@ install_unit() {
             current=$(sha256sum < "$target")
             current=${current%% *}
         fi
-        if [[ -z $current || $current != "$digest" && $current != "$recorded" && $current != "$previous" ]]; then
+        if [[ -z $current || $current != "$digest" && $current != "$recorded" && " $previous " != *" $current "* ]]; then
             printf 'Preserved the customized service at %s. Review and restart it manually if needed.\n' "$target"
             return 0
         fi
@@ -783,7 +788,7 @@ cleanup() {
     if [[ -n $binary_stage ]]; then rm -f -- "$binary_stage"; fi
     if [[ -n $unit_stage ]]; then rm -f -- "$unit_stage"; fi
     if [[ -n $xray_stage ]]; then rm -f -- "$xray_stage"; fi
-    rm -f -- "$work/xray.zip" "$work/xray" "$work/SHA256SUMS" "$work/archive" "$work/proxywatch" "$work/proxywatch.service" "$work/system.service" "$work/run" "$work/S95proxywatch"
+    rm -f -- "$work/xray.zip" "$work/xray" "$work/SHA256SUMS" "$work/archive" "$work/proxywatch" "$work/proxywatch.service" "$work/system.service" "$work/run" "$work/notify" "$work/S95proxywatch"
     rmdir -- "$work"
 }
 trap cleanup EXIT
@@ -825,6 +830,12 @@ regular_member "$archive_root/proxywatch" "$work/proxywatch"
 if [[ $platform == entware ]]; then
     regular_member "$archive_root/deploy/entware/S95proxywatch" "$work/S95proxywatch"
     regular_member "$archive_root/deploy/entware/run" "$work/run"
+    notify_member="$archive_root/deploy/entware/notify"
+    if tar -tzf "$work/archive" -- "$notify_member" >/dev/null 2>&1; then
+        regular_member "$notify_member" "$work/notify"
+    elif [[ ! $tag =~ ^v(0\.|1\.([0-9]|10|11)\.) ]]; then
+        fail "Missing archive member: $notify_member"
+    fi
 elif [[ $platform == linux ]]; then
     regular_member "$archive_root/deploy/proxywatch.service" "$work/proxywatch.service"
     system_member="$archive_root/deploy/system/proxywatch.service"
@@ -882,12 +893,14 @@ prepare_xray
 if [[ $platform == entware ]]; then
     install_entware_service
 elif [[ $platform == linux ]]; then
-    # Releases through 0.1.2 predate the user-unit receipt and share this exact fragment.
+    # Without a receipt accept only the exact shipped fragments. Include the
+    # early user unit, Type=simple and Type=notify before ExecStopPost.
     install_unit "$work/proxywatch.service" "$unit" /usr/local/lib/proxywatch/user-unit.sha256 \
-        3f3b0dc7552a938dad3e9a83e4b261f9146f2409f074ee3eaf8f4bd694567745
+        '3f3b0dc7552a938dad3e9a83e4b261f9146f2409f074ee3eaf8f4bd694567745 ee95ad0c7f23338144082a54eb72ac5176b3cb0768f1894598e3ad6139f35dfe 07d82d570b0c824028e05825982ed627cf130578facbc90e3eec3a4de7c8b27e'
     user_unit_changed=$installed_unit_changed
     user_unit_managed=$installed_unit_managed
-    install_unit "$work/system.service" "$system_unit" "$unit_receipt" ''
+    install_unit "$work/system.service" "$system_unit" "$unit_receipt" \
+        '63ef7fd8cda4dda82771de873530839b022e87a5a0248c55b94f69d8a0cf90ab 4aebfd70984619c780465bf77f5a08287ac823bab6049e2ea2799778f1545570'
     system_unit_new=$installed_unit_new
     system_unit_changed=$installed_unit_changed
     system_unit_managed=$installed_unit_managed

@@ -92,6 +92,23 @@ if tar -tzf "/release/$archive" "${archive%.tar.gz}/deploy/system/proxywatch.ser
 else
     test ! -e "$system_unit"
 fi
+# Reinstall a receipt-less stock unit, including the old Type=simple variant.
+if [[ $(printf '%s\n' 1.12.0 "${tag#v}" | sort -V | head -1) == 1.12.0 ]]; then
+    grep -Fxq 'ExecStopPost=/usr/local/bin/proxywatch intercept-cleanup' "$unit"
+    grep -Fxq 'ExecStopPost=/usr/local/bin/proxywatch --directory /root/.config/proxywatch intercept-cleanup' "$system_unit"
+    for legacy in notify simple; do
+        for file in "$unit" "$system_unit"; do
+            sed -i '/^ExecStopPost=/d' "$file"
+            if [[ $legacy == simple ]]; then
+                sed -i 's/Type=notify/Type=simple/;/^WatchdogSec=/d;/^TimeoutStartSec=/d' "$file"
+            fi
+        done
+        rm /usr/local/lib/proxywatch/{user,system}-unit.sha256
+        setup
+        tar -xOzf "/release/$archive" "${archive%.tar.gz}/deploy/proxywatch.service" | cmp - "$unit"
+        tar -xOzf "/release/$archive" "${archive%.tar.gz}/deploy/system/proxywatch.service" | cmp - "$system_unit"
+    done
+fi
 test ! -e /root/.config/proxywatch
 mkdir -p /root/.config/proxywatch
 cd /root/.config/proxywatch

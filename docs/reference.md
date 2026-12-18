@@ -26,7 +26,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
   "node_filter": {"include": [], "exclude": []},
   "balance": {"mode": "off", "max_nodes": 2},
   "fixed_node": null, "excluded_nodes": [], "drain_seconds": 600, "connection_pacing": null,
-  "tun": null, "direct_bypass": null, "node_bypass": {},
+  "tun": null, "intercept": null, "direct_bypass": null, "node_bypass": {},
   "allow_direct": false,
   "routing": {"default": "proxy", "direct": [], "proxy": [], "block": []},
   "services": [], "geo_dir": null, "geo_update": null,
@@ -65,7 +65,7 @@ This is the saved configuration for three explicit inputs, `instance_name`, `sub
 
 You can change routing, services, node pins and exclusions, subscription sources, check URLs and intervals, `volume_check`, backoff, connection pacing, notifications and webhooks while running. A service can change `allow_direct_bypass` when the exit is already configured.
 
-**Restart required** for changes to `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `clash_api`, `tun`, `geo_dir`, `geo_update`, `direct_bypass` or `xray_binary`. See the [CLI example](automation.md) for handling a rejected reload. Adding, removing or changing a dedicated port or renaming its service requires a restart. The `fields` array in a `restart_required` response includes `services`. Reordering services with unchanged port assignments works with `reload`.
+**Restart required** for changes to `listen_address`, `http_port`, `socks_port`, `mixed_port`, `proxy_auth`, `udp`, `api`, `metrics_listen`, `clash_api`, `tun`, `intercept`, `geo_dir`, `geo_update`, `direct_bypass` or `xray_binary`. See the [CLI example](automation.md) for handling a rejected reload. Adding, removing or changing a dedicated port or renaming its service requires a restart. The `fields` array in a `restart_required` response includes `services`. Reordering services with unchanged port assignments works with `reload`.
 
 ## WireGuard
 
@@ -83,7 +83,7 @@ The CLI reads the latest saved snapshot even when the daemon is offline. If the 
 ```json
 {
   "schema_version": 1, "configured": false, "paused": false,
-  "main_direct": false, "telegram_control": "disabled",
+  "main_direct": false, "intercept": {"state":"disabled"}, "telegram_control": "disabled",
   "status": "unknown", "updated_at": 0, "active_is_preferred": null,
   "services": [], "active_sessions": [], "failure_stage": [], "internet": null, "node_traffic": [],
   "nodes_total": 0, "nodes_available": 0, "pending_notifications": 0,

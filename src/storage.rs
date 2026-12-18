@@ -223,6 +223,7 @@ pub struct Settings {
     pub udp: bool,
     pub sniffing: bool,
     pub engine_mode: EngineMode,
+    pub intercept: Option<crate::intercept::Intercept>,
     pub tun: Option<crate::tun::Tun>,
     pub direct_bypass: Option<crate::routing::DirectBypass>,
     pub allow_direct: bool,
@@ -290,6 +291,7 @@ impl Default for Settings {
             udp: false,
             sniffing: false,
             engine_mode: EngineMode::default(),
+            intercept: None,
             tun: None,
             direct_bypass: None,
             allow_direct: false,
@@ -368,6 +370,9 @@ impl Settings {
         self.validate()?;
         // Keep older configurations readable so conflicting pins can be corrected.
         crate::routing::validate_pins(self)?;
+        if let Some(config) = &self.intercept {
+            config.preflight()?;
+        }
         crate::subscription::device::validate_for_save(self)?;
         if let Some(telegram) = &self.telegram {
             Telegram::validate_token(&telegram.token)?;
@@ -495,6 +500,9 @@ impl Settings {
             );
         }
         validate_ports(self.ports())?;
+        if let Some(config) = &self.intercept {
+            config.validate(self)?;
+        }
         if let Some(tun) = &self.tun {
             tun.validate()?;
         }
@@ -645,6 +653,7 @@ pub enum TelegramControl {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    pub intercept: crate::intercept::Status,
     pub telegram_control: TelegramControl,
     // Bot ID digest, last update seen and snapshot time. No message contents.
     #[serde(skip_serializing_if = "Option::is_none")]

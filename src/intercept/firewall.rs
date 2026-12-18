@@ -1,0 +1,553 @@
+//! The per-installation chain is the ownership token. Build it together with
+//! the reserved chain in one restore transaction, before attaching any traffic.
+use super::{Intercept, Scope};
+use anyhow::{Context, Result, bail, ensure};
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::Write,
+    net::IpAddr,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+const CHAIN: &str = "PW_INTERCEPT";
+const TABLE: &str = "192";
+const PRIORITY: &str = "19191";
+const JOURNAL: &str = "intercept-owner.json";
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+enum Family {
+    V4,
+    V6,
+}
+
+impl Family {
+    fn tool(self) -> &'static str {
+        match self {
+            Self::V4 => "iptables",
+            Self::V6 => "ip6tables",
+        }
+    }
+
+    fn flag(self) -> &'static str {
+        match self {
+            Self::V4 => "-4",
+            Self::V6 => "-6",
+        }
+    }
+
+    fn accepts(self, ip: IpAddr) -> bool {
+        matches!(self, Self::V4) == ip.is_ipv4()
+    }
+
+    fn ip(self, args: &str) -> Result<String> {
+        run("ip", &format!("{} {args}", self.flag()), None)
+    }
+
+    fn show(self, chain: &str) -> Result<String> {
+        run(self.tool(), &format!("-t mangle -S {chain}"), None)
+    }
+
+    fn restore(self, rules: &str, test: bool) -> Result<()> {
+        let flags = if test {
+            "--noflush --test"
+        } else {
+            "--noflush"
+        };
+        run(&format!("{}-restore", self.tool()), flags, Some(rules)).map(drop)
+    }
+
+    fn table(self) -> Result<String> {
+        self.ip(&format!("route show table {TABLE}"))
+    }
+}
+
+fn run(tool: &str, args: &str, input: Option<&str>) -> Result<String> {
+    let mut child = Command::new(tool)
+        .args(args.split_ascii_whitespace())
+        .env("LC_ALL", "C")
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot start {tool}"))?;
+    let write = input
+        .zip(child.stdin.take())
+        .map(|(data, mut pipe)| pipe.write_all(data.as_bytes()));
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        if tool == "ip"
+            && args.contains("route show table")
+            && message.contains("FIB table does not exist")
+        {
+            return Ok(String::new());
+        }
+        bail!("{tool} {args} failed: {}", message.trim());
+    }
+    write.transpose()?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn interface(name: &str) -> Result<()> {
+    ensure!(
+        (1..=15).contains(&name.len())
+            && !name.starts_with('-')
+            && name != "lo"
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')),
+        "invalid LAN interface"
+    );
+    Ok(())
+}
+
+fn net(value: &str) -> Result<IpNet> {
+    Ok(if value.contains('/') {
+        value.parse::<IpNet>()?.trunc()
+    } else {
+        IpNet::from(value.parse::<IpAddr>()?)
+    })
+}
+
+#[derive(Default)]
+struct Lan {
+    local: BTreeSet<IpNet>,
+    sources: BTreeSet<IpNet>,
+}
+
+impl Lan {
+    fn read(cfg: &Intercept, addresses: &str) -> Result<Self> {
+        interface(&cfg.interface)?;
+        let mut lan = Self::default();
+        for source in &cfg.sources {
+            lan.sources.insert(net(source)?);
+        }
+        let mut found = false;
+        let mut on_lan = false;
+        for line in addresses.lines() {
+            let mut fields = line.split_ascii_whitespace();
+            let Some(key) = fields.next() else { continue };
+            if key.trim_end_matches(':').parse::<u32>().is_ok() {
+                let device = fields.next().unwrap_or_default().trim_end_matches(':');
+                on_lan = device.split('@').next() == Some(&cfg.interface);
+                found |= on_lan;
+            } else if matches!(key, "inet" | "inet6") {
+                // Point-to-point uplinks can print a bare address before "peer".
+                let value = fields.next().context("missing interface address")?;
+                let cidr = if value.contains('/') {
+                    value.parse::<IpNet>()?
+                } else {
+                    net(value)?
+                };
+                if on_lan && key == "inet6" && line.contains("scope global") {
+                    ensure!(
+                        lan.serves(Family::V6),
+                        "the LAN has IPv6 but no IPv6 source is configured"
+                    );
+                }
+                lan.local.insert(if on_lan {
+                    cidr.trunc()
+                } else {
+                    IpNet::from(cidr.addr())
+                });
+            }
+        }
+        ensure!(found, "LAN interface does not exist");
+        Ok(lan)
+    }
+
+    fn serves(&self, family: Family) -> bool {
+        self.sources.is_empty() || self.sources.iter().any(|n| family.accepts(n.addr()))
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Owner {
+    interface: String,
+    marker: u32,
+    families: Vec<Family>,
+}
+
+impl Owner {
+    fn name(&self) -> String {
+        format!("PW_IN_{:08x}", self.marker)
+    }
+
+    fn mark(&self) -> String {
+        format!("0x{:x}", self.marker)
+    }
+
+    fn plan(
+        &self,
+        family: Family,
+        lan: &Lan,
+        config: &Intercept,
+        networks: &[String],
+        ports: [u16; 3],
+    ) -> Result<String> {
+        use std::fmt::Write;
+        let entry = self.name();
+        let mut rules = format!("*mangle\n-N {entry}\n-N {CHAIN}\n");
+        if lan.sources.is_empty() {
+            writeln!(rules, "-A {entry} -j {CHAIN}")?;
+        } else {
+            for source in lan.sources.iter().filter(|n| family.accepts(n.addr())) {
+                writeln!(rules, "-A {entry} -s {source} -j {CHAIN}")?;
+            }
+        }
+        let (host, fake) = match family {
+            Family::V4 => ("127.0.0.1", "198.18.0.0/15"),
+            Family::V6 => ("::1", "fc00::/18"),
+        };
+        let target = |proto: &str, filter: &str, port: u16| {
+            format!(
+                "-A {CHAIN} -p {proto} {filter} -j TPROXY --on-ip {host} --on-port {port} --tproxy-mark {}/0xffffffff\n",
+                self.mark()
+            )
+        };
+        let intercept = |rules: &mut String, filter: &str| {
+            rules.push_str(&target("tcp", filter, ports[0]));
+            if config.udp {
+                rules.push_str(&target("udp", filter, ports[1]));
+            }
+        };
+        let selected = config.scope == Scope::Selected;
+        if selected {
+            // LAN DNS includes the gateway's own resolver, even in TCP-only mode.
+            for protocol in ["tcp", "udp"] {
+                rules.push_str(&target(protocol, "--dport 53", ports[2]));
+            }
+        }
+        for local in lan.local.iter().filter(|n| family.accepts(n.addr())) {
+            writeln!(rules, "-A {CHAIN} -d {local} -j RETURN")?;
+        }
+        // The synthetic IPv6 pool lies inside fc00::/7.
+        if selected {
+            intercept(&mut rules, &format!("-d {fake}"));
+        }
+        for private in crate::routing::PRIVATE_NETWORKS {
+            if family.accepts(net(private)?.addr()) {
+                writeln!(rules, "-A {CHAIN} -d {private} -j RETURN")?;
+            }
+        }
+        if selected {
+            for network in networks {
+                let network = net(network)?;
+                if family.accepts(network.addr()) {
+                    intercept(&mut rules, &format!("-d {network}"));
+                }
+            }
+        } else {
+            intercept(&mut rules, "");
+        }
+        rules.push_str("COMMIT\n");
+        Ok(rules)
+    }
+}
+
+fn pair(line: &str, key: &str, value: &str) -> bool {
+    line.split_ascii_whitespace()
+        .zip(line.split_ascii_whitespace().skip(1))
+        .any(|(k, v)| k == key && v == value)
+}
+
+fn reserved(line: &str) -> bool {
+    line.split_once(':')
+        .is_some_and(|(pref, _)| pref.trim() == PRIORITY)
+        || pair(line, "lookup", TABLE)
+        || pair(line, "table", TABLE)
+}
+
+fn chain(family: Family, name: &str) -> Result<Option<String>> {
+    match family.show(name) {
+        Ok(text) => Ok(Some(text)),
+        Err(e)
+            if e.to_string().contains("No chain/target/match by that name")
+                || e.to_string().contains("does not exist")
+                || e.to_string().contains("No such file or directory") =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+impl Owner {
+    fn policy(&self) -> String {
+        format!("pref {PRIORITY} fwmark {} lookup {TABLE}", self.mark())
+    }
+
+    fn route(&self) -> String {
+        format!("local default dev lo table {TABLE} metric {}", self.marker)
+    }
+
+    fn owns_rule(&self, line: &str) -> bool {
+        line.split_once(':')
+            .is_some_and(|(pref, _)| pref.trim() == PRIORITY)
+            && (pair(line, "lookup", TABLE) || pair(line, "table", TABLE))
+            && (pair(line, "fwmark", &self.mark())
+                || pair(line, "fwmark", &format!("{}/0xffffffff", self.mark())))
+    }
+
+    fn owns_route(&self, line: &str) -> bool {
+        ["default", "0.0.0.0/0", "::/0"]
+            .iter()
+            .any(|dest| pair(line, "local", dest))
+            && pair(line, "dev", "lo")
+            && pair(line, "metric", &self.marker.to_string())
+    }
+
+    fn jump(&self) -> String {
+        format!("PREROUTING -i {} -j {}", self.interface, self.name())
+    }
+
+    fn check(&self, family: Family) -> Result<()> {
+        let rules = family.ip("rule show")?;
+        let table = family.table()?;
+        ensure!(
+            rules.lines().filter(|l| reserved(l)).count() == 1
+                && rules.lines().any(|l| self.owns_rule(l))
+                && table.lines().any(|l| self.owns_route(l)),
+            "missing policy route"
+        );
+        let jump = format!("-A {}", self.jump());
+        ensure!(
+            family
+                .show("PREROUTING")?
+                .lines()
+                .filter(|l| *l == jump)
+                .count()
+                == 1
+                && pair(&family.show(&self.name())?, "-j", CHAIN)
+                && pair(&family.show(CHAIN)?, "-j", "TPROXY"),
+            "missing intercept chain"
+        );
+        Ok(())
+    }
+
+    fn remove(&self, family: Family) -> Result<()> {
+        // The record is written before the first side effect. An interrupted
+        // install may own neither stack, only the chains, or a complete setup.
+        let jump = format!("-A {}", self.jump());
+        // Router extensions can break listing while deletion by exact spec
+        // still works. Never leave a live jump just because inspection failed.
+        let count = match family.show("PREROUTING") {
+            Ok(list) => list.lines().filter(|l| *l == jump).count(),
+            Err(_) => 1,
+        };
+        for _ in 0..count {
+            run(
+                family.tool(),
+                &format!("-t mangle -D {}", self.jump()),
+                None,
+            )?;
+        }
+        let entry = self.name();
+        if let Some(dispatch) = chain(family, &entry)? {
+            let mut undo = format!("*mangle\n-F {entry}\n-X {entry}\n");
+            if pair(&dispatch, "-j", CHAIN) && chain(family, CHAIN)?.is_some() {
+                undo.push_str(&format!("-F {CHAIN}\n-X {CHAIN}\n"));
+            }
+            undo.push_str("COMMIT\n");
+            family.restore(&undo, false)?;
+        }
+        for _ in family
+            .ip("rule show")?
+            .lines()
+            .filter(|l| self.owns_rule(l))
+        {
+            family.ip(&format!("rule del {}", self.policy()))?;
+        }
+        if family.table()?.lines().any(|l| self.owns_route(l)) {
+            family.ip(&format!("route del {}", self.route()))?;
+        }
+        Ok(())
+    }
+
+    fn available(&self) -> Result<()> {
+        for &family in &self.families {
+            ensure!(
+                !family.ip("rule show")?.lines().any(reserved)
+                    && family.table()?.trim().is_empty()
+                    && chain(family, CHAIN)?.is_none()
+                    && chain(family, &self.name())?.is_none(),
+                "intercept chain, route table or priority is occupied"
+            );
+        }
+        Ok(())
+    }
+
+    fn activate(
+        &self,
+        lan: &Lan,
+        config: &Intercept,
+        networks: &[String],
+        ports: [u16; 3],
+    ) -> Result<()> {
+        for &family in &self.families {
+            family.restore(&self.plan(family, lan, config, networks, ports)?, false)?;
+            family.ip(&format!("route add {}", self.route()))?;
+            family.ip(&format!("rule add {}", self.policy()))?;
+        }
+        for &family in &self.families {
+            run(
+                family.tool(),
+                &format!("-t mangle -I {}", self.jump()),
+                None,
+            )?;
+            self.check(family)?;
+        }
+        Ok(())
+    }
+}
+
+fn preflight(config: &Intercept) -> Result<Lan> {
+    ensure!(
+        crate::network::can_administer_network(),
+        "CAP_NET_ADMIN is required"
+    );
+    let addresses = run("ip", "addr show", None)?;
+    let lan = Lan::read(config, &addresses)?;
+    let probe = Owner {
+        interface: config.interface.clone(),
+        marker: 1,
+        families: vec![],
+    };
+    for family in [Family::V4, Family::V6] {
+        family.show("PREROUTING")?;
+        family.ip("rule show")?;
+        // Check both front ends without touching an existing installation.
+        let rules = probe
+            .plan(family, &lan, config, &[], [1, 2, 3])?
+            .replace(CHAIN, "PW_TEST_INTERCEPT");
+        family.restore(&rules, true)?;
+    }
+    Ok(lan)
+}
+
+pub(super) fn require_free(config: &Intercept) -> Result<()> {
+    let lan = preflight(config)?;
+    Owner {
+        interface: config.interface.clone(),
+        marker: 0x4000_0000,
+        families: [Family::V4, Family::V6]
+            .into_iter()
+            .filter(|f| lan.serves(*f))
+            .collect(),
+    }
+    .available()
+}
+
+pub(super) fn validate(config: &Intercept) -> Result<()> {
+    preflight(config).map(drop)
+}
+
+fn load(directory: &Path) -> Result<Option<Owner>> {
+    let data = match fs::read(directory.join(JOURNAL)) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let owner: Owner = serde_json::from_slice(&data)?;
+    interface(&owner.interface)?;
+    ensure!(
+        !owner.families.is_empty() && (0x4000_0000..0x6000_0000).contains(&owner.marker),
+        "invalid intercept ownership record"
+    );
+    Ok(Some(owner))
+}
+
+pub(super) fn healthy(directory: &Path) -> bool {
+    load(directory).is_ok_and(|saved| {
+        saved.is_some_and(|owner| {
+            owner
+                .families
+                .iter()
+                .all(|&family| owner.check(family).is_ok())
+        })
+    })
+}
+
+fn remove(directory: &Path) -> Result<()> {
+    let Some(owner) = load(directory)? else {
+        return Ok(());
+    };
+    let mut result = Ok(());
+    for &family in &owner.families {
+        // A failure in one stack must never prevent detaching the other.
+        if let Err(error) = owner.remove(family) {
+            result = Err(error);
+        }
+    }
+    result?;
+    fs::remove_file(directory.join(JOURNAL))?;
+    Ok(())
+}
+
+fn lock(directory: &Path) -> Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("intercept.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
+pub(super) fn cleanup(directory: &Path) -> Result<()> {
+    if !directory.join(JOURNAL).try_exists()? {
+        return Ok(());
+    }
+    let _lock = lock(directory)?;
+    remove(directory)
+}
+
+pub(super) fn install(
+    config: &Intercept,
+    networks: &[String],
+    ports: [u16; 3],
+    directory: &Path,
+) -> Result<()> {
+    let _lock = lock(directory)?;
+    remove(directory)?;
+    ensure!(
+        ports[0] != 0
+            && (!config.udp || ports[1] != 0)
+            && (config.scope != Scope::Selected || ports[2] != 0),
+        "invalid intercept port"
+    );
+    let lan = preflight(config)?;
+    let bytes = ring::rand::generate::<[u8; 4]>(&ring::rand::SystemRandom::new())
+        .map_err(|_| anyhow::anyhow!("missing firewall entropy"))?
+        .expose();
+    let owner = Owner {
+        interface: config.interface.clone(),
+        marker: (u32::from_be_bytes(bytes) & 0x1fff_ffff) | 0x4000_0000,
+        families: [Family::V4, Family::V6]
+            .into_iter()
+            .filter(|&f| lan.serves(f))
+            .collect(),
+    };
+    owner.available()?;
+    let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(&mut tmp, &owner)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(directory.join(JOURNAL))?;
+    if let Err(error) = owner.activate(&lan, config, networks, ports) {
+        remove(directory).context("intercept rollback failed")?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/intercept_firewall.rs"]
+mod tests;

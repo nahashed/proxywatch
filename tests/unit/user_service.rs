@@ -231,18 +231,31 @@ UnitFileState=enabled
 
 #[test]
 fn accepts_unmodified_legacy_units_after_a_binary_only_upgrade() -> std::io::Result<()> {
-    let fixture = Fixture::new()?;
-    for fragment in [&fixture.user, &fixture.system] {
-        let current = fs::read_to_string(fragment)?;
-        let legacy = current.replace(
-            "Type=notify\nTimeoutStartSec=10min\nWatchdogSec=20min",
-            "Type=simple",
-        );
-        assert_ne!(legacy, current);
-        fs::write(fragment, legacy)?;
+    for simple in [false, true] {
+        let fixture = Fixture::new()?;
+        for fragment in [&fixture.user, &fixture.system] {
+            let current = fs::read_to_string(fragment)?;
+            let cleanup = if fragment == &fixture.system {
+                "ExecStopPost=/usr/local/bin/proxywatch --directory /root/.config/proxywatch intercept-cleanup\n"
+            } else {
+                "ExecStopPost=/usr/local/bin/proxywatch intercept-cleanup\n"
+            };
+            assert_eq!(current.matches(cleanup).count(), 1);
+            let mut legacy = current.replace(cleanup, "");
+            if simple {
+                legacy = legacy.replace(
+                    "Type=notify\nTimeoutStartSec=10min\nWatchdogSec=20min",
+                    "Type=simple",
+                );
+            }
+            fs::write(fragment, legacy)?;
+        }
+        assert_eq!(fixture.discover(true).unwrap().scope(), Scope::System);
+        let _bus = fixture.manager()?;
+        assert_eq!(fixture.discover(true).unwrap().scope(), Scope::User);
+        let edited = fs::read_to_string(&fixture.user)? + "ExecStopPost=/bin/true\n";
+        fs::write(&fixture.user, edited)?;
+        assert!(fixture.discover(false).is_none());
     }
-    assert_eq!(fixture.discover(true).unwrap().scope(), Scope::System);
-    let _bus = fixture.manager()?;
-    assert_eq!(fixture.discover(true).unwrap().scope(), Scope::User);
     Ok(())
 }

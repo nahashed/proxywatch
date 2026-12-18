@@ -61,6 +61,7 @@ jobs:
               unzip -oq xray.zip xray
               chmod +x xray
               ./xray version | grep -F "Xray $version "
+              if [[ $RUNNER_OS == Linux && $RUNNER_ARCH == X64 ]]; then cp xray "xray-$version"; fi
             )
             export PROXYWATCH_TEST_XRAY="$RUNNER_TEMP/xray"
             for manifest in Cargo.toml tools/Cargo.toml; do
@@ -82,7 +83,7 @@ jobs:
         run: |
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get update
-          sudo apt-get install -y musl-tools
+          sudo apt-get install -y musl-tools dnsmasq-base dnsutils iproute2 iptables jq socat
           deploy/build-linux.sh
           # Stage just the two files consumed by the offline service test.
           name=proxywatch-ci-linux-x86_64
@@ -95,3 +96,10 @@ jobs:
           )
           config=$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")
           DOCKER_CONFIG="$config" tests/openwrt.sh "$RUNNER_TEMP/$name.tar.gz" "$RUNNER_TEMP/xray"
+      - name: Test dual-stack gateway interception and service cleanup
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 5
+        run: |
+          for version in 26.7.28 26.11.9; do
+            sudo tests/intercept-linux.sh target/x86_64-unknown-linux-musl/release/proxywatch "$RUNNER_TEMP/xray-$version"
+          done

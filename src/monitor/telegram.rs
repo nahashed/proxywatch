@@ -831,6 +831,9 @@ fn status_panel(
         w.of,
         state.nodes.len()
     );
+    if settings.intercept.is_some() {
+        text.push_str(&format!("\n{}", state.intercept.label(w)));
+    }
     if state.internet == Some(false) {
         text.push_str(&format!("\n{}", w.internet_down));
     }

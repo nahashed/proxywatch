@@ -1766,6 +1766,14 @@ impl Interface {
             }
         }
         self.line(overview::telegram_control(self.language, state, running))?;
+        if settings.intercept.is_some() {
+            self.line(
+                state
+                    .intercept
+                    .snapshot(running)
+                    .label(crate::alert_text::alerts(self.language)),
+            )?;
+        }
         if state.updated_at == 0 {
             self.line(tui!(self.language, no_state))?;
             return Ok(());

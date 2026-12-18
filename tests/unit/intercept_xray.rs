@@ -1,0 +1,141 @@
+use super::*;
+use crate::intercept::{Intercept, PORTS, Scope};
+use serde_json::Value;
+
+fn gateway(scope: Scope, udp: bool) -> Intercept {
+    Intercept {
+        interface: "lan0".into(),
+        sources: vec![],
+        scope,
+        udp,
+        dns: Some("192.0.2.53".parse().unwrap()),
+        min_available_mib: None,
+    }
+}
+
+fn config(settings: &Settings) -> Result<Value> {
+    let mut plan = Plan::prepare(settings, &[node("A", 4567)], &Registry::new())?;
+    let (_, config) = plan.configure(settings, "/unused")?;
+    if let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") {
+        let root = tempfile::tempdir()?;
+        let paths = Paths::resolve(Some(root.path().to_owned()))?;
+        Api::new(&paths, &binary)?.check(&config)?;
+    }
+    Ok(config)
+}
+
+fn find(config: &Value, tag: &str) -> Value {
+    config["inbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["tag"] == tag)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn selected_recovers_routed_names_and_uses_the_shared_selectors() -> Result<()> {
+    let mut settings: Settings = serde_json::from_value(json!({
+        "routing":{"default":"direct","block":["domain:blocked.test","port:25"],
+            "proxy":["full:proxied.test","192.0.2.1/32"], "direct":["domain:plain.test"]},
+        "services":[
+            {"name":"service","own_route":true,"allow_direct":true,"domains":["full:service.test","2001:db8::/48"],
+             "check_url":"https://service.test","interval_seconds":60},
+            {"name":"probe","domains":["full:probe.test"],"check_url":"https://probe.test","interval_seconds":60}
+        ]
+    }))?;
+    settings.intercept = Some(gateway(Scope::Selected, true));
+    let config = config(&settings)?;
+    let dns = &config["dns"];
+    assert_eq!(
+        dns["servers"][0],
+        json!({
+            "address":"fakedns", "domains":["domain:blocked.test","full:service.test","full:proxied.test"], "skipFallback":true
+        })
+    );
+    assert_ne!(dns["disableFallbackIfMatch"], true);
+    assert_eq!(dns["servers"][1]["address"], "192.0.2.53");
+    assert_eq!(config["fakedns"][0]["ipPool"], "198.18.0.0/15");
+    assert_eq!(config["fakedns"][1]["ipPool"], "fc00::/18");
+    let rules = config["routing"]["rules"].as_array().unwrap();
+    assert_eq!(
+        rules[0]["inboundTag"],
+        json!(["gateway4-dns", "gateway6-dns"])
+    );
+    assert_eq!(rules[0]["outboundTag"], "gateway-dns");
+    assert_eq!(rules[1]["inboundTag"][0], dns["tag"]);
+    assert_eq!(rules[1]["outboundTag"], "gateway-upstream");
+    for (family, address) in [("4", "127.0.0.1"), ("6", "::1")] {
+        let dns = find(&config, &format!("gateway{family}-dns"));
+        assert_eq!(dns["settings"]["network"], "tcp,udp");
+        assert_eq!(dns["port"], PORTS[2]);
+        for (protocol, port) in [("tcp", PORTS[0]), ("udp", PORTS[1])] {
+            let tag = format!("gateway{family}-{protocol}");
+            let entry = find(&config, &tag);
+            assert_eq!(entry["listen"], address);
+            assert_eq!(entry["port"], port);
+            assert_eq!(entry["streamSettings"]["sockopt"]["tproxy"], "tproxy");
+            assert_eq!(entry["streamSettings"]["sockopt"]["v6only"], family == "6");
+            assert_eq!(entry["settings"]["followRedirect"], true);
+            assert_eq!(entry["sniffing"]["destOverride"], json!(["fakedns"]));
+            assert_ne!(entry["sniffing"]["routeOnly"], true);
+            let targets = rules
+                .iter()
+                .filter(|rule| rule["inboundTag"].as_array().unwrap().contains(&json!(tag)))
+                .map(|rule| {
+                    rule["balancerTag"]
+                        .as_str()
+                        .or_else(|| rule["outboundTag"].as_str())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                targets,
+                [
+                    "block", "block", "svc-0", "svc-0", "main", "main", "direct", "direct"
+                ]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn all_sniffs_for_routing_only_and_does_not_replace_dns() -> Result<()> {
+    let settings = Settings {
+        intercept: Some(gateway(Scope::All, true)),
+        ..Settings::default()
+    };
+    let config = config(&settings)?;
+    assert!(config.get("dns").is_none() && config.get("fakedns").is_none());
+    for family in ["4", "6"] {
+        for (network, protocols) in [("tcp", json!(["http", "tls"])), ("udp", json!(["quic"]))] {
+            let entry = find(&config, &format!("gateway{family}-{network}"));
+            assert_eq!(entry["sniffing"]["destOverride"], protocols);
+            assert_eq!(entry["sniffing"]["routeOnly"], true);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_without_domains_uses_the_system_resolver_and_honors_tcp_only() -> Result<()> {
+    let mut intercept = gateway(Scope::Selected, false);
+    intercept.dns = None;
+    let mut settings = Settings {
+        intercept: Some(intercept),
+        ..Settings::default()
+    };
+    settings.routing.default = crate::routing::DefaultRoute::Direct;
+    let config = config(&settings)?;
+    assert_eq!(config["dns"]["servers"], json!(["localhost"]));
+    assert!(
+        config["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["settings"]["network"] != "udp")
+    );
+    Ok(())
+}

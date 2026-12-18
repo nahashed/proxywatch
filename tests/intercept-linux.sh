@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# A dual-stack LAN, its gateway and a test Internet. No veth end, address,
+# firewall rule or route is created in the host network namespace.
+set -euo pipefail
+[[ $# == 2 && -x $1 && -x $2 && $EUID == 0 && -d /run/systemd/system ]] || {
+    echo 'Usage on Linux with systemd: sudo tests/intercept-linux.sh PROXYWATCH XRAY' >&2
+    exit 2
+}
+pw=$(realpath "$1")
+xray=$(realpath "$2")
+service=$(dirname "$0")/../deploy/system/proxywatch.service
+for tool in ip iptables-save ip6tables-save systemd-run socat dnsmasq dig curl jq; do
+    command -v "$tool" >/dev/null
+done
+# Exercise the shipped post-stop command with private test paths. Disable
+# automatic restart to inspect the network before starting the next instance.
+post=$(sed -n 's/^ExecStopPost=-*//p' "$service")
+[[ $post == '/usr/local/bin/proxywatch --directory /root/.config/proxywatch intercept-cleanup' ]]
+dir=$(mktemp -d /tmp/pwlab.XXXXXXXX)
+post=${post/\/usr\/local\/bin\/proxywatch/$pw}
+post=${post/\/root\/.config\/proxywatch/$dir/config}
+id=${dir##*/}
+client=$id-client
+gateway=$id-gateway
+outside=$id-outside
+unit=$id.service
+spaces=()
+cleanup() {
+    local rc=$? ns
+    trap - EXIT
+    set +e
+    if (( rc )); then
+        journalctl --no-pager -u "$unit" -n 30
+        for log in "$dir"/*.log; do [[ ! -f $log ]] || tail -20 "$log"; done
+    fi
+    systemctl stop "$unit" 2>/dev/null
+    for ns in "${spaces[@]}"; do
+        ip netns pids "$ns" | xargs -r kill -KILL 2>/dev/null
+        ip netns del "$ns"
+    done
+    rm -rf "$dir"
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+for ns in "$client" "$gateway" "$outside"; do
+    ip netns add "$ns"
+    spaces+=("$ns")
+    ip -n "$ns" link set lo up
+done
+lan() { ip netns exec "$client" "$@"; }
+gw() { ip netns exec "$gateway" "$@"; }
+external() { ip netns exec "$outside" "$@"; }
+cli() { gw "$pw" --directory "$dir/config" "$@"; }
+ip link add lan0 netns "$gateway" type veth peer name eth0 netns "$client"
+ip link add wan0 netns "$gateway" type veth peer name eth0 netns "$outside"
+address() {
+    ip -n "$1" link set "$2" up
+    ip -n "$1" addr add "$3/24" dev "$2"
+    ip -n "$1" -6 addr add "$4/64" dev "$2" nodad
+}
+# Use globally scoped destinations inside the isolated lab. Reserved test
+# ranges would exercise the gateway's bypass list instead of interception.
+address "$client" eth0 10.75.0.2 fd75::2
+address "$gateway" lan0 10.75.0.1 fd75::1
+address "$gateway" wan0 9.9.9.1 2606:4700::1
+address "$outside" eth0 9.9.9.2 2606:4700::2
+# The private test link allows plain VLESS without opening it on a public address.
+ip -n "$gateway" addr add 10.76.0.1/24 dev wan0
+ip -n "$outside" addr add 10.76.0.2/24 dev eth0
+ip -n "$client" route add default via 10.75.0.1
+ip -n "$client" -6 route add default via fd75::1
+ip -n "$outside" route add 10.75.0.0/24 via 9.9.9.1
+ip -n "$outside" -6 route add fd75::/64 via 2606:4700::1
+gw sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+
+cat >"$dir/http" <<'SCRIPT'
+#!/bin/sh
+cr=$(printf '\r')
+while IFS= read -r header && [ "$header" != "$cr" ]; do :; done
+printf 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s' "${#SOCAT_PEERADDR}" "$SOCAT_PEERADDR"
+SCRIPT
+cat >"$dir/udp" <<'SCRIPT'
+#!/bin/sh
+read -r request
+printf '%s\n' "$SOCAT_PEERADDR"
+SCRIPT
+chmod +x "$dir/http" "$dir/udp"
+external socat TCP4-LISTEN:8080,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
+external socat TCP6-LISTEN:8080,ipv6only=1,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
+external socat UDP4-RECVFROM:8081,reuseaddr,fork "EXEC:/bin/sh $dir/udp" &
+external socat UDP6-RECVFROM:8081,ipv6only=1,reuseaddr,fork "EXEC:/bin/sh $dir/udp" &
+external dnsmasq --no-daemon --conf-file=/dev/null --no-resolv --no-hosts \
+    --address=/test/9.9.9.2 --address=/test/2606:4700::2 >"$dir/dns.log" 2>&1 &
+uuid=$("$xray" uuid)
+# Only a VLESS request carrying the recovered name can originate from
+# 127.0.0.2. Other node traffic, including probes, uses 127.0.0.1.
+cat >"$dir/edge.json" <<JSON
+{
+  "inbounds":[{"listen":"10.76.0.2","port":18081,"protocol":"vless",
+    "settings":{"clients":[{"id":"$uuid"}],"decryption":"none"}}],
+  "outbounds":[
+    {"tag":"probe","protocol":"freedom","settings":{"redirect":"127.0.0.1:8080","finalRules":[{"action":"allow","ip":["127.0.0.0/8"]}]}},
+    {"tag":"named","protocol":"freedom","sendThrough":"127.0.0.2","settings":{"redirect":"127.0.0.1:8080","finalRules":[{"action":"allow","ip":["127.0.0.0/8"]}]}}
+  ],
+  "routing":{"rules":[{"type":"field","domain":["full:proxied.test"],"outboundTag":"named"}]}
+}
+JSON
+external "$xray" run -c "$dir/edge.json" >"$dir/edge.log" 2>&1 &
+expect() {
+    local received=$2
+    # socat may print the IPv6 peer in brackets with all eight groups.
+    if [[ $received == *:* ]]; then
+        received=$(gw ip -6 route get "${received//[\[\]]/}" | awk 'NR==1 {print ($1=="local" ? $2 : $1)}')
+    fi
+    [[ $1 == "$received" ]] || { echo "Expected $1, got $2" >&2; exit 1; }
+}
+http() {
+    local addr=$1
+    [[ $addr != *:* ]] || addr=[$addr]
+    lan curl -gfsS --noproxy '*' --max-time 4 -H "Host: $2" "http://$addr:8080/"
+}
+udp() {
+    printf 'ping\n' | lan socat -T 4 -t 0.5 - "$1"
+}
+blocked() {
+    if http "$1" blocked.test >"$dir/blocked" 2>/dev/null; then
+        echo "Blocked request reached $(cat "$dir/blocked")" >&2
+        exit 1
+    fi
+}
+resolve() {
+    lan dig +time=2 +tries=1 +short "@$1" "$2" "$3"
+}
+direct() {
+    expect 10.75.0.2 "$(http 9.9.9.2 blocked.test)"
+    expect fd75::2 "$(http 2606:4700::2 blocked.test)"
+    expect 10.75.0.2 "$(udp UDP4:9.9.9.2:8081)"
+    expect fd75::2 "$(udp 'UDP6:[2606:4700::2]:8081')"
+    expect 9.9.9.2 "$(resolve 9.9.9.2 proxied.test A)"
+    expect 2606:4700::2 "$(resolve 2606:4700::2 proxied.test AAAA)"
+}
+selected() {
+    local resolver=$1 type=$2 real=$3 peer=$4 proxied denied
+    proxied=$(resolve "$resolver" proxied.test "$type")
+    denied=$(resolve "$resolver" blocked.test "$type")
+    for fake in "$proxied" "$denied"; do
+        case "$type:$fake" in
+            A:198.1[89].*|AAAA:fc00::*) ;;
+            *) echo "Expected a synthetic $type address, got $fake" >&2; exit 1 ;;
+        esac
+    done
+    [[ $proxied != "$denied" ]]
+    # Do not reveal the domain in Host. Xray has to recover it from FakeDNS.
+    expect 127.0.0.2 "$(http "$proxied" unrelated.test)"
+    blocked "$denied"
+    expect "$real" "$(resolve "$resolver" ordinary.test "$type")"
+    expect "$peer" "$(http "$real" ordinary.test)"
+}
+# Each installation gets a new ownership token. Compare the complete
+# topology and every rule, normalizing only that token and counters.
+rules() {
+    for command in iptables-save ip6tables-save; do
+        gw "$command" | awk '/^-A / || $2=="-" {print}' | sed -E 's/\[[0-9]+:[0-9]+\]/[]/g; s/PW_IN_[[:xdigit:]]{8}/PW_IN_ID/g; s/0x[45][[:xdigit:]]{7}/MARK/g'
+    done
+    for family in -4 -6; do
+        ip -n "$gateway" "$family" rule show | sed -E 's/0x[45][[:xdigit:]]{7}/MARK/g'
+        ip -n "$gateway" "$family" route show table all type local | awk '/ table [0-9]+ /' | sed -E 's/metric [0-9]+/metric MARK/'
+    done
+}
+start() {
+    systemd-run --quiet --collect --unit="$unit" --service-type=notify \
+        -p "NetworkNamespacePath=/run/netns/$gateway" -p "ExecStopPost=$post" \
+        "$pw" --directory "$dir/config" run
+    wait_for "${1:-active}"
+}
+wait_for() {
+    for _ in {1..100}; do
+        systemctl is-active --quiet "$unit"
+        if cli status --json >"$dir/status.log" && jq -e --arg target "$1" \
+            '.status == "healthy" and (.intercept.reason // .intercept.state) == $target' "$dir/status.log" >/dev/null; then
+            return
+        fi
+        sleep 0.2
+    done
+    echo "Gateway did not reach $1" >&2
+    exit 1
+}
+sleep 0.5
+direct
+rules >"$dir/before"
+for scope in selected all; do
+    echo "Checking $scope interception"
+    cli configure --stdin <<JSON
+{
+  "manual_links":["vless://$uuid@10.76.0.2:18081?encryption=none&type=tcp&security=none#local"],
+  "xray_binary":"$xray","http_port":18080,"socks_port":null,
+  "check_url":"http://9.9.9.2:8080/check","control_url":"http://9.9.9.2:8080/control",
+  "interval_seconds":2,"reserve_interval_seconds":2,"timeout_seconds":2,
+  "routing":{"default":"direct","proxy":["domain:proxied.test"],"block":["domain:blocked.test"]},
+  "intercept":{"interface":"lan0","scope":"$scope","udp":true,"dns":"9.9.9.2"}
+}
+JSON
+    # A foreign policy at our priority must prevent startup and survive it.
+    gw ip -4 rule add pref 19191 lookup main
+    rules >"$dir/foreign"
+    if timeout 5 ip netns exec "$gateway" "$pw" --directory "$dir/config" run; then
+        exit 1
+    else
+        [[ $? == 1 ]]
+    fi
+    rules >"$dir/refused"
+    diff -u "$dir/foreign" "$dir/refused"
+    gw ip -4 rule del pref 19191 lookup main
+    start
+    rules >"$dir/active"
+    if [[ $scope == selected ]]; then
+        selected 9.9.9.2 A 9.9.9.2 10.75.0.2
+        selected 2606:4700::2 AAAA 2606:4700::2 fd75::2
+    else
+        expect 9.9.9.1 "$(http 9.9.9.2 ordinary.test)"
+        expect 2606:4700::1 "$(http 2606:4700::2 ordinary.test)"
+        expect 9.9.9.1 "$(udp UDP4:9.9.9.2:8081)"
+        expect 2606:4700::1 "$(udp 'UDP6:[2606:4700::2]:8081')"
+        blocked 9.9.9.2
+        blocked 2606:4700::2
+    fi
+    if [[ $scope == selected ]]; then
+        main=$(systemctl show -p MainPID --value "$unit")
+        child=$(pgrep -P "$main" -x "$(basename "$xray" | cut -c1-15)")
+        # Hold Xray stopped so even a fast restart cannot hide a stale jump.
+        kill -STOP "$child"
+        for _ in {1..50}; do
+            rules >"$dir/paused"
+            if cmp -s "$dir/before" "$dir/paused"; then break; fi
+            sleep 0.1
+        done
+        diff -u "$dir/before" "$dir/paused"
+        kill -KILL "$child"
+        wait_for active
+        selected 9.9.9.2 A 9.9.9.2 10.75.0.2
+    fi
+    systemctl kill --kill-who=main --signal=SIGKILL "$unit"
+    for _ in {1..50}; do
+        [[ $(systemctl show -p LoadState --value "$unit") == not-found ]] && break
+        sleep 0.2
+    done
+    rules >"$dir/after"
+    diff -u "$dir/before" "$dir/after"
+    direct
+    cli intercept-cleanup
+    start
+    rules >"$dir/restarted"
+    diff -u "$dir/active" "$dir/restarted"
+    systemctl stop "$unit"
+    rules >"$dir/stopped"
+    diff -u "$dir/before" "$dir/stopped"
+    if [[ $scope == selected ]]; then
+        cli configure --stdin --merge <<<'{"intercept":{"min_available_mib":1099511627776}}'
+        start memory
+        rules >"$dir/low"
+        diff -u "$dir/before" "$dir/low"
+        direct
+        systemctl stop "$unit"
+    fi
+    echo "PASS: $scope, dual stack, cleanup after SIGKILL and clean restart"
+done

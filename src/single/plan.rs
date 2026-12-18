@@ -220,13 +220,16 @@ impl Plan {
             .insert(0, json!({"tag":"block","protocol":"blackhole"}));
         // Override may select any registered outbound. Restrict the automatic
         // selector to blackhole so even a missing override fails closed.
-        let config = json!({
+        let mut config = json!({
             "log":{"loglevel":"none"},
             "api":{"tag":"api","listen":format!("{socket},0600"),"services":["RoutingService","HandlerService","StatsService"]},
             "stats":{}, "policy":{"system":{"statsOutboundUplink":true,"statsOutboundDownlink":true}},
             "inbounds":self.inbounds, "outbounds":self.outbounds,
             "routing":self.dispatch.routing(&self.registry)
         });
+        if let Some(intercept) = &settings.intercept {
+            crate::intercept::xray::configure(settings, intercept, &mut config);
+        }
         Ok((route, config))
     }
 }

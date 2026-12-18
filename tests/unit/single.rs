@@ -1029,3 +1029,6 @@ fn node_bypass_fragments_only_the_requested_alias_on_live_xray() -> Result<()> {
     assert_eq!(engine.child.id(), pid);
     Ok(())
 }
+
+#[path = "intercept_xray.rs"]
+mod intercept_xray;

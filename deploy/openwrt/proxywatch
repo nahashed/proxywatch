@@ -4,15 +4,27 @@ START=95
 STOP=10
 USE_PROCD=1
 
+data=/root/.config/proxywatch
+
+# procd restarts this wrapper after an unexpected exit. An init stop callback
+# alone would miss a killed monitor and leave LAN clients without a route.
+if [ "${1:-}" = supervise ]; then
+    /usr/bin/proxywatch --directory "$data" run &
+    monitor=$!
+    trap '/usr/bin/proxywatch --directory "$data" intercept-cleanup' 0
+    trap 'trap "" TERM INT; kill -TERM "$monitor" 2>/dev/null || :; wait "$monitor"; exit $?' TERM INT
+    wait "$monitor"
+    exit $?
+fi
+
 start_service() {
-	local data=/root/.config/proxywatch
 	[ -x /usr/bin/proxywatch ] && [ -s "$data/settings.json" ] || {
 		echo "Install /usr/bin/proxywatch and save settings in $data first." >&2
 		exit 1
 	}
 
 	procd_open_instance
-	procd_set_param command /usr/bin/proxywatch --directory "$data" run
+	procd_set_param command /bin/sh /etc/init.d/proxywatch supervise
 	procd_set_param file "$data/settings.json"
 	procd_set_param no_new_privs 1
 	procd_set_param respawn 3600 5 5
