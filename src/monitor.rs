@@ -1271,13 +1271,13 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             let single = pool.single.as_ref();
             systemd.progress();
             if let Some(process) = single.filter(|_| state.main_direct) {
-                relay.attach_direct(process.route())?;
+                relay.attach_direct(process.route(), &process.service_ports)?;
             } else if active.is_none() {
                 relay.set(None)?;
             }
             direct::record_transition(&mut state, was_direct, now()?);
-            reset_services |=
-                previous_node.as_ref() != active.as_ref().map(|current| &current.node);
+            reset_services |= was_direct != state.main_direct
+                || previous_node.as_ref() != active.as_ref().map(|current| &current.node);
             let traffic = single.and_then(|p| p.stats().ok()).unwrap_or_default();
             for (name, health) in &mut state.nodes {
                 (health.upload_bytes, health.download_bytes) = traffic.get(name).copied().unzip();

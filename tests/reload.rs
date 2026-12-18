@@ -1043,6 +1043,102 @@ fn service_keeps_its_node_until_three_consecutive_http_errors() -> Result<()> {
 }
 
 #[test]
+fn service_ports_obey_direct_permissions_across_a_main_outage() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let launch = LAUNCH.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let (url, _direct) = marked_origin("direct")?;
+    let healthy = Arc::new(AtomicBool::new(true));
+    let (edge_url, _proxy) =
+        switchable_origin(TcpListener::bind("127.0.0.1:0")?, "proxy", healthy.clone())?;
+    let (_edge, link) = edge_to(&binary, Some(&edge_url))?;
+    let reserved = (0..3)
+        .map(|_| TcpListener::bind("127.0.0.1:0"))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let port = |i: usize| reserved[i].local_addr().unwrap().port();
+    let (main, allowed, guarded) = (port(0), port(1), port(2));
+    let config = json!({
+        "manual_links":[link], "xray_binary":binary, "http_port":main, "socks_port":null,
+        "check_url":url, "control_url":url, "internet_check_urls":[url],
+        "interval_seconds":1, "timeout_seconds":1, "failure_threshold":1,
+        "drain_seconds":0, "freeze_backoff_seconds":[], "allow_direct":true,
+        "routing":{"direct":["127.0.0.1/32"]},
+        "services":[
+            {"name":"Allowed","own_route":true,"interval_seconds":60,"check_url":url,
+             "allow_direct":true,"listen":{"http_port":allowed}},
+            {"name":"Guarded","own_route":true,"interval_seconds":60,"check_url":url,
+             "domains":["127.0.0.1/32"],"listen":{"http_port":guarded}}
+        ]
+    });
+    fs::write(path.join("settings.json"), config.to_string())?;
+    drop(reserved);
+    let _monitor = Process(cli(path, "run").stdout(Stdio::null()).spawn()?);
+    let api = Client::builder()
+        .no_proxy()
+        .unix_socket(path.join("api.sock"))
+        .timeout(WAIT)
+        .build()?;
+    let status = || {
+        api.get("http://localhost/v1/status")
+            .send()?
+            .json::<Value>()
+    };
+    let via = |port: u16| -> Result<Option<String>> {
+        let client = Client::builder()
+            .proxy(Proxy::all(format!("http://127.0.0.1:{port}"))?)
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        Ok(client
+            .get(&url)
+            .send()
+            .ok()
+            .and_then(|reply| Some(reply.headers().get("x-edge")?.to_str().ok()?.to_owned())))
+    };
+    let verify_proxy = || -> Result<()> {
+        wait(|| {
+            status().is_ok_and(|s| {
+                s["status"] == "healthy"
+                    && s["main_direct"] == false
+                    && s["services"][0]["available"] == true
+                    && s["services"][0]["direct"] == false
+                    && s["services"][1]["available"] == true
+            })
+        })?;
+        for port in [main, allowed, guarded] {
+            assert_eq!(via(port)?.as_deref(), Some("proxy"));
+        }
+        Ok(())
+    };
+    verify_proxy()?;
+    drop(launch);
+    healthy.store(false, Ordering::Relaxed);
+    wait(|| {
+        status().is_ok_and(|s| {
+            s["main_direct"] == true
+                && s["services"][0]["direct"] == true
+                && s["services"][1]["available"] == false
+        })
+    })?;
+    let verify_outage = || -> Result<()> {
+        assert_eq!(via(allowed)?.as_deref(), Some("direct"));
+        assert_eq!(via(guarded)?, None);
+        // The service's IP rule must also win over direct access on the main port.
+        assert_eq!(via(main)?, None);
+        Ok(())
+    };
+    verify_outage()?;
+    // Multiple main checks must not clear the service's confirmed direct route.
+    let start = status()?["updated_at"].as_u64().unwrap();
+    wait(|| status().is_ok_and(|s| s["updated_at"].as_u64().is_some_and(|now| now >= start + 3)))?;
+    verify_outage()?;
+    healthy.store(true, Ordering::Relaxed);
+    verify_proxy()
+}
+
+#[test]
 fn a_live_main_port_falls_back_only_with_internet_and_keeps_direct_streams() -> Result<()> {
     let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
         return Ok(());

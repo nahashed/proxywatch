@@ -379,7 +379,7 @@ fn check_main_direct(
         ..Default::default()
     };
     engine.balance(&settings, nodes, &state)?;
-    relay.attach_direct(engine.route())?;
+    relay.attach_direct(engine.route(), &engine.service_ports)?;
     let forbidden = |listener: &TcpListener| -> Result<()> {
         listener.set_nonblocking(true)?;
         let _client = request(front, &listener.local_addr()?.to_string())?;
@@ -399,7 +399,7 @@ fn check_main_direct(
     forbidden(&denied)?;
     let (mut client, mut origin) = tunnel_to(front, &target, &local)?;
     engine.balance(&settings, nodes, &state)?;
-    relay.attach_direct(engine.route())?;
+    relay.attach_direct(engine.route(), &engine.service_ports)?;
     engine.select(Some(&nodes[0]))?;
     relay.set(Some(engine.route()))?.unwrap().finish();
     tunnel_to(front, &target, &listeners[0])?;

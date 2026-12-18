@@ -136,12 +136,16 @@ impl Single {
             self.dispatch.allow_direct,
             crate::runtime_text::message!(direct_requires_checks)
         );
-        // A service may still point at an earlier node between probe rounds.
-        for &index in self.services.keys() {
-            self.select_service(index, None, false, false)?;
+        let direct = self.dispatch.tag("direct");
+        // Block stale node routes on entry only. Later rounds must preserve
+        // each service's independently verified direct exit.
+        if self.selected.get_mut().unwrap().get("main") != Some(&direct) {
+            for &index in self.services.keys() {
+                self.select_service(index, None, false, false)?;
+            }
         }
         self.balanced = None;
-        self.select_main(self.dispatch.tag("direct"))
+        self.select_main(direct)
     }
 
     pub(super) fn restore_rules(&self) -> Result<()> {

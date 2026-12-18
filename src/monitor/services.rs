@@ -102,6 +102,27 @@ impl Scan {
         scan
     }
 
+    fn outage(
+        service: &Service,
+        previous: Option<&ServiceState>,
+        nodes: &[Node],
+        settings: &Settings,
+    ) -> Self {
+        let mut scan = Self::new(service, previous, nodes, settings, None, false);
+        // The main route has already confirmed a working uplink and no usable nodes.
+        // Preserve the preferred node for recovery, but never retry it via a stale session.
+        if service.own_route
+            && service.allow_direct
+            && service.fixed_node.is_none()
+            && nodes
+                .iter()
+                .any(|node| settings.allows_service_node(service, &node.name))
+        {
+            scan.fallbacks.push_back(Target::Direct);
+        }
+        scan
+    }
+
     fn advance(&mut self) {
         if self.pending == 0 && self.candidates.is_empty() && self.best.is_none() {
             std::mem::swap(&mut self.candidates, &mut self.reserves);
@@ -265,11 +286,10 @@ impl Schedule {
         previous: Option<&ServiceState>,
         nodes: &[Node],
         settings: &Settings,
-        active: Option<&Node>,
-        shared: bool,
+        begin: impl FnOnce() -> Scan,
     ) -> Option<Scan> {
         let scan = self.scan.get_or_insert_with(|| {
-            let mut scan = Scan::new(service, previous, nodes, settings, active, shared);
+            let mut scan = begin();
             // Only a live, still permitted route can survive a missed check.
             // Keep probing the preferred node so recovery never waits for the threshold.
             if !self.reapply
@@ -395,14 +415,20 @@ impl Services {
                 .services
                 .get(&service.name)
                 .or_else(|| self.startup.get(&service.name));
-            let Some(scan) = slot.poll(
-                service,
-                previous,
-                nodes,
-                settings,
-                active.map(|s| &s.node),
-                single.is_some(),
-            ) else {
+            let Some(scan) = slot.poll(service, previous, nodes, settings, || {
+                if state.main_direct && single.is_some() {
+                    Scan::outage(service, previous, nodes, settings)
+                } else {
+                    Scan::new(
+                        service,
+                        previous,
+                        nodes,
+                        settings,
+                        active.map(|s| &s.node),
+                        single.is_some(),
+                    )
+                }
+            }) else {
                 continue;
             };
             let status = scan.result(nodes, service.own_route, now()?);

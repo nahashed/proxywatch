@@ -280,11 +280,15 @@ impl Relay {
         self.set_named(route, "", None, BTreeMap::new())
     }
 
-    pub fn attach_direct(&self, route: Route) -> Result<()> {
-        // Keep existing leases on repeated outage checks. Dedicated service
-        // ports stay detached until a node is selected again.
+    pub fn attach_direct(
+        &self,
+        route: Route,
+        service_ports: &BTreeMap<u16, SocketAddr>,
+    ) -> Result<()> {
+        // Keep existing leases on repeated checks. Service inbounds are
+        // blocked by Xray until their own fallback probes succeed.
         if self.route.borrow().is_none() {
-            self.set(Some(route))?;
+            self.set_named(Some(route), "", None, service_ports.clone())?;
         }
         Ok(())
     }

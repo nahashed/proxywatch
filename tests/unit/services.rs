@@ -55,14 +55,16 @@ fn only_consecutive_failures_trigger_reserve_and_direct_checks() {
         ..Default::default()
     };
     let poll = |slot: &mut Schedule| {
-        slot.poll(
-            &service,
-            Some(&previous),
-            &nodes,
-            &settings,
-            Some(&nodes[0]),
-            true,
-        )
+        slot.poll(&service, Some(&previous), &nodes, &settings, || {
+            Scan::new(
+                &service,
+                Some(&previous),
+                &nodes,
+                &settings,
+                Some(&nodes[0]),
+                true,
+            )
+        })
     };
     let mut slot = Schedule::new(Instant::now());
     slot.reapply = false;
@@ -117,14 +119,16 @@ fn recovering_preferred_node_or_losing_the_engine_skips_the_retry_delay() {
         ..Default::default()
     };
     let poll = |slot: &mut Schedule, shared| {
-        slot.poll(
-            &service,
-            Some(&previous),
-            &nodes,
-            &settings,
-            Some(&nodes[0]),
-            shared,
-        )
+        slot.poll(&service, Some(&previous), &nodes, &settings, || {
+            Scan::new(
+                &service,
+                Some(&previous),
+                &nodes,
+                &settings,
+                Some(&nodes[0]),
+                shared,
+            )
+        })
     };
     let mut slot = Schedule::new(Instant::now());
     slot.reapply = false;
@@ -222,6 +226,31 @@ fn direct_requires_explicit_permission_and_failure_of_every_allowed_node() {
     assert!(outage.service_was_direct && !outage.service_direct);
     assert!(change(&service, Some(&failed), &failed).is_none());
     assert!(change(&service, Some(&failed), &proxy).is_some());
+}
+
+#[test]
+fn outage_checks_only_explicitly_allowed_unpinned_services() {
+    let nodes = inventory();
+    let settings = Settings::default();
+    let old = ServiceState {
+        preferred: Some("A".into()),
+        ..Default::default()
+    };
+    let mut svc = service();
+    let begin = |s: &Service| Scan::outage(s, Some(&old), &nodes, &settings);
+    assert!(begin(&svc).finished());
+    svc.allow_direct = true;
+    let mut scan = begin(&svc);
+    assert_eq!(scan.take(), Some(Target::Direct));
+    scan.complete(Target::Direct, None);
+    let failed = scan.result(&nodes, true, 1);
+    assert!(!failed.direct && !failed.available);
+    assert_eq!(failed.preferred, old.preferred);
+    svc.fixed_node = Some("A".into());
+    assert!(begin(&svc).finished());
+    svc.fixed_node = None;
+    svc.node_filter.include = vec!["missing".into()];
+    assert!(begin(&svc).finished());
 }
 
 #[test]
