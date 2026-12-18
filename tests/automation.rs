@@ -859,3 +859,57 @@ fn wireguard_import_is_exclusive_and_preserves_existing_settings() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn routes_expand_filtered_domains_and_subnets_without_exposing_check_urls() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("geosite.dat"),b"\x0a\x1c\x0a\x02ZZ\x12\x0d\x08\x02\x12\x03abc\x1a\x04\x0a\x02CN\x12\x07\x08\x03\x12\x03xyz")?;
+    fs::write(
+        dir.path().join("geoip.dat"),
+        b"\x0a\x0e\x0a\x02ZZ\x12\x08\x0a\x04\xc0\x00\x02\x00\x10\x18",
+    )?;
+    let mut settings = json!({
+        "subscription_url":"https://example.invalid/private-canary",
+        "geo_dir":dir.path(),
+        "routing":{"block":["geoip:zz"],"proxy":["geosite:zz@cn","geosite:missing"]},
+        "services":[{"name":"Test","check_url":"https://example.org/private-canary","interval_seconds":60,
+            "own_route":true,"domains":["geosite:zz"]}]
+    });
+    let mut results = Vec::new();
+    for language in ["en", "ru"] {
+        settings["language"] = language.into();
+        assert!(
+            cli(
+                dir.path(),
+                &["configure", "--stdin"],
+                &serde_json::to_vec(&settings)?
+            )?
+            .status
+            .success()
+        );
+        let summary = cli(dir.path(), &["routes", "--json"], &[])?;
+        assert!(summary.status.success());
+        let compact: Value = serde_json::from_slice(&summary.stdout)?;
+        assert_eq!(compact[1]["entries"][0]["count"], 2);
+        assert!(compact[1]["entries"][0].get("members").is_none());
+        let full = cli(dir.path(), &["routes", "--expand", "--json"], &[])?;
+        assert!(full.status.success());
+        assert!(!String::from_utf8_lossy(&full.stdout).contains("private-canary"));
+        assert!(full.stderr.is_empty());
+        let list: Value = serde_json::from_slice(&full.stdout)?;
+        assert_eq!(list[0]["entries"][0]["members"], json!(["192.0.2.0/24"]));
+        assert_eq!(
+            list[1]["entries"][0]["members"],
+            json!(["domain:abc", "full:xyz"])
+        );
+        assert_eq!(list[2]["entries"][0]["members"], json!(["domain:abc"]));
+        assert_eq!(list[2]["entries"][0]["count"], 1);
+        assert!(list[2]["entries"][1]["count"].is_null());
+        results.push(full.stdout);
+    }
+    assert_eq!(results[0], results[1]);
+    let text = cli(dir.path(), &["routes", "--expand"], &[])?;
+    assert!(text.status.success());
+    assert!(String::from_utf8(text.stdout)?.contains("geosite:zz@cn · 1\n    domain:abc"));
+    Ok(())
+}

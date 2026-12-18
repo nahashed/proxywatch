@@ -96,6 +96,7 @@ impl Interface {
                 tui!(lang, rule_default, defaults[default]),
                 tui!(lang, geo_dir).to_owned(),
                 tui!(lang, blocked_only).to_owned(),
+                tui!(lang, routes_title).to_owned(),
                 tui!(lang, back).to_owned(),
             ];
             match self.select(tui!(lang, action), &choices, 0)? {
@@ -150,6 +151,7 @@ impl Interface {
                         self.pause()?;
                     }
                 },
+                Some(7) => self.route_list(paths, settings)?,
                 _ => return Ok(()),
             }
         }

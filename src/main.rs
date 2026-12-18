@@ -76,6 +76,7 @@ fn template(command: &str) -> String {
             " (--stdin [--merge] | --wireguard <{}>)",
             labels.file_value
         )),
+        "routes" => help.push_str(" [--expand] [--json]"),
         "status" => help.push_str(" <--json|--check>"),
         "paths" => help.push_str(" <URL> [--bytes N] [--repeat N] [--direct] [--json]"),
         "select" => help.push_str(&format!(
@@ -153,6 +154,13 @@ enum Command {
         #[arg(long, help = text().close_sessions)]
         close_sessions: bool,
     },
+    #[command(about = text().routes, help_template = template("routes"))]
+    Routes {
+        #[arg(long, help = text().routes_expand)]
+        expand: bool,
+        #[arg(long, help = text().routes_json)]
+        json: bool,
+    },
     #[command(about = text().paths, help_template = template("paths"))]
     Paths {
         #[command(flatten)]
@@ -180,7 +188,7 @@ enum Command {
     },
     #[command(about = text().help_command, help_template = template("help"))]
     Help {
-        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "paths", "refresh", "reload", "events", "update", "mcp", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
+        #[arg(value_parser = ["run", "stop", "tui", "configure", "status", "select", "routes", "paths", "refresh", "reload", "events", "update", "mcp", "help"], hide_possible_values = true, value_name = text().command_value, help = text().help_topics)]
         command: Option<String>,
     },
 }
@@ -291,6 +299,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode> {
                 persist,
                 sessions,
             )
+        }
+        Command::Routes { expand, json } => {
+            interface::list_routes(&storage::Paths::resolve(arguments.directory)?, expand, json)
         }
         Command::Paths { options, json } => api::client::measure_paths(
             &storage::Paths::resolve(arguments.directory)?,

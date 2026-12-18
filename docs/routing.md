@@ -110,6 +110,20 @@ Prefer domains for most services. Content delivery networks use different IP add
 
 For a service with its own route, Proxywatch keeps the current node until it fails `failure_threshold` checks in a row. After the first failure, retries use the main route’s `interval_seconds`. A successful check resets the count and restores the service’s normal interval. A removed or excluded node is no longer eligible, even before the threshold is reached.
 
+## Domains by route
+
+In **Settings → Routing and services → Domains by route**, search for part of a domain name to find matching entries, including those inside collapsed geo categories. The search shows the route and category for each match. It scans the rule text locally without resolving hostnames or testing connections.
+
+```sh
+pwch routes
+pwch routes --expand
+pwch routes --json --expand
+```
+
+The CLI lists saved rules in first-match order alongside the latest recorded exits. Apply pending changes before comparing them to live traffic. Services that only check availability have no separate rule. A stopped monitor reports `stopped` instead of its old exit.
+
+`--json` returns an ordered array. Each route has a `kind`, configured `policy`, current `destination`, optional `node`, `service` and `listen` values, and an `entries` array. Each entry keeps the original `rule`. For `geosite:` and `geoip:`, `count` gives the number of matching domains or networks. A missing category or unreadable record has a null count. Add `--expand` to stream `members` with their match prefixes or CIDR ranges from the local files. The output can contain private domain and node names.
+
 ## Dedicated service ports
 
 Give two applications separate ports to reach the same destination through different routes. Under **Settings → Routing and services**, choose a service, select an independent route and open **Dedicated ports**. Enter 0 in the menu to disable a port. In JSON, omit the unused key or set it to `null`.

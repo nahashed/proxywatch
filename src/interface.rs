@@ -42,7 +42,9 @@ mod apply;
 mod browser;
 mod dpi;
 mod overview;
+mod routes;
 mod routing_menu;
+pub(crate) use routes::list_routes;
 
 use actions::Action;
 use browser::NodeBrowser;

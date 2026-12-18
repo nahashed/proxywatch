@@ -149,6 +149,16 @@ macro_rules! tui_en {
     (check_summary) => { "Check {} · every {} s · failure threshold {}" };
     (save) => { "Save" };
     (subscription) => { "Subscription and node links" };
+    (routes_title) => { "Domains by route" };
+    (routes_search) => { "Search for a domain" };
+    (routes_expand) => { "Expand categories" };
+    (routes_collapse) => { "Collapse categories" };
+    (routes_empty) => { "No matching rules" };
+    (routes_blocked) => { "Blocked" };
+    (routes_balanced) => { "Load balancing" };
+    (routes_service) => { "Service · {}" };
+    (routes_default) => { "Default · {}" };
+    (routes_missing) => { "Geo data unavailable" };
     (routing_menu) => { "Routing and services" };
     (route_order) => { "First match wins. Block → service → proxy → direct → default." };
     (route_proxy) => { "Main proxy" };
