@@ -13,6 +13,23 @@ const LOCAL: &str = "127.0.0.1";
 const UUID: &str = "f3d31fdb-ca94-454d-bc34-246680795e2a";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+#[test]
+fn slow_gateway_startup_does_not_extend_network_probes() {
+    let mut settings = Settings {
+        timeout_seconds: 8,
+        ..Settings::default()
+    };
+    assert_eq!(startup_timeout(&settings), Duration::from_secs(8));
+    settings.intercept = Some(serde_json::from_value(json!({"interface":"lan0"})).unwrap());
+    assert_eq!(startup_timeout(&settings), Duration::from_secs(35));
+    assert_eq!(settings.timeout_seconds, 8);
+    settings.timeout_seconds = 60;
+    assert_eq!(startup_timeout(&settings), Duration::from_secs(60));
+    settings.timeout_seconds = 8;
+    settings.intercept.as_mut().unwrap().scope = crate::intercept::Scope::All;
+    assert_eq!(startup_timeout(&settings), Duration::from_secs(8));
+}
+
 fn node(name: &str, port: u16) -> Node {
     Node {
         name: name.to_owned(),

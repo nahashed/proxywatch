@@ -39,6 +39,8 @@ Save the example as `gateway.json`. Replace the LAN interface, source addresses 
 
 With `dns: null`, ordinary lookups use the gateway's resolver. To choose another upstream, supply its IP address without a port. Set `udp` to `false` to leave UDP data traffic alone. In `selected`, DNS still uses TCP and UDP. Set `min_available_mib` to a positive memory threshold in MiB to suspend interception when available memory runs low. The default `null` leaves the memory check off.
 
+In `selected` mode, Proxywatch allows Xray at least 35 seconds to start and load domain lists. A longer `timeout_seconds` still applies. This startup allowance does not extend network checks.
+
 Save and restart the service. The commands below assume a systemd system service.
 
 ```sh

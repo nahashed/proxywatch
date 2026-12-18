@@ -54,6 +54,21 @@ pub struct Single {
     binary: String,
 }
 
+fn startup_timeout(settings: &Settings) -> Duration {
+    let timeout = Duration::from_secs(settings.timeout_seconds);
+    // Selected interception loads domain lists for both routing and FakeDNS.
+    // Slow gateways can need longer to bind the API than to probe a node.
+    if settings
+        .intercept
+        .as_ref()
+        .is_some_and(|gateway| gateway.scope == crate::intercept::Scope::Selected)
+    {
+        timeout.max(Duration::from_secs(35))
+    } else {
+        timeout
+    }
+}
+
 impl Single {
     #[cfg(test)]
     pub fn start(paths: &Paths, settings: &Settings, nodes: &[Node]) -> Result<Self> {
@@ -105,6 +120,7 @@ impl Single {
                 .spawn(move || tracker.observe(pipe))?;
         }
         let start = Instant::now();
+        let timeout = startup_timeout(settings);
         loop {
             ensure!(engine.alive(), message!(xray_exited));
             if engine.api.ready()?
@@ -119,10 +135,7 @@ impl Single {
                 engine.select(None)?;
                 return Ok(engine);
             }
-            ensure!(
-                start.elapsed() < Duration::from_secs(settings.timeout_seconds),
-                message!(xray_timeout)
-            );
+            ensure!(start.elapsed() < timeout, message!(xray_timeout));
             thread::sleep(Duration::from_millis(20));
         }
     }
