@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.11.1](https://github.com/nahashed/proxywatch/releases/tag/v1.11.1)
+
+- Keep an independent service on its current node until `failure_threshold` consecutive checks fail. Retries use the main check interval.
+- When all nodes fail, services with direct fallback enabled can keep working on their own ports after a successful direct check. Services without permission stay blocked. Traffic returns to a node when it recovers.
+- See the previous route, the new route and the reason for each service switch in history, Telegram and email.
+- Read shorter Telegram button labels on narrow screens. Each node has its own row.
+
 ## [1.11.0](https://github.com/nahashed/proxywatch/releases/tag/v1.11.0)
 
 - [Control several instances from one Telegram bot](https://nahashed.github.io/proxywatch/guide/alerts.html#one-bot-for-several-instances). Enable `telegram.shared` alongside `telegram.control` on each instance. Use `/status` for all instances or add part of a name, such as `/nodes ct7`. Buttons target the instance that sent the panel or alert.
