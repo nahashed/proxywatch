@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.12.3](https://github.com/nahashed/proxywatch/releases/tag/v1.12.3)
+
+- Entware keeps interception recovery files in RAM and uses SQLite WAL with a persistent writer. Recent state updates can be lost on power failure. Settings keep their existing durability.
+- Gateway status and transition events report DNS and HTTP probe results, timings and consecutive failures. The guide explains how to test one device with `sources` before expanding to the LAN.
+- Xray's output is drained as soon as it starts. Entware uses private temporary input in RAM when available and gives Xray more time to apply routing rules. If Xray rejects the update, `reload` identifies the failed step and explains how to retry.
+
 ## [1.12.2](https://github.com/nahashed/proxywatch/releases/tag/v1.12.2)
 
 - On a cold boot, the Linux gateway checks for TPROXY in IPv4 and IPv6 before attaching LAN rules. If needed, it loads `xt_TPROXY` with `modprobe`, or with `insmod` when `modprobe` is missing.
