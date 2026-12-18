@@ -73,16 +73,16 @@ impl Scan {
         if !shared {
             return scan;
         }
-        if let Some(name) = &service.fixed_node {
-            // A missing or unhealthy pin must not fall through to a reserve or direct access.
-            scan.preferred = index(name);
-            scan.candidates.extend(scan.preferred);
-            return scan;
-        }
         // These permissions are independent. Probe each fallback only after the previous
         // candidate has failed, never in parallel with a tunnel or another fallback.
         if service.allow_direct {
             scan.fallbacks.push_back(Target::Direct);
+        }
+        if let Some(name) = &service.fixed_node {
+            // A pin permits only its own node and an explicit plain direct fallback.
+            scan.preferred = index(name);
+            scan.candidates.extend(scan.preferred);
+            return scan;
         }
         if service.allow_direct_bypass && settings.direct_bypass.is_some() {
             scan.fallbacks.push_back(Target::DirectBypass);
@@ -120,10 +120,10 @@ impl Scan {
         // Preserve the preferred node for recovery, but never retry it via a stale session.
         if service.own_route
             && service.allow_direct
-            && service.fixed_node.is_none()
-            && nodes
-                .iter()
-                .any(|node| settings.allows_service_node(service, &node.name))
+            && (service.fixed_node.is_some()
+                || nodes
+                    .iter()
+                    .any(|node| settings.allows_service_node(service, &node.name)))
         {
             scan.fallbacks.push_back(Target::Direct);
         }

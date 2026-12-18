@@ -229,7 +229,7 @@ fn direct_requires_explicit_permission_and_failure_of_every_allowed_node() {
 }
 
 #[test]
-fn outage_checks_only_explicitly_allowed_unpinned_services() {
+fn outage_checks_only_explicitly_allowed_services() {
     let nodes = inventory();
     let settings = Settings::default();
     let old = ServiceState {
@@ -255,7 +255,7 @@ fn outage_checks_only_explicitly_allowed_unpinned_services() {
         ServiceReason::DirectCheckFailed
     );
     svc.fixed_node = Some("A".into());
-    assert!(begin(&svc).finished());
+    assert_eq!(begin(&svc).take(), Some(Target::Direct));
     svc.fixed_node = None;
     svc.node_filter.include = vec!["missing".into()];
     assert!(begin(&svc).finished());
@@ -404,11 +404,10 @@ fn completed_background_request_wakes_monitor_without_polling() -> Result<()> {
 }
 
 #[test]
-fn pinned_service_never_uses_reserves_or_direct_on_failure() {
+fn pinned_service_only_uses_its_pin_or_an_explicit_direct_fallback() {
     let settings = bypass_settings();
     let nodes = inventory();
     let mut pinned = service();
-    pinned.allow_direct = true;
     pinned.allow_direct_bypass = true;
     pinned.fixed_node = Some("B".into());
     let scan = || Scan::new(&pinned, None, &nodes, &settings, Some(&nodes[0]), true);
@@ -416,8 +415,19 @@ fn pinned_service_never_uses_reserves_or_direct_on_failure() {
     assert_eq!(healthy.active.as_deref(), Some("B"));
     let offline = finish(scan(), &nodes, [Some(1), None, Some(5)]);
     assert!(!offline.available && !offline.direct);
+    pinned.allow_direct = true;
+    let mut scan = Scan::new(&pinned, None, &nodes, &settings, Some(&nodes[0]), true);
+    assert_eq!(scan.take(), Some(Target::Node(1)));
+    scan.complete(Target::Node(1), None);
+    assert_eq!(scan.take(), Some(Target::Direct));
+    scan.complete(Target::Direct, Some(Duration::from_millis(1)));
+    let result = scan.result(&nodes, true, 100);
+    assert!(result.direct && result.available && result.active.is_none());
+    assert_eq!(result.preferred.as_deref(), Some("B"));
     pinned.fixed_node = Some("missing".into());
-    let missing = Scan::new(&pinned, None, &nodes, &settings, Some(&nodes[0]), true);
+    let mut missing = Scan::new(&pinned, None, &nodes, &settings, Some(&nodes[0]), true);
+    assert_eq!(missing.take(), Some(Target::Direct));
+    missing.complete(Target::Direct, None);
     assert!(missing.finished() && missing.best.is_none());
 }
 

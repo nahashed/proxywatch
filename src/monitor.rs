@@ -795,7 +795,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     state.services.retain(|name, status| {
         settings.services.iter().any(|service| {
             service.name == *name
-                && (!status.direct || service.allow_direct && service.fixed_node.is_none())
+                && (!status.direct || service.allow_direct)
                 && (!status.direct_bypass
                     || service.allow_direct_bypass
                         && settings.direct_bypass.is_some()

@@ -60,7 +60,7 @@ printf '%s\n' '{"internet_check_urls":["https://example.org/"],"allow_direct":tr
 pwch reload
 ```
 
-If all eligible nodes fail and a direct internet check succeeds, new connections on the same HTTP, SOCKS5 and mixed ports use the direct exit. This includes traffic normally sent through the main proxy by `routing.proxy`. Blocks and private address restrictions still apply. A pin or a pause prevents fallback. TUN stays blocked. An independent service can use the direct exit on its own ports and matching destinations only if the service also has `allow_direct: true`, has no pinned node, and passes its direct check. A service without permission stays blocked. Proxywatch rechecks service routes when a node recovers.
+If all eligible nodes fail and a direct internet check succeeds, new connections on the same HTTP, SOCKS5 and mixed ports use the direct exit. This includes traffic normally sent through the main proxy by `routing.proxy`. Blocks and private address restrictions still apply. A pin or a pause prevents fallback. TUN stays blocked. An independent service can use the direct exit on its own ports and matching destinations only if the service also has `allow_direct: true` and passes its direct check. A service without permission stays blocked. Proxywatch rechecks service routes when a node recovers.
 
 If internet checks fail, Proxywatch stops forwarding. Once a node recovers, new connections use the proxy again. Already established direct streams can finish, even when `drain_seconds` is zero. Set the top-level `allow_direct` to `false` to disable this behavior.
 
@@ -141,7 +141,7 @@ In this example, use `http://127.0.0.1:18081` for the first app and `socks5h://1
 
 Restart the monitor. Both ports share the main `listen_address` and `proxy_auth`. One service can accept both HTTP and SOCKS5 on distinct available ports. Keep at least one main listener enabled.
 
-The `routing.block` rules run first. All remaining traffic on a dedicated port follows that service regardless of domain or global `proxy` and `direct` rules. Add `domains` to route matching requests from the main listeners through the service too. Omit `fixed_node` for automatic failover. If a pinned node fails, the port waits for recovery. A permitted direct fallback applies to every destination on that service port.
+The `routing.block` rules run first. All remaining traffic on a dedicated port follows that service regardless of domain or global `proxy` and `direct` rules. Add `domains` to route matching requests from the main listeners through the service too. Omit `fixed_node` for automatic failover. If the pinned node fails, the port waits for recovery unless you enable `allow_direct`. It never switches to another node. A permitted direct fallback applies to every destination on that service port.
 
 After a restart, wait for the dedicated service to report availability in `status --json`. The main route can be healthy while the first service check is still running.
 

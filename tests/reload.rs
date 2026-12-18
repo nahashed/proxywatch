@@ -1071,7 +1071,7 @@ fn service_ports_obey_direct_permissions_across_a_main_outage() -> Result<()> {
         "drain_seconds":0, "freeze_backoff_seconds":[], "allow_direct":true,
         "routing":{"direct":["127.0.0.1/32"]},
         "services":[
-            {"name":"Allowed","own_route":true,"interval_seconds":60,"check_url":url,
+            {"name":"Allowed","fixed_node":"local","own_route":true,"interval_seconds":60,"check_url":url,
              "allow_direct":true,"listen":{"http_port":allowed}},
             {"name":"Guarded","own_route":true,"interval_seconds":60,"check_url":url,
              "domains":["127.0.0.1/32"],"listen":{"http_port":guarded}}
