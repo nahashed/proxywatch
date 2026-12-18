@@ -21,7 +21,9 @@ printf '%s\n' '{"telegram":{"control":true}}' | pwch configure --stdin --merge
 pwch reload
 ```
 
-Open **Status** or **Nodes** under an alert, or send `/status` or `/nodes`. Status shows the current route and lets you refresh subscriptions, pause or resume switching, and restore automatic selection. The node list shows the stage of a failed check when known. Select a node to route new connections through it. If other connections are open, **Keep** lets them finish within `drain_seconds` and **Close** disconnects them immediately. Confirm in the same account within five minutes. Open a new menu if the buttons expire. Chat actions never rewrite the saved configuration.
+Open **Status** or **Nodes** under an alert, or send `/status` or `/nodes`. **Status** shows the current route. Choose **Auto** to restore automatic node selection, **Refresh** to fetch the subscription again, or **Pause** and **Resume** to control automatic switching.
+
+Each node has its own row. Two buttons share a row only when both labels are at most 12 characters long. The node list shows the stage of a failed check when known. Select a node to route new connections through it. If other connections are open, **Keep** lets them finish within `drain_seconds` and **Close** disconnects them immediately. Confirm in the same account within five minutes. Open a new menu if the buttons expire. Chat actions never rewrite the saved configuration.
 
 ### One bot for several instances
 

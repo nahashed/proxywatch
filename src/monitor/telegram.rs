@@ -42,18 +42,33 @@ pub(crate) fn navigation(w: &AlertText) -> Vec<Value> {
     ])]
 }
 
-pub(crate) fn keyboard(mut keys: Vec<Value>, shared: bool, name: &str) -> Value {
-    if shared {
-        let tag = shared::tag(name);
-        for row in &mut keys {
-            for key in row.as_array_mut().expect("inline keyboard row") {
+pub(crate) fn keyboard(keys: Vec<Value>, shared: bool, name: &str) -> Value {
+    let tag = shared.then(|| shared::tag(name));
+    let mut rows = Vec::with_capacity(keys.len());
+    for mut row in keys {
+        let buttons = row.as_array_mut().expect("inline keyboard row");
+        if let Some(tag) = &tag {
+            for key in buttons.iter_mut() {
                 if let Some(data) = key["callback_data"].as_str() {
-                    key["callback_data"] = shared::encode(&tag, data).into();
+                    key["callback_data"] = shared::encode(tag, data).into();
                 }
             }
         }
+        // Preserve the panel's grouping, including one row per node.
+        if buttons.len() > 2
+            || (buttons.len() == 2
+                && buttons.iter().any(|key| {
+                    key["text"]
+                        .as_str()
+                        .is_none_or(|label| label.chars().count() > 12)
+                }))
+        {
+            rows.extend(buttons.drain(..).map(|key| Value::Array(vec![key])));
+        } else {
+            rows.push(row);
+        }
     }
-    json!({"inline_keyboard":keys})
+    json!({"inline_keyboard":rows})
 }
 
 enum Command {

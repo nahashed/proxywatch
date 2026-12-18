@@ -25,6 +25,82 @@ fn settings() -> Settings {
     }
 }
 
+#[test]
+fn mobile_keyboard_keeps_short_pairs_and_splits_long_labels() {
+    for (left, right, expected) in [
+        ("абвгдежзийкл", "Refresh", 1),
+        ("абвгдежзийклм", "Refresh", 2),
+        ("Auto", "Refresh subscriptions", 2),
+    ] {
+        let pair = json!([button(left, "a"), button(right, "b")]);
+        let panel = keyboard(vec![pair], false, "");
+        let rows = panel["inline_keyboard"].as_array().unwrap();
+        assert_eq!(rows.len(), expected);
+        let buttons: Vec<_> = rows
+            .iter()
+            .flat_map(|row| row.as_array().unwrap())
+            .collect();
+        assert_eq!(buttons, [&button(left, "a"), &button(right, "b")]);
+    }
+}
+
+#[test]
+fn phone_panels_fit_in_both_languages() {
+    use crate::i18n::Language;
+    for language in [Language::En, Language::Ru] {
+        let settings = Settings {
+            language,
+            ..settings()
+        };
+        let w = alerts(language);
+        let mut menu = Menu {
+            owner: 1,
+            created: Instant::now(),
+            actions: vec![],
+        };
+        for paused in [false, true] {
+            let mut keys = navigation(w);
+            let state = State {
+                paused,
+                ..State::default()
+            };
+            status_panel(&mut menu, &mut keys, &settings, &state);
+            let panel = keyboard(keys, true, "test");
+            let rows = &panel["inline_keyboard"];
+            assert_eq!(rows[0][0]["text"], w.bot_status);
+            assert_eq!(rows[0][1]["text"], w.bot_nodes);
+            assert_eq!(rows[1][0]["text"], w.bot_auto);
+            assert_eq!(rows[1][1]["text"], w.bot_refresh);
+            assert_eq!(
+                rows[2][0]["text"],
+                if paused { w.bot_resume } else { w.bot_pause }
+            );
+            for row in rows.as_array().unwrap() {
+                for key in row.as_array().unwrap() {
+                    assert!(key["text"].as_str().unwrap().chars().count() <= 12);
+                }
+            }
+        }
+        let nodes = ["A", "B"].map(|name| Node {
+            name: name.into(),
+            outbound: Value::Null,
+        });
+        let mut keys = vec![];
+        node_page(
+            &mut menu,
+            &mut keys,
+            &settings,
+            &State::default(),
+            &nodes,
+            0,
+        );
+        let panel = keyboard(keys, false, "");
+        let rows = panel["inline_keyboard"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.as_array().unwrap().len() == 1));
+    }
+}
+
 fn click(id: i64, data: &str) -> Value {
     json!({"update_id": id, "callback_query":{"id":"callback","data":data,
         "message":{"chat":{"id":-42},"from":{"id":123,"is_bot":true}},
