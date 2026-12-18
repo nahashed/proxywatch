@@ -63,6 +63,7 @@ pub(super) enum Rejection {
     Invalid,
     EmptyFilter(crate::node_filter::EmptyFilter),
     Restart(Vec<&'static str>),
+    XrayRoutes,
     Failed,
 }
 
@@ -82,6 +83,7 @@ impl Rejection {
             ),
             Self::Invalid => (400, json!({"error":"invalid_settings"})),
             Self::Restart(fields) => (409, json!({"error":"restart_required","fields":fields})),
+            Self::XrayRoutes => (409, json!({"error":"reload_failed","stage":"xray_routes"})),
             Self::Failed => (409, json!({"error":"reload_failed"})),
         }
     }
@@ -91,6 +93,7 @@ impl Rejection {
             Self::EmptyFilter(error) => eprintln!("{error}"),
             Self::Invalid => eprintln!("{}", crate::cli_text::text().invalid_settings),
             Self::Restart(fields) => eprintln!("{}", message!(reload_restart, fields.join(", "))),
+            Self::XrayRoutes => eprintln!("{}", crate::cli_text::text().reload_xray_routes),
             Self::Failed => eprintln!("{}", crate::cli_text::text().reload_failed),
         }
     }
@@ -186,7 +189,7 @@ impl Change {
             if let Some(engine) = &mut pool.single {
                 engine
                     .reconfigure(&settings, &allowed, active)
-                    .map_err(|_| Rejection::Failed)?;
+                    .map_err(|_| Rejection::XrayRoutes)?;
             } else if !allowed.is_empty() {
                 pool.single = Some(
                     crate::single::Single::tracked(

@@ -108,17 +108,18 @@ impl Single {
             selected: Mutex::new(BTreeMap::new()),
             services: Self::permissions(settings),
         };
-        crate::subscription::device::require_core(settings, Some(engine.child.id()))?;
-        engine._owner = Some(
-            lifetime::record(paths, engine.api.directory.path(), engine.child.id())
-                .context(message!(xray_control))?,
-        );
+        // Drain the pipe before recording ownership can block on slow storage.
         if let Some(pipe) = engine.child.stdout.take() {
             let tracker = engine.sessions.clone();
             thread::Builder::new()
                 .name("proxywatch-dispatch".into())
                 .spawn(move || tracker.observe(pipe))?;
         }
+        crate::subscription::device::require_core(settings, Some(engine.child.id()))?;
+        engine._owner = Some(
+            lifetime::record(paths, engine.api.directory.path(), engine.child.id())
+                .context(message!(xray_control))?,
+        );
         let start = Instant::now();
         let timeout = startup_timeout(settings);
         loop {

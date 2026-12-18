@@ -2,9 +2,9 @@ use crate::{runtime_text::message, storage::Paths};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
-    fs::{self, Permissions},
-    io::Seek,
-    os::unix::fs::{FileTypeExt, PermissionsExt},
+    fs::{self, File, Permissions},
+    io::{BufWriter, Seek, Write},
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::Path,
     process::{Child, Command, Stdio},
 };
@@ -25,6 +25,24 @@ pub(super) fn socket_path(root: &Path) -> Option<String> {
     // Darwin has 104 bytes including the terminating NUL. Xray interprets
     // commas as permission separators and gRPC treats the endpoint as a URI.
     (name.len() < 104 && !name.contains([',', '?', '#', '%'])).then(|| name.to_owned())
+}
+
+// Xray may need more than a pipe buffer before it starts reading. Keep its
+// input seekable and never write subscription data to a named file in /tmp.
+fn input_file(directory: &Path, data: &Value) -> Result<File> {
+    let mut file = tempfile::tempfile_in(directory)?;
+    let meta = file.metadata()?;
+    ensure!(meta.nlink() == 0, message!(xray_control));
+    if meta.mode() & 0o077 != 0 {
+        file.set_permissions(Permissions::from_mode(0o600))?;
+    }
+    {
+        let mut writer = BufWriter::new(&mut file);
+        serde_json::to_writer(&mut writer, data)?;
+        writer.flush()?;
+    }
+    file.rewind()?;
+    Ok(file)
 }
 
 impl Api {
@@ -79,10 +97,14 @@ impl Api {
             cmd.env("XRAY_LOCATION_ASSET", dir);
         }
         if let Some(data) = input {
-            // An anonymous file also works for configurations larger than a pipe.
-            let mut file = tempfile::tempfile_in(self.directory.path())?;
-            serde_json::to_writer(&mut file, data)?;
-            file.rewind()?;
+            // Entware keeps /opt on flash. Prefer the router's RAM-backed /tmp,
+            // falling back to the private directory if it cannot hold the input.
+            let file = if crate::ENTWARE {
+                input_file(Path::new("/tmp"), data)
+                    .or_else(|_| input_file(self.directory.path(), data))?
+            } else {
+                input_file(self.directory.path(), data)?
+            };
             cmd.stdin(Stdio::from(file));
         }
         Ok(cmd)
@@ -118,10 +140,27 @@ impl Api {
         if input.is_some() {
             cmd.arg("stdin:");
         }
-        // The CLI bounds RPCs to three seconds. Never pass through Xray
+        // Xray bounds RPCs to three seconds by default. Never pass through
         // diagnostics: they can include the subscription's private values.
         let result = cmd.output().context(message!(xray_control))?;
         ensure!(result.status.success(), message!(xray_control));
         Ok(result.stdout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xray_input_is_anonymous_private_and_rewound() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = serde_json::json!({"rules": "fixture".repeat(20_000)});
+        let file = input_file(dir.path(), &data)?;
+        assert_eq!(file.metadata()?.nlink(), 0);
+        assert_eq!(file.metadata()?.mode() & 0o077, 0);
+        assert!(fs::read_dir(dir.path())?.next().is_none());
+        assert_eq!(serde_json::from_reader::<_, Value>(file)?, data);
+        Ok(())
     }
 }

@@ -55,6 +55,7 @@ CliText {
     refresh: "Refresh the subscription now",
     reload: "Apply saved settings to the running monitor",
     reload_failed: "Could not apply saved settings. The previous settings are still active.",
+    reload_xray_routes: "Could not update Xray routes. The previous settings are still active. Retry proxywatch reload. If it fails again, check the routing rules before restarting Proxywatch.",
     update: "Install a newer stable Proxywatch release",
     update_check: "Check GitHub for a newer release without installing it",
     codemode: "Expose only search and execute",

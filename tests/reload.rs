@@ -420,6 +420,83 @@ fn reload_is_atomic_and_keeps_an_unaffected_tunnel_open() -> Result<()> {
 }
 
 #[test]
+fn moving_service_domains_to_main_recovers_after_a_failed_rule_update() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let launch = LAUNCH.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let (url, _origin) = origin()?;
+    let (_edge, link) = edge(&binary)?;
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let wrapper = path.join("xray");
+    // Reject one rule replacement but let Xray handle rollback and retry.
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+if [ "$1" = api ] && [ "$2" = adrules ] && [ -f "$0.reject" ]; then
+    rm "$0.reject"
+    echo private-canary >&2
+    exit 1
+fi
+exec "$PROXYWATCH_TEST_XRAY" "$@"
+"#,
+    )?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
+    let mut config = json!({
+        "manual_links":[link], "xray_binary":wrapper, "http_port":port,"socks_port":null,
+        "check_url":url,"control_url":url,
+        "services":[
+            {"name":"One","own_route":true,"check_url":url,"interval_seconds":60,"domains":["domain:one.invalid"]},
+            {"name":"Two","own_route":true,"check_url":url,"interval_seconds":60,"domains":["domain:two.invalid"]}
+        ]
+    });
+    let settings = path.join("settings.json");
+    fs::write(&settings, config.to_string())?;
+    let _monitor = Process(cli(path, "run").stdout(Stdio::null()).spawn()?);
+    let api = Client::builder()
+        .no_proxy()
+        .unix_socket(path.join("api.sock"))
+        .timeout(WAIT)
+        .build()?;
+    let status = || {
+        api.get("http://localhost/v1/status")
+            .send()?
+            .json::<Value>()
+    };
+    wait(|| {
+        status().is_ok_and(|s| s["status"] == "healthy" && s["services"][1]["available"] == true)
+    })?;
+    drop(launch);
+
+    config["services"] = json!([]);
+    config["routing"] = json!({"proxy":["domain:one.invalid","domain:two.invalid"]});
+    fs::write(settings, config.to_string())?;
+    fs::write(path.join("xray.reject"), "")?;
+    let response = api
+        .post("http://localhost/v1/reload")
+        .json(&json!({}))
+        .send()?;
+    assert_eq!(response.status(), 409);
+    assert_eq!(
+        response.json::<Value>()?,
+        json!({"schema_version":1,"error":"reload_failed","stage":"xray_routes"})
+    );
+    assert_eq!(status()?["services"].as_array().unwrap().len(), 2);
+    let retry = cli(path, "reload").output()?;
+    assert!(retry.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&retry.stdout)?["reloaded"],
+        true
+    );
+    wait(|| status().is_ok_and(|s| s["status"] == "healthy" && s["services"] == json!([])))?;
+    Ok(())
+}
+
+#[test]
 fn empty_node_filter_rejects_reload_and_refresh_without_replacing_the_raw_cache() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path();

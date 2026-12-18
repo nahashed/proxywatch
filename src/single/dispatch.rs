@@ -113,8 +113,15 @@ impl Dispatch {
 
 impl Single {
     pub(super) fn replace_rules(&self, routing: &Value) -> Result<()> {
+        // Compiling a full geosite table can exceed Xray's default three
+        // seconds on a router. Use the same bound when restoring old rules.
+        let args: &[&str] = if crate::ENTWARE {
+            &["-timeout", "10"]
+        } else {
+            &[]
+        };
         self.api
-            .call("adrules", &[], Some(&json!({"routing":routing})))?;
+            .call("adrules", args, Some(&json!({"routing":routing})))?;
         Ok(())
     }
 

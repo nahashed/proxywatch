@@ -219,6 +219,9 @@ fn reload_error(status: StatusCode, value: &Value) -> anyhow::Error {
         (StatusCode::BAD_REQUEST, Some("invalid_settings")) => {
             anyhow::anyhow!(labels.invalid_settings)
         }
+        (StatusCode::CONFLICT, Some("reload_failed")) if value["stage"] == "xray_routes" => {
+            anyhow::anyhow!(labels.reload_xray_routes)
+        }
         (StatusCode::CONFLICT, Some("reload_failed")) => anyhow::anyhow!(labels.reload_failed),
         (StatusCode::CONFLICT, Some("restart_required")) => {
             // Only print field names from the settings schema, never values
@@ -287,6 +290,19 @@ fn read_events(input: impl Read, mut output: impl Write) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_reports_only_recognized_stages() {
+        let reject = |stage: &str| {
+            reload_error(
+                StatusCode::CONFLICT,
+                &json!({"error":"reload_failed","stage":stage,"message":"private-canary"}),
+            )
+            .to_string()
+        };
+        assert_eq!(reject("xray_routes"), text().reload_xray_routes);
+        assert_eq!(reject("private-canary"), text().reload_failed);
+    }
 
     #[test]
     fn restart_fields_are_schema_names_only() {
