@@ -124,8 +124,13 @@ impl Alert {
                 Line::Field(words.route, format!("{previous} → {next}")),
                 Line::Field(words.reason, reason.into()),
             ]);
-        } else if let Some(checks) = event.intercept_checks {
-            sections.push(checks.lines(words).into_iter().map(Line::Text).collect());
+        } else if event.kind.starts_with("intercept.") {
+            if let Some(issue) = event.firewall {
+                sections.push(vec![Line::Field(words.reason, issue.label(words))]);
+            }
+            if let Some(checks) = event.intercept_checks {
+                sections.push(checks.lines(words).into_iter().map(Line::Text).collect());
+            }
         } else if subscription_event {
             subscription_details(lang, zone.as_ref(), event, &mut sections);
         } else {
@@ -275,6 +280,7 @@ pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
         "intercept.request" => words.intercept_request,
         "intercept.tproxy_unavailable" => words.intercept_tproxy_unavailable,
         "intercept.firewall" => words.intercept_firewall,
+        "intercept.repaired" => words.intercept_repaired,
         "intercept.memory" => words.intercept_memory,
         "outage" => words.outage,
         "recovery" => words.recovery,

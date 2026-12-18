@@ -573,6 +573,8 @@ pub enum ServiceReason {
 #[serde(default)]
 pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub firewall: Option<crate::intercept::FirewallIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub intercept_checks: Option<crate::intercept::Checks>,
     pub at: u64,
     pub kind: String,

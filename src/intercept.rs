@@ -96,6 +96,67 @@ pub enum Reason {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum FirewallFamily {
+    Ipv4,
+    Ipv6,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirewallRule {
+    ProbeChain,
+    ProbeJump,
+    ProbeTarget,
+    ManagementTls,
+    PolicyRule,
+    LocalRoute,
+    LanJump,
+    SourceChain,
+    SourceRule,
+    InterceptChain,
+    Bypass,
+    TproxyTarget,
+    Inspection,
+    MarkConflict,
+    Ownership,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FirewallIssue {
+    pub family: FirewallFamily,
+    pub rule: FirewallRule,
+}
+
+impl FirewallIssue {
+    pub fn label(self, words: &AlertText) -> String {
+        let reason = match self.rule {
+            FirewallRule::ProbeChain => words.firewall_probe_chain,
+            FirewallRule::ProbeJump => words.firewall_probe_jump,
+            FirewallRule::ProbeTarget => words.firewall_probe_target,
+            FirewallRule::ManagementTls => words.firewall_management_tls,
+            FirewallRule::PolicyRule => words.firewall_policy_rule,
+            FirewallRule::LocalRoute => words.firewall_local_route,
+            FirewallRule::LanJump => words.firewall_lan_jump,
+            FirewallRule::SourceChain => words.firewall_source_chain,
+            FirewallRule::SourceRule => words.firewall_source_rule,
+            FirewallRule::InterceptChain => words.firewall_intercept_chain,
+            FirewallRule::Bypass => words.firewall_bypass,
+            FirewallRule::TproxyTarget => words.firewall_tproxy_target,
+            FirewallRule::Inspection => words.firewall_inspection,
+            FirewallRule::MarkConflict => words.firewall_mark_conflict,
+            FirewallRule::Ownership => words.firewall_ownership,
+        };
+        match self.family {
+            FirewallFamily::Ipv4 => format!("IPv4 · {reason}"),
+            FirewallFamily::Ipv6 => format!("IPv6 · {reason}"),
+            FirewallFamily::Unknown => reason.to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Outcome {
     Ok,
     Failed,

@@ -809,3 +809,56 @@ fn saved_failures_render_in_both_channels_and_languages() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn firewall_events_explain_repairs_without_localizing_machine_data() -> Result<()> {
+    let settings = Settings::default();
+    let legacy: Event = serde_json::from_value(json!({"kind": "intercept.firewall"}))?;
+    assert!(serde_json::to_value(&legacy)?.get("firewall").is_none());
+    let legacy_events = crate::webhooks::from_history(&settings, &legacy);
+    assert!(legacy_events[0]["data"].get("firewall").is_none());
+
+    let checks = json!({
+        "checked_at": 100, "budget_ms": 1500, "consecutive_failures": 0,
+        "dns": {"result":"ok", "elapsed_ms":17},
+        "http": {"result":"ok", "elapsed_ms":48}
+    });
+    for (kind, issue, english, russian) in [
+        (
+            "intercept.repaired",
+            json!({"family":"ipv6", "rule":"lan_jump"}),
+            "IPv6 · LAN jump",
+            "IPv6 · нет перехода",
+        ),
+        (
+            "intercept.firewall",
+            json!({"family":"unknown", "rule":"inspection"}),
+            "could not inspect",
+            "не удалось проверить",
+        ),
+    ] {
+        let event: Event = serde_json::from_value(json!({
+            "kind":kind, "firewall":issue, "intercept_checks":checks,
+            "active":"private-canary"
+        }))?;
+        for (language, reason) in [(Language::En, english), (Language::Ru, russian)] {
+            let settings = Settings {
+                language,
+                ..Settings::default()
+            };
+            let alert = Alert::from_event(&settings, &event, false)?;
+            let text = alert.text();
+            assert_eq!(visible_html(&alert.html()), text);
+            assert!(text.contains(reason) && text.contains("17") && text.contains("48"));
+            assert!(!text.contains("private-canary"));
+            let events = crate::webhooks::from_history(&settings, &event);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["type"], kind);
+            assert_eq!(
+                events[0]["data"],
+                json!({"checks":checks, "firewall":issue})
+            );
+        }
+    }
+    Ok(())
+}
