@@ -449,10 +449,16 @@ fn preflight(config: &Intercept) -> Result<Lan> {
         management_tls: false,
         families: vec![],
     };
+    // A cold kernel may reject even --test before the guard loads xt_TPROXY.
+    // Validate the front ends now and the full plan again at installation.
+    let targets = super::tproxy::available();
     for family in [Family::V4, Family::V6] {
         family.show("PREROUTING")?;
         family.ip("rule show")?;
-        // Check both front ends without touching an existing installation.
+        if !targets {
+            family.restore("*mangle\nCOMMIT\n", true)?;
+            continue;
+        }
         let rules = probe
             .plan(family, &lan, config, &[], [1, 2, 3])?
             .replace(CHAIN, "PW_TEST_INTERCEPT");

@@ -15,7 +15,11 @@ Use `intercept` when devices on your LAN already use this Linux gateway and cann
 
 ## Enable interception
 
-Use the same account and settings directory as the service. The gateway needs administrative network privileges, `ip`, `iptables`, `ip6tables` and kernel TPROXY support for **both IPv4 and IPv6**. Proxywatch checks these requirements before saving. Reserve loopback ports `39121` (TCP), `39122` (UDP) and `39153` (DNS), routing table `192` and policy rule priority `19191`. Stop any earlier interception script first. Keep `tun` set to `null`.
+Use the same account and settings directory as the service. The gateway needs administrative network privileges, `ip`, `iptables`, `ip6tables` and kernel TPROXY support for **both IPv4 and IPv6**. Proxywatch checks the interface and firewall tools before saving. Reserve loopback ports `39121` (TCP), `39122` (UDP) and `39153` (DNS), routing table `192` and policy rule priority `19191`. Stop any earlier interception script first. Keep `tun` set to `null`.
+
+Before attaching LAN rules, Proxywatch checks for the TPROXY target in both IP families. If either target is missing, it runs `modprobe xt_TPROXY`. On systems without `modprobe`, it tries `insmod /lib/modules/$(uname -r)/xt_TPROXY.ko`. The kernel must already provide the module.
+
+If a target is still missing, the LAN keeps its normal direct route. `pwch status --json` reports `intercept.state` as `suspended` and `intercept.reason` as `tproxy_unavailable`. History records `intercept.tproxy_unavailable`. Check the module and the service's permission to load it. Proxywatch retries automatically and checks Xray before attaching the rules.
 
 Save the example as `gateway.json`. Replace the LAN interface, source addresses and test domains. Include all IPv6 source addresses used by the device, including temporary addresses. Omitting `sources` covers the entire interface. **Merging replaces the listed arrays.** Keep a copy of the original routing rules.
 

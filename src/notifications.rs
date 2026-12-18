@@ -271,6 +271,7 @@ pub(crate) fn event_label(lang: Language, kind: &str) -> Option<&'static str> {
         "intercept.xray" => words.intercept_xray,
         "intercept.dns" => words.intercept_dns,
         "intercept.request" => words.intercept_request,
+        "intercept.tproxy_unavailable" => words.intercept_tproxy_unavailable,
         "intercept.firewall" => words.intercept_firewall,
         "intercept.memory" => words.intercept_memory,
         "outage" => words.outage,

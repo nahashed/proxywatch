@@ -35,6 +35,7 @@ pub struct AlertText {
     pub intercept_dns: &'static str,
     pub intercept_request: &'static str,
     pub intercept_memory: &'static str,
+    pub intercept_tproxy_unavailable: &'static str,
     pub intercept_firewall: &'static str,
     pub internet_down: &'static str,
     pub internet_up: &'static str,

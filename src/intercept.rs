@@ -4,6 +4,8 @@ mod firewall;
 mod guard;
 #[cfg(target_os = "linux")]
 mod probe;
+#[cfg(target_os = "linux")]
+mod tproxy;
 pub(crate) mod xray;
 
 use crate::{
@@ -87,6 +89,7 @@ pub enum Reason {
     Xray,
     Memory,
     Firewall,
+    TproxyUnavailable,
     Dns,
     Request,
 }
@@ -109,6 +112,9 @@ impl Status {
             Self::Suspended {
                 reason: Reason::Firewall,
             } => text.intercept_firewall,
+            Self::Suspended {
+                reason: Reason::TproxyUnavailable,
+            } => text.intercept_tproxy_unavailable,
             Self::Suspended {
                 reason: Reason::Dns,
             } => text.intercept_dns,

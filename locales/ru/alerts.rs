@@ -33,6 +33,7 @@ AlertText {
     intercept_dns: "Перехват снят. Не прошла проверка DNS на шлюзе",
     intercept_request: "Перехват снят. Не прошёл HTTP-запрос через Xray",
     intercept_memory: "Перехват снят. Мало памяти",
+    intercept_tproxy_unavailable: "Перехват приостановлен. TPROXY недоступен для IPv4 или IPv6. Проверьте модуль ядра xt_TPROXY",
     intercept_firewall: "Ошибка перехвата. Проверьте правила сетевого экрана",
     internet_down: "Интернет недоступен",
     internet_up: "Доступ в интернет восстановлен",

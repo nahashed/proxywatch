@@ -189,6 +189,9 @@ impl Guard {
                         reason: Reason::Firewall,
                     } => "intercept.firewall",
                     Status::Suspended {
+                        reason: Reason::TproxyUnavailable,
+                    } => "intercept.tproxy_unavailable",
+                    Status::Suspended {
                         reason: Reason::Dns,
                     } => "intercept.dns",
                     Status::Suspended {
@@ -231,6 +234,7 @@ impl Drop for Guard {
 
 #[derive(Default)]
 struct Health {
+    module: super::tproxy::Loader,
     firewall: Option<Instant>,
     probe: Option<Instant>,
     recovering: bool,
@@ -266,6 +270,9 @@ impl Health {
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
         {
             self.probe = Some(Instant::now());
+            if status != Status::Active && !self.module.ready() {
+                return suspend(dir, Reason::TproxyUnavailable);
+            }
             if cfg.scope == Scope::Selected
                 && status != Status::Active
                 && firewall::prepare_probe(dir).is_err()

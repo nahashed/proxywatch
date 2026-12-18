@@ -33,6 +33,7 @@ AlertText {
     intercept_dns: "Interception suspended. Gateway DNS check failed",
     intercept_request: "Interception suspended. HTTP check through Xray failed",
     intercept_memory: "Interception suspended. Low memory",
+    intercept_tproxy_unavailable: "Interception suspended. TPROXY is unavailable for IPv4 or IPv6. Check the xt_TPROXY kernel module",
     intercept_firewall: "Interception error. Check firewall rules",
     internet_down: "Internet unavailable",
     internet_up: "Internet restored",

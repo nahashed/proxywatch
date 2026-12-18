@@ -10,14 +10,14 @@ pw=$(realpath "$1")
 xray=$(realpath "$2")
 probe=$(realpath "$3")
 service=$(dirname "$0")/../deploy/system/proxywatch.service
-for tool in ip iptables-save ip6tables-save systemd-run socat dnsmasq dig curl jq; do
+for tool in ip iptables-save ip6tables-save systemd-run socat dnsmasq dig curl jq mount; do
     command -v "$tool" >/dev/null
 done
 # Exercise the shipped post-stop command with private test paths. Disable
 # automatic restart to inspect the network before starting the next instance.
 post=$(sed -n 's/^ExecStopPost=-*//p' "$service")
 [[ $post == '/usr/local/bin/proxywatch --directory /root/.config/proxywatch intercept-cleanup' ]]
-dir=$(mktemp -d /tmp/pwlab.XXXXXXXX)
+dir=$(mktemp -d /var/tmp/pwlab.XXXXXXXX)
 post=${post/\/usr\/local\/bin\/proxywatch/$pw}
 post=${post/\/root\/.config\/proxywatch/$dir/config}
 id=${dir##*/}
@@ -170,10 +170,43 @@ rules() {
         ip -n "$gateway" "$family" route show table all type local | awk '/ table [0-9]+ /' | sed -E 's/metric [0-9]+/metric MARK/'
     done
 }
+# Give only the daemon a cold boot view of the kernel targets. /proc/net
+# resolves to /proc/self/net, so preserve the wrapper PID through exec.
+# Keep real socket tables, Xray, firewall commands and packet forwarding.
+mkdir "$dir/bin" "$dir/net"
+for tool in ip iptables ip6tables iptables-restore ip6tables-restore uname; do
+    ln -s "$(command -v "$tool")" "$dir/bin/$tool"
+done
+cat >"$dir/cold-start" <<'SCRIPT'
+#!/bin/sh
+set -eu
+dir=${0%/*}
+for table in /proc/$$/task/$$/net/*; do
+    case ${table##*/} in ip_tables_targets|ip6_tables_targets) continue ;; esac
+    ln -sfT "$table" "$dir/net/${table##*/}"
+done
+mount --bind "$dir/net" "/proc/$$/net"
+export PATH="$dir/bin"
+exec "$@"
+SCRIPT
+cat >"$dir/bin/modprobe" <<'SCRIPT'
+#!/bin/sh
+echo "modprobe $*" >>"${0%/*}/../loader.log"
+exit 1
+SCRIPT
+cat >"$dir/bin/insmod" <<'SCRIPT'
+#!/bin/sh
+echo "insmod $*" >>"${0%/*}/../loader.log"
+echo TPROXY >"${0%/*}/../net/ip_tables_targets"
+SCRIPT
+chmod +x "$dir/cold-start" "$dir/bin/modprobe" "$dir/bin/insmod"
 start() {
+    local command=("$pw")
+    if [[ ${2:-} == cold ]]; then command=("$dir/cold-start" "$pw"); fi
     systemd-run --quiet --collect --unit="$unit" --service-type=notify \
+        -p PrivateMounts=yes -p 'CapabilityBoundingSet=~CAP_SYS_MODULE' \
         -p "NetworkNamespacePath=/run/netns/$gateway" -p "ExecStopPost=$post" \
-        "$pw" --directory "$dir/config" run
+        "${command[@]}" --directory "$dir/config" run
     wait_for "${1:-active}"
 }
 wait_for() {
@@ -220,7 +253,23 @@ JSON
     rules >"$dir/refused"
     diff -u "$dir/foreign" "$dir/refused"
     gw ip -4 rule del pref 19191 lookup main
-    start
+    if [[ $scope == selected ]]; then
+        echo 'Checking cold start with TPROXY missing for IPv6'
+        echo TPROXY >"$dir/net/ip_tables_targets"
+        echo TPROXY_EXTRA >"$dir/net/ip6_tables_targets"
+        start tproxy_unavailable cold
+        jq -e '.intercept.state == "suspended"' "$dir/status.log" >/dev/null
+        grep -aFq '"kind":"intercept.tproxy_unavailable"' "$dir/config"/state.sqlite3*
+        grep -Fxq 'modprobe xt_TPROXY' "$dir/loader.log"
+        if grep -q '^insmod ' "$dir/loader.log"; then exit 1; fi
+        rules >"$dir/unavailable"
+        diff -u "$dir/before" "$dir/unavailable"
+        direct
+        echo TPROXY >"$dir/net/ip6_tables_targets"
+        wait_for active
+    else
+        start
+    fi
     rules >"$dir/active"
     if lan curl -fsS --noproxy '*' --max-time 1 http://10.75.0.1:443/ 2>/dev/null; then
         echo 'Management policy no longer enforced' >&2
@@ -282,7 +331,16 @@ JSON
     diff -u "$dir/before" "$dir/after"
     direct
     cli intercept-cleanup
-    start
+    if [[ $scope == selected ]]; then
+        echo 'Checking cold restart without modprobe and with TPROXY missing for IPv4'
+        rm "$dir/bin/modprobe"
+        : >"$dir/loader.log"
+        echo NOT_TPROXY >"$dir/net/ip_tables_targets"
+        start active cold
+        expect "insmod /lib/modules/$(uname -r)/xt_TPROXY.ko" "$(cat "$dir/loader.log")"
+    else
+        start
+    fi
     rules >"$dir/restarted"
     diff -u "$dir/active" "$dir/restarted"
     systemctl stop "$unit"
