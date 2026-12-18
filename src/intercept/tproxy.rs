@@ -18,6 +18,7 @@ pub(super) fn available() -> bool {
     ]
     .iter()
     .all(|file| fs::read_to_string(file).is_ok_and(|list| registered(&list)))
+        || super::firewall::nft_tproxy()
 }
 
 fn load(tool: &str, argument: &Path) -> io::Result<()> {

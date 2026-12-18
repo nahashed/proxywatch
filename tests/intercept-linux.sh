@@ -174,8 +174,17 @@ rules() {
 # resolves to /proc/self/net, so preserve the wrapper PID through exec.
 # Keep real socket tables, Xray, firewall commands and packet forwarding.
 mkdir "$dir/bin" "$dir/net"
-for tool in ip iptables ip6tables iptables-restore ip6tables-restore uname; do
+for tool in ip iptables-restore ip6tables-restore uname; do
     ln -s "$(command -v "$tool")" "$dir/bin/$tool"
+done
+# Model a legacy router for the module tests. Forward all real operations.
+for tool in iptables ip6tables; do
+    cat >"$dir/bin/$tool" <<SCRIPT
+#!/bin/sh
+if [ "\$1" = --version ]; then echo '$tool (legacy)'; exit 0; fi
+exec "$(command -v "$tool")" "\$@"
+SCRIPT
+    chmod +x "$dir/bin/$tool"
 done
 cat >"$dir/cold-start" <<'SCRIPT'
 #!/bin/sh
@@ -267,6 +276,15 @@ JSON
         direct
         echo TPROXY >"$dir/net/ip6_tables_targets"
         wait_for active
+    elif iptables --version | grep -Fq '(nf_tables)' && ip6tables --version | grep -Fq '(nf_tables)'; then
+        echo 'Checking nftables with no legacy target lists'
+        for tool in iptables ip6tables; do
+            ln -sf "$(command -v "$tool")" "$dir/bin/$tool"
+        done
+        rm "$dir/net/ip_tables_targets" "$dir/net/ip6_tables_targets"
+        : >"$dir/loader.log"
+        start active cold
+        test ! -s "$dir/loader.log"
     else
         start
     fi

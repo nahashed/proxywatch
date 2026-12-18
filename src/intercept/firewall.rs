@@ -436,6 +436,20 @@ impl Owner {
     }
 }
 
+// iptables-nft can install TPROXY even without the legacy /proc target
+// lists. Test both families without committing a rule or touching LAN traffic.
+pub(super) fn nft_tproxy() -> bool {
+    [Family::V4, Family::V6].into_iter().all(|family| {
+        run(family.tool(), "--version", None).is_ok_and(|v| v.contains("(nf_tables)"))
+            && family
+                .restore(
+                    "*mangle\n-A PREROUTING -p tcp -j TPROXY --on-port 1\nCOMMIT\n",
+                    true,
+                )
+                .is_ok()
+    })
+}
+
 fn preflight(config: &Intercept) -> Result<Lan> {
     ensure!(
         crate::network::can_administer_network(),
