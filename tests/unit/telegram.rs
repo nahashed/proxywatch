@@ -756,3 +756,156 @@ fn shared_panels_route_clicks_and_filter_commands_before_dispatch() -> anyhow::R
     ));
     Ok(())
 }
+
+#[test]
+fn service_menu_changes_only_the_requested_route_and_connections() -> anyhow::Result<()> {
+    use crate::{routing::Service, storage::ServiceState};
+    let mut cfg = settings();
+    cfg.excluded_nodes.push("B-Excluded".into());
+    for name in ["Music", "Video", "Monitor"] {
+        cfg.services.push(Service {
+            name: name.to_owned(),
+            own_route: name != "Monitor",
+            check_url: format!("https://{name}.invalid/private-canary"),
+            interval_seconds: 60,
+            domains: vec![format!("domain:{}.invalid", name.to_lowercase())],
+            ..Service::default()
+        });
+    }
+    cfg.services[0].fixed_node = Some("A".into());
+    cfg.services[1].allow_direct = true;
+    cfg.services[1].node_filter.include.push("B*".into());
+    let saved = cfg.clone();
+    let dir = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(dir.path().into()))?;
+    paths.save_settings(&cfg)?;
+    let mut state = State {
+        active: Some("A".into()),
+        ..Default::default()
+    };
+    state.services.insert(
+        "Video".into(),
+        ServiceState {
+            direct: true,
+            available: false,
+            checked_at: 42,
+            ..Default::default()
+        },
+    );
+    let nodes = ["A", "B1", "B2", "B-Excluded", "auto"].map(|name| Node {
+        name: name.into(),
+        outbound: json!({"secret":"private-canary"}),
+    });
+    let sessions = Sessions::default();
+    let (_main, main) = sessions.test_session("A");
+    let (_music, music) = sessions.test_service_session("A", 0);
+    let (_video, video) = sessions.test_service_session("B1", 1);
+    let mut bot = Bot {
+        config: cfg.telegram.clone(),
+        ..Bot::default()
+    };
+    let mut control = Control::new(sessions.clone());
+    let w = alerts(cfg.language);
+    let mut serial = 0;
+    let mut feed = |bot: &mut Bot, cfg: &mut Settings, data: &str| {
+        serial += 1;
+        let update = if data.starts_with('/') {
+            message(serial, data)
+        } else {
+            click(serial, data)
+        };
+        let (tx, rx) = mpsc::channel();
+        tx.send(Poll::Update(update)).ok().unwrap();
+        bot.worker = Some(rx);
+        let action = bot.receive(&mut control, &paths, cfg, &mut state, &nodes);
+        assert!(
+            !bot.reply
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains("private-canary")
+        );
+        action
+    };
+    let button = |bot: &Bot, label: &str| {
+        bot.reply.as_ref().unwrap()["reply_markup"]["inline_keyboard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|r| r.as_array().unwrap())
+            .find(|key| key["text"] == label)
+            .unwrap()["callback_data"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    feed(&mut bot, &mut cfg, "/status");
+    let section = button(&bot, w.bot_services);
+    feed(&mut bot, &mut cfg, &section);
+    let text = bot.reply.as_ref().unwrap()["text"].as_str().unwrap();
+    assert!(text.contains(w.direct) && text.contains(w.down) && text.contains(w.bot_main_route));
+    let open = button(&bot, "2. Video");
+    feed(&mut bot, &mut cfg, &open);
+    let rows = bot.reply.as_ref().unwrap()["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows[..2]
+            .iter()
+            .all(|row| row.as_array().unwrap().len() == 1)
+    );
+    let pin = button(&bot, "2. B2");
+    assert!(bot.take_action(70, &pin).is_none());
+    assert!(matches!(feed(&mut bot, &mut cfg, &pin), Some(Action::None)));
+    assert!(cfg == saved && video.borrow().is_none());
+    assert!(
+        bot.reply.as_ref().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains("Open connections: 1")
+    );
+    let confirm = button(&bot, w.bot_close);
+    assert!(matches!(
+        feed(&mut bot, &mut cfg, &confirm),
+        Some(Action::Service(1))
+    ));
+    assert!(
+        video
+            .borrow()
+            .is_some_and(|d| d <= tokio::time::Instant::now())
+    );
+    assert!(main.borrow().is_none() && music.borrow().is_none());
+    assert_eq!(cfg.services[1].fixed_node.as_deref(), Some("B2"));
+    assert!(paths.load_settings()? == saved);
+    assert!(matches!(
+        feed(&mut bot, &mut cfg, &confirm),
+        Some(Action::None)
+    ));
+    feed(&mut bot, &mut cfg, "/services");
+    let open = button(&bot, "2. Video");
+    feed(&mut bot, &mut cfg, &open);
+    let auto = button(&bot, w.bot_auto);
+    assert!(matches!(
+        feed(&mut bot, &mut cfg, &auto),
+        Some(Action::Service(1))
+    ));
+    assert!(cfg == saved);
+
+    // Filters can change between opening the menu and choosing a node.
+    feed(&mut bot, &mut cfg, "/services");
+    let open = button(&bot, "2. Video");
+    feed(&mut bot, &mut cfg, &open);
+    let back = button(&bot, w.bot_previous);
+    feed(&mut bot, &mut cfg, &back);
+    let open = button(&bot, "2. Video");
+    feed(&mut bot, &mut cfg, &open);
+    let pin = button(&bot, "1. B1");
+    cfg.services[1].node_filter.exclude.push("B1".into());
+    assert!(matches!(feed(&mut bot, &mut cfg, &pin), Some(Action::None)));
+    assert_eq!(bot.reply.as_ref().unwrap()["text"], w.bot_filtered);
+    assert!(cfg.services[1].fixed_node.is_none());
+    assert!(paths.load_settings()? == saved);
+    assert_eq!(state.active.as_deref(), Some("A"));
+    Ok(())
+}

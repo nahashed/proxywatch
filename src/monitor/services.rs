@@ -373,6 +373,18 @@ pub(super) struct Services {
 }
 
 impl Services {
+    // A manual route change must not reset other services' failure counters.
+    pub(super) fn rescan(&mut self, index: usize) {
+        if let Some(slot) = self.schedules.get_mut(index) {
+            *slot = Schedule::new(Instant::now());
+            for task in &mut self.tasks {
+                if task.service == Some(index) {
+                    task.service = None;
+                }
+            }
+        }
+    }
+
     // Keep the previous choice for priority and event comparison, but a new
     // engine blocks dedicated ports until its first service probe succeeds.
     pub(super) fn restore_ports(&mut self, settings: &Settings, state: &mut State) {

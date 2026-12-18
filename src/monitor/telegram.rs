@@ -1,11 +1,13 @@
 //! Optional control on the monitor's existing command path. All Bot API calls
 //! borrow the same proxied client as notifications, including long polls.
+mod services;
 mod shared;
 
 use super::{Action, Node, Paths, Settings, State, control::Control};
 use crate::{
     alert_text::{AlertText, alerts},
     notifications::safe_label,
+    relay::Choice,
     storage::{Telegram, TelegramControl},
 };
 use reqwest::blocking::{Client, RequestBuilder};
@@ -74,11 +76,41 @@ pub(crate) fn keyboard(keys: Vec<Value>, shared: bool, name: &str) -> Value {
 enum Command {
     Status,
     Nodes(usize),
-    Select(Node, Option<crate::relay::Choice>),
-    Auto,
+    Services(usize),
+    ServiceNodes(String, usize),
+    Select(Route, Option<Choice>),
     Refresh,
     Pause,
     Resume,
+}
+
+#[derive(Clone)]
+struct Route {
+    service: Option<String>,
+    node: Option<Node>,
+}
+
+impl Route {
+    fn select(service: Option<&str>, node: Option<&Node>) -> Command {
+        Command::Select(
+            Self {
+                service: service.map(str::to_owned),
+                node: node.cloned(),
+            },
+            None,
+        )
+    }
+
+    fn path(&self) -> String {
+        self.service.as_ref().map_or_else(
+            || "/v1/route".to_owned(),
+            |name| format!("/v1/services/{name}/route"),
+        )
+    }
+
+    fn target(&self) -> &str {
+        self.node.as_ref().map_or("auto", |n| &n.name)
+    }
 }
 
 // Only navigation is public. Mutating buttons are opaque, bound to one
@@ -511,6 +543,7 @@ impl Bot {
         let command = match data {
             "pw:status" => Some(Command::Status),
             "pw:nodes" => Some(Command::Nodes(0)),
+            "pw:services" => Some(Command::Services(0)),
             _ => self.take_action(owner, data),
         };
         let mut menu = Menu {
@@ -519,52 +552,78 @@ impl Bot {
             actions: vec![],
         };
         let mut keys = navigation(w);
+        if !settings.services.is_empty() && !matches!(command, Some(Command::Services(_))) {
+            keys.push(json!([button(w.bot_services, "pw:services")]));
+        }
         let mut action = Action::None;
         let text = match command {
             Some(Command::Status) => status_panel(&mut menu, &mut keys, settings, state),
             Some(Command::Nodes(start)) => {
                 node_page(&mut menu, &mut keys, settings, state, nodes, start)
             }
-            Some(Command::Select(ref n, _)) if !nodes.contains(n) => w.bot_expired.to_owned(),
+            Some(Command::Services(start)) => {
+                services::list(&mut menu, &mut keys, settings, state, start)
+            }
+            Some(Command::ServiceNodes(name, start)) => {
+                services::nodes(&mut menu, &mut keys, settings, nodes, &name, start)
+            }
+            Some(Command::Select(ref route, _))
+                if route.node.as_ref().is_some_and(|n| !nodes.contains(n)) =>
+            {
+                w.bot_unknown_node.to_owned()
+            }
             Some(command) => {
                 let (path, body, selected) = match command {
-                    Command::Auto => ("/v1/route", json!({"node":"auto"}), None),
-                    Command::Refresh => ("/v1/refresh", json!({}), None),
-                    Command::Pause => ("/v1/pause", json!({}), None),
-                    Command::Resume => ("/v1/resume", json!({}), None),
-                    Command::Select(n, choice) => (
-                        "/v1/route",
-                        json!({"node":n.name,"sessions":choice}),
-                        Some(n),
+                    Command::Refresh => ("/v1/refresh".into(), json!({}), None),
+                    Command::Pause => ("/v1/pause".into(), json!({}), None),
+                    Command::Resume => ("/v1/resume".into(), json!({}), None),
+                    Command::Select(route, choice) => (
+                        route.path(),
+                        json!({"node":route.target(),"sessions":choice}),
+                        Some(route),
                     ),
-                    Command::Status | Command::Nodes(_) => unreachable!(),
+                    _ => unreachable!(),
                 };
-                match control.change(path, body, paths, settings, state, nodes) {
+                match control.change(&path, body, paths, settings, state, nodes) {
                     Ok(next) => {
                         action = next;
-                        w.bot_accepted.to_owned()
+                        if let Some(service) = selected.and_then(|r| r.service) {
+                            format!(
+                                "{}\n{}",
+                                safe_label(&service, w.service),
+                                w.bot_service_accepted
+                            )
+                        } else {
+                            w.bot_accepted.to_owned()
+                        }
                     }
-                    Err((_, error))
-                        if error["error"] == "sessions_choice_required" && selected.is_some() =>
-                    {
-                        let n = selected.unwrap();
-                        let name = safe_label(&n.name, w.unnamed);
-                        keys.insert(
-                            0,
-                            json!([
-                                menu.add(
-                                    w.bot_keep,
-                                    Command::Select(n.clone(), Some(crate::relay::Choice::Keep))
-                                ),
-                                menu.add(
-                                    w.bot_close,
-                                    Command::Select(n, Some(crate::relay::Choice::Close))
-                                )
-                            ]),
-                        );
-                        format!("{name}\n{}: {}", w.bot_sessions, error["active_sessions"])
-                    }
-                    Err(_) => w.bot_failed.to_owned(),
+                    Err((_, error)) => match (error["error"].as_str(), selected) {
+                        (Some("sessions_choice_required"), Some(route)) => {
+                            let mut name = safe_label(route.target(), w.unnamed);
+                            if let Some(service) = &route.service {
+                                name = format!("{} → {name}", safe_label(service, w.service));
+                            }
+                            keys.insert(
+                                0,
+                                json!([
+                                    menu.add(
+                                        w.bot_keep,
+                                        Command::Select(route.clone(), Some(Choice::Keep))
+                                    ),
+                                    menu.add(
+                                        w.bot_close,
+                                        Command::Select(route, Some(Choice::Close))
+                                    )
+                                ]),
+                            );
+                            format!("{name}\n{}: {}", w.bot_sessions, error["active_sessions"])
+                        }
+                        (Some("unknown_service"), _) => w.bot_unknown_service.to_owned(),
+                        (Some("unknown_node"), _) => w.bot_unknown_node.to_owned(),
+                        (Some("filtered_pin"), _) => w.bot_filtered.to_owned(),
+                        (Some("conflicting_pins"), _) => w.bot_pins_conflict.to_owned(),
+                        _ => w.bot_failed.to_owned(),
+                    },
                 }
             }
             None => w.bot_expired.to_owned(),
@@ -715,6 +774,7 @@ fn authorized<'a>(
         let data = match command {
             "/start" | "/help" | "/status" => "pw:status",
             "/nodes" => "pw:nodes",
+            "/services" => "pw:services",
             _ => return None,
         };
         (msg, &msg["from"], data)
@@ -727,23 +787,8 @@ fn authorized<'a>(
         .then_some((owner, data))
 }
 
-fn status_panel(
-    menu: &mut Menu,
-    keys: &mut Vec<Value>,
-    settings: &Settings,
-    state: &State,
-) -> String {
-    let w = alerts(settings.language);
-    keys.push(json!([
-        menu.add(w.bot_auto, Command::Auto),
-        menu.add(w.bot_refresh, Command::Refresh)
-    ]));
-    keys.push(json!([if state.paused {
-        menu.add(w.bot_resume, Command::Resume)
-    } else {
-        menu.add(w.bot_pause, Command::Pause)
-    }]));
-    let active = state
+fn main_route(state: &State, w: &AlertText) -> String {
+    state
         .active
         .as_deref()
         .map(|n| safe_label(n, w.unnamed))
@@ -753,7 +798,26 @@ fn status_panel(
             } else {
                 w.stopped.into()
             }
-        });
+        })
+}
+
+fn status_panel(
+    menu: &mut Menu,
+    keys: &mut Vec<Value>,
+    settings: &Settings,
+    state: &State,
+) -> String {
+    let w = alerts(settings.language);
+    keys.push(json!([
+        menu.add(w.bot_auto, Route::select(None, None)),
+        menu.add(w.bot_refresh, Command::Refresh)
+    ]));
+    keys.push(json!([if state.paused {
+        menu.add(w.bot_resume, Command::Resume)
+    } else {
+        menu.add(w.bot_pause, Command::Pause)
+    }]));
+    let active = main_route(state, w);
     let up = state
         .nodes
         .values()
@@ -813,9 +877,7 @@ fn node_page(
             && settings.can_pin_main(&node.name)
             && !settings.excluded_nodes.contains(&node.name)
         {
-            keys.push(json!([
-                menu.add(&label, Command::Select(node.clone(), None))
-            ]));
+            keys.push(json!([menu.add(&label, Route::select(None, Some(node)))]));
         }
     }
     let mut pages = vec![];

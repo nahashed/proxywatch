@@ -70,7 +70,7 @@ pub(super) enum Action {
     Reload(Option<Command>),
     Refresh,
     Rescan,
-    Services,
+    Service(usize),
     None,
 }
 
@@ -256,9 +256,9 @@ impl Control {
                     }
                     Ok(())
                 };
+                let scope =
+                    service.and_then(|s| settings.services.iter().position(|r| r.name == s));
                 if let Some(name) = &node {
-                    let scope =
-                        service.and_then(|s| settings.services.iter().position(|r| r.name == s));
                     use crate::relay::SelectionError;
                     let timeout = std::time::Duration::from_secs(settings.drain_seconds);
                     self.sessions
@@ -278,11 +278,11 @@ impl Control {
                     persist().map_err(|_| (409, json!({"error":"save_failed"})))?;
                 }
                 *settings = updated;
-                if let Some(name) = service {
-                    if let Some(status) = state.services.get_mut(name) {
+                if let Some(index) = scope {
+                    if let Some(status) = state.services.get_mut(&settings.services[index].name) {
                         status.preferred = None;
                     }
-                    Ok(Action::Services)
+                    Ok(Action::Service(index))
                 } else {
                     self.pause = None;
                     state.paused = false;

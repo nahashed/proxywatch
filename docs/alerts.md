@@ -36,6 +36,14 @@ Open **Status** or **Nodes** under an alert, or send `/status` or `/nodes`. **St
 
 Each node has its own row. Two buttons share a row only when both labels are at most 12 characters long. The node list shows the stage of a failed check when known. Select a node to route new connections through it. If other connections are open, **Keep** lets them finish within `drain_seconds` and **Close** disconnects them immediately. Confirm in the same account within five minutes. Open a new menu if the buttons expire. Chat actions never rewrite the saved configuration.
 
+### Choose a route for one service
+
+Open **Services** in **Status** or send `/services` to see the current route and last check for each service. Only services with `own_route: true` have a button. The others follow the main route.
+
+Tap a service to see the nodes allowed by its filter, exclusions and any fixed main route. Choose a node or use **Auto** to clear just that service’s pin. **Back** returns to the list. If asked, choose **Keep** or **Close** for that service’s open connections. The buttons expire after five minutes and only the account that opened the panel can use them once. The change leaves other routes and the settings file untouched.
+
+With `allow_direct: true`, the service can use a direct connection when its fixed node fails. The list shows the route separately from the check result, so a direct route can still show a failed check.
+
 ### One bot for several instances
 
 Use shared mode to control several servers from the same bot. Each instance reads only commands from its configured chat. You can use one private chat for all of them or assign different chats.
@@ -49,8 +57,8 @@ printf '%s\n' '{"telegram":{"control":true,"shared":true}}' | pwch configure --s
 pwch reload
 ```
 
-- `/status` and `/nodes` ask every instance in your chat for a panel. Check the name in the header before choosing a node.
-- `/status ct7` matches both `ct707` and `ct717`. Use `/nodes ct717` to narrow the list. Matching ignores case. In groups you can also address the bot by its Telegram username.
+- `/status`, `/nodes` and `/services` ask every instance in your chat for a panel. Check the name in the header before choosing a node.
+- `/status ct7` matches both `ct707` and `ct717`. Use `/nodes ct717` or `/services ct717` to ask just one instance. Matching ignores case. In groups you can also address the bot by its Telegram username.
 - Buttons under a panel or alert go back to the instance that sent it. On older, unlabelled menus, **Status** and **Nodes** reach all instances. Open a fresh panel for other actions.
 
 Allow a few seconds for the first reply. After a button press, the selected instance polls more often for one minute. A slow connection or several servers polling together can push the wait past 10 seconds. An instance that cannot poll during the 30-second delivery window may miss a command. After a restart, queued commands are skipped. If a reply is missing, check `/status` before repeating an action.

@@ -111,6 +111,23 @@ impl Sessions {
         self.register(name)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_service_session(
+        &self,
+        name: &str,
+        service: usize,
+    ) -> (impl Drop, watch::Receiver<Option<Instant>>) {
+        let (lease, deadline) = self.register(name);
+        self.0
+            .lock()
+            .unwrap()
+            .clients
+            .get_mut(&lease.id)
+            .unwrap()
+            .service = Some(service);
+        (lease, deadline)
+    }
+
     pub(super) fn register(&self, name: &str) -> (Lease, watch::Receiver<Option<Instant>>) {
         let mut registry = self.0.lock().unwrap();
         registry.next += 1;

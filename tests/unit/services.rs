@@ -644,3 +644,26 @@ fn dedicated_ports_wait_for_fresh_checks_without_losing_priority() {
     assert_eq!(next.active.as_deref(), Some("C"));
     assert!(change(&service, previous, &next).is_none());
 }
+
+#[test]
+fn changing_one_service_preserves_other_schedules_and_pending_probes() {
+    let future = Instant::now() + Duration::from_secs(600);
+    let mut monitor = Services::default();
+    for index in 0..2 {
+        let mut slot = Schedule::new(future);
+        slot.failures = 2;
+        monitor.schedules.push(slot);
+        monitor.tasks.push(Task {
+            service: Some(index),
+            target: Target::Node(0),
+            result: mpsc::channel().1,
+        });
+    }
+    monitor.rescan(1);
+    assert_eq!(monitor.schedules[0].at, future);
+    assert_eq!(monitor.schedules[0].failures, 2);
+    assert_eq!(monitor.tasks[0].service, Some(0));
+    assert!(monitor.schedules[1].at <= Instant::now());
+    assert_eq!(monitor.schedules[1].failures, 0);
+    assert_eq!(monitor.tasks[1].service, None);
+}

@@ -126,7 +126,7 @@ pub(super) fn address(
             data = button;
             true
         } else {
-            expired = !matches!(raw, "pw:status" | "pw:nodes");
+            expired = !matches!(raw, "pw:status" | "pw:nodes" | "pw:services");
             false
         }
     } else {

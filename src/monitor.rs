@@ -1059,7 +1059,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
                     probes.reserves = probes.active;
                     inventory_changed = true;
                 }
-                Action::Services => reset_services = true,
+                Action::Service(index) => services.rescan(index),
                 Action::None => {}
             }
         }
