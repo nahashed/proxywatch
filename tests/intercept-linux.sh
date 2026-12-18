@@ -288,6 +288,10 @@ JSON
     else
         start
     fi
+    jq -e --arg scope "$scope" '.intercept.checks |
+        .consecutive_failures == 0 and .budget_ms == 1500 and .checked_at > 0 and
+        .http.result == "ok" and .http.elapsed_ms >= 0 and
+        (if $scope == "selected" then .dns.result == "ok" else .dns == null end)' "$dir/status.log" >/dev/null
     rules >"$dir/active"
     if lan curl -fsS --noproxy '*' --max-time 1 http://10.75.0.1:443/ 2>/dev/null; then
         echo 'Management policy no longer enforced' >&2
@@ -318,10 +322,15 @@ JSON
             echo "Simulating a stalled $failure probe"
             gw iptables -I OUTPUT 1 "${drop[@]}" -j DROP
             wait_for "$failure"
+            jq -e --arg stage "$failure" '.intercept.checks |
+                .consecutive_failures >= 1 and
+                (if $stage == "dns" then .dns.result == "timeout" and .http == null
+                 else .dns.result == "ok" and .http.result == "timeout" end)' "$dir/status.log" >/dev/null
             kill -0 "$child"
             direct
             gw iptables -D OUTPUT "${drop[@]}" -j DROP
             wait_for active
+            jq -e '.intercept.checks.consecutive_failures == 0' "$dir/status.log" >/dev/null
             kill -0 "$child"
             selected 9.9.9.2 A 9.9.9.2 10.75.0.2
             rules >"$dir/recovered"

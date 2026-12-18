@@ -1,5 +1,5 @@
 use super::*;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 fn endpoint(listener: &TcpListener) -> Endpoint {
     (
@@ -63,11 +63,15 @@ async fn an_open_proxy_cannot_fake_success_or_hold_the_guard() {
         };
         let budget = Duration::from_millis(120);
         let (result, ()) = timeout(Duration::from_secs(2), async {
-            tokio::join!(check_with(Scope::All, &proxy, 0, budget), responder)
+            tokio::join!(check_with(None, &proxy, 0, budget, None), responder)
         })
         .await
         .unwrap();
-        assert_eq!(result, Err(Reason::Request));
+        assert_eq!(result.failure(), Some(Reason::Request));
+        assert_eq!(result.dns, None);
+        assert_eq!(result.http.unwrap().result, Outcome::Timeout);
+        assert_eq!(result.consecutive_failures, 1);
+        assert_eq!(result.budget_ms, 120);
     }
 }
 
@@ -102,4 +106,21 @@ async fn wildcard_listener_conflict_prevents_the_http_check() {
         .await
         .unwrap();
     assert!(result.is_none());
+}
+
+#[tokio::test]
+async fn failed_dns_skips_http_and_counts_failed_rounds() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let proxy = endpoint(&listener);
+    let first = check_with(Some(addr), &proxy, 0, Duration::from_millis(40), None).await;
+    assert_eq!(first.failure(), Some(Reason::Dns));
+    assert_eq!(first.dns.unwrap().result, Outcome::Timeout);
+    assert!(first.http.is_none());
+    assert_eq!(first.consecutive_failures, 1);
+    drop(listener);
+    let second = check_with(Some(addr), &proxy, 0, BUDGET, Some(first)).await;
+    assert_eq!(second.dns.unwrap().result, Outcome::Failed);
+    assert!(second.http.is_none());
+    assert_eq!(second.consecutive_failures, 2);
 }

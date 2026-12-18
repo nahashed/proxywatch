@@ -807,6 +807,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
         })
     });
     state.intercept = crate::intercept::Status::Disabled;
+    state.intercept_checks = None;
     #[cfg(target_os = "linux")]
     let gateway = crate::intercept::Guard::start(paths, &settings, notifier.clone())?;
     state.restore_watch(&settings);
@@ -1463,6 +1464,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     #[cfg(target_os = "linux")]
     drop(gateway);
     state.intercept = crate::intercept::Status::Disabled;
+    state.intercept_checks = None;
     relay.set(None)?;
     drop(draining);
     state.active_sessions.clear();

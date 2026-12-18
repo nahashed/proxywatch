@@ -24,6 +24,13 @@ const EVENTS: &[&str] = &[
     "route.blocked",
     "internet.down",
     "internet.up",
+    "intercept.active",
+    "intercept.xray",
+    "intercept.memory",
+    "intercept.firewall",
+    "intercept.tproxy_unavailable",
+    "intercept.dns",
+    "intercept.request",
     "node.up",
     "node.down",
     "service.route.switched",
@@ -126,6 +133,9 @@ pub fn from_history(settings: &Settings, entry: &Event) -> Vec<Value> {
     let from = label(entry.from.as_deref());
     let to = label(entry.to.as_deref());
     match entry.kind.as_str() {
+        kind if kind.starts_with("intercept.") && EVENTS.contains(&kind) => {
+            emit(kind, json!({"checks":entry.intercept_checks}));
+        }
         kind @ ("internet.down" | "internet.up") => emit(kind, json!({})),
         kind @ ("switch" | "failback" | "outage" | "recovery") => {
             let kind = match kind {

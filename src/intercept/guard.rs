@@ -1,4 +1,4 @@
-use super::{Intercept, PORTS, Reason, Scope, Status, firewall, probe, xray};
+use super::{Checks, Intercept, PORTS, Reason, Scope, Status, firewall, probe, xray};
 use crate::{
     runtime_text::message,
     single::Single,
@@ -23,7 +23,7 @@ struct Target {
 
 pub struct Guard {
     target: watch::Sender<Target>,
-    changes: Receiver<Status>,
+    changes: Receiver<(Status, Option<Checks>)>,
     worker: Option<thread::JoinHandle<Result<()>>>,
 }
 
@@ -113,8 +113,8 @@ fn networks(settings: &Settings) -> Result<Vec<String>> {
 
 impl Guard {
     pub fn start(paths: &Paths, settings: &Settings, wake: SyncSender<()>) -> Result<Option<Self>> {
-        let dir = paths.directory().to_owned();
-        firewall::cleanup(&dir).map_err(|_| anyhow::anyhow!(message!(intercept_cleanup)))?;
+        let dir = firewall::reset(paths.directory(), settings.intercept.is_some())
+            .map_err(|_| anyhow::anyhow!(message!(intercept_cleanup)))?;
         let Some(config) = settings.intercept.clone() else {
             return Ok(None);
         };
@@ -132,6 +132,7 @@ impl Guard {
             .spawn(move || {
                 let mut status = Status::Disabled;
                 let mut health = Health::default();
+                let mut checks = None;
                 let mut endpoint = Target::default();
                 loop {
                     if current.has_changed().unwrap_or(true) {
@@ -143,9 +144,10 @@ impl Guard {
                     }
                     let next = runtime
                         .block_on(health.check(&dir, &config, &nets, &endpoint, &current, status));
-                    if next != status {
+                    if next != status || checks != health.checks {
                         status = next;
-                        if tx.send(next).is_err() {
+                        checks = health.checks;
+                        if tx.send((next, checks)).is_err() {
                             break;
                         }
                         let _ = wake.try_send(());
@@ -175,9 +177,15 @@ impl Guard {
             worker.thread().unpark();
         }
         let mut changed = false;
-        for status in self.changes.try_iter() {
+        for (status, checks) in self.changes.try_iter() {
+            // Refresh the in-memory API on every probe, checkpoint only on transitions.
+            state.intercept_checks = checks;
+            if status == state.intercept {
+                continue;
+            }
             state.intercept = status;
             state.history.push(Event {
+                intercept_checks: checks,
                 at,
                 started_at: state.started_at,
                 kind: match status {
@@ -238,6 +246,7 @@ struct Health {
     firewall: Option<Instant>,
     probe: Option<Instant>,
     recovering: bool,
+    checks: Option<Checks>,
 }
 
 impl Health {
@@ -279,7 +288,9 @@ impl Health {
             {
                 return suspend(dir, Reason::Firewall);
             }
-            if let Err(reason) = probe::check(cfg.scope, proxy).await {
+            let checks = probe::check(cfg.scope, proxy, self.checks).await;
+            self.checks = Some(checks);
+            if let Some(reason) = checks.failure() {
                 self.recovering = true;
                 return suspend(dir, reason);
             }

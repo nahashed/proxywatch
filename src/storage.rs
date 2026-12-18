@@ -572,6 +572,8 @@ pub enum ServiceReason {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Event {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intercept_checks: Option<crate::intercept::Checks>,
     pub at: u64,
     pub kind: String,
     pub from: Option<String>,
@@ -654,6 +656,8 @@ pub enum TelegramControl {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intercept_checks: Option<crate::intercept::Checks>,
     pub intercept: crate::intercept::Status,
     pub telegram_control: TelegramControl,
     // Bot ID digest, last update seen and snapshot time. No message contents.

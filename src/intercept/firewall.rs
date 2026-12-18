@@ -499,6 +499,51 @@ pub(super) fn validate(config: &Intercept) -> Result<()> {
     preflight(config).map(drop)
 }
 
+// Rules only live until reboot. On Entware store their recovery records in
+// RAM, shared by the guard and the supervisor's independent cleanup process.
+// Resolve the installation once, before entering the guard thread.
+fn volatile_directory(root: &Path, directory: &Path, create: bool) -> Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let canonical = directory.canonicalize()?;
+    let hash = ring::digest::digest(
+        &ring::digest::SHA256,
+        canonical.as_os_str().as_encoded_bytes(),
+    );
+    let id = u128::from_be_bytes(hash.as_ref()[..16].try_into()?);
+    let path = root.join(format!("proxywatch-intercept-{id:032x}"));
+    if create
+        && let Err(err) = fs::DirBuilder::new().mode(0o700).create(&path)
+        && err.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(err.into());
+    }
+    match fs::symlink_metadata(&path) {
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => (),
+        meta => {
+            let meta = meta?;
+            ensure!(
+                meta.is_dir()
+                    && meta.mode() & 0o077 == 0
+                    && meta.uid() == fs::metadata("/proc/self")?.uid(),
+                "unsafe interception directory"
+            );
+        }
+    }
+    Ok(path)
+}
+
+pub(super) fn reset(directory: &Path, enabled: bool) -> Result<std::path::PathBuf> {
+    if !crate::ENTWARE {
+        cleanup(directory)?;
+        return Ok(directory.to_owned());
+    }
+    let runtime = volatile_directory(Path::new("/tmp"), directory, enabled)?;
+    cleanup(&runtime)?;
+    // Clean records from pre-1.12.3 installations before taking ownership.
+    cleanup(directory)?;
+    Ok(runtime)
+}
+
 fn load(directory: &Path) -> Result<Option<Owner>> {
     let data = match fs::read(directory.join(JOURNAL)) {
         Ok(data) => data,

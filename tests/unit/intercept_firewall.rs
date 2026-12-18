@@ -123,3 +123,23 @@ fn management_https_exception_requires_the_exact_gateway_mark() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn volatile_records_survive_a_process_restart_and_reject_symlinks() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let ram = tempfile::tempdir()?;
+    let config = tempfile::tempdir()?;
+    let runtime = volatile_directory(ram.path(), config.path(), true)?;
+    assert_ne!(runtime, volatile_directory(ram.path(), ram.path(), false)?);
+    save(&runtime, JOURNAL, &owner())?;
+    assert!(load(config.path())?.is_none());
+    let alias = ram.path().join("config");
+    symlink(config.path(), &alias)?;
+    let recovered = volatile_directory(ram.path(), &alias, false)?;
+    assert_eq!(load(&recovered)?.unwrap().marker, owner().marker);
+    fs::remove_dir_all(&runtime)?;
+    symlink(config.path(), &runtime)?;
+    assert!(volatile_directory(ram.path(), config.path(), false).is_err());
+    assert!(volatile_directory(ram.path(), config.path(), true).is_err());
+    Ok(())
+}

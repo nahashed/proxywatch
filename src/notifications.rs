@@ -124,6 +124,8 @@ impl Alert {
                 Line::Field(words.route, format!("{previous} → {next}")),
                 Line::Field(words.reason, reason.into()),
             ]);
+        } else if let Some(checks) = event.intercept_checks {
+            sections.push(checks.lines(words).into_iter().map(Line::Text).collect());
         } else if subscription_event {
             subscription_details(lang, zone.as_ref(), event, &mut sections);
         } else {

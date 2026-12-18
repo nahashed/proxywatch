@@ -402,3 +402,65 @@ fn reload_endpoint_is_private_and_only_valid_during_this_run() -> Result<()> {
 
 #[path = "clash.rs"]
 mod clash_tests;
+
+#[test]
+fn intercept_status_uses_live_checks_without_rewriting_the_snapshot() -> Result<()> {
+    use crate::intercept::{Reason, Status};
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let _lock = paths.lock()?;
+    let mut state = State {
+        status: "healthy".into(),
+        intercept: Status::Active,
+        ..State::default()
+    };
+    paths.save_state(&mut state)?;
+    let settings = Settings::default();
+    let server = Server::start(&paths, &settings, mpsc::sync_channel(1).0)?;
+    let checks = json!({
+        "checked_at": 100,
+        "budget_ms": 1500,
+        "consecutive_failures": 2,
+        "dns": {"result": "timeout", "elapsed_ms": 1501},
+        "http": null
+    });
+    state.intercept = Status::Suspended {
+        reason: Reason::Dns,
+    };
+    state.intercept_checks = Some(serde_json::from_value(checks.clone())?);
+    server.update(&settings, &state, &[]);
+    let mut output = Vec::new();
+    crate::automation::status(&paths, Some(&mut output))?;
+    let report: Value = serde_json::from_slice(&output)?;
+    assert_eq!(
+        report["intercept"],
+        json!({"state":"suspended","reason":"dns","checks":checks})
+    );
+    assert!(paths.read_snapshot()?.intercept_checks.is_none());
+    assert_eq!(
+        crate::automation::summary(&state, true, false)["intercept"],
+        json!({"state":"disabled"})
+    );
+
+    let event = crate::storage::Event {
+        kind: "intercept.dns".into(),
+        intercept_checks: state.intercept_checks,
+        active: Some("private-canary".into()),
+        ..Default::default()
+    };
+    let events = crate::webhooks::from_history(&settings, &event);
+    assert_eq!(events[0]["data"], json!({"checks":checks}));
+    for (language, label) in [
+        (crate::i18n::Language::En, "timeout"),
+        (crate::i18n::Language::Ru, "тайм-аут"),
+    ] {
+        let settings = Settings {
+            language,
+            ..Default::default()
+        };
+        let message = crate::notifications::Alert::from_event(&settings, &event, false)?.text();
+        assert!(message.contains(label) && message.contains("1501") && message.contains("HTTP"));
+        assert!(!message.contains("private-canary"));
+    }
+    Ok(())
+}

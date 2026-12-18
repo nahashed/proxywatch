@@ -1,6 +1,6 @@
 //! Probe the shared Xray locally. A slow WAN, a blocked web site or a failed
 //! provider must not be mistaken for a broken interception engine.
-use super::{PORTS, Reason, Scope, xray};
+use super::{Checks, Measurement, Outcome, PORTS, Reason, Scope, xray};
 use crate::{storage::ProxyAuth, subscription::doh::wire};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::rand::{SystemRandom, generate};
@@ -12,7 +12,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    time::timeout,
+    time::{Instant, timeout_at},
 };
 
 const BUDGET: Duration = Duration::from_millis(1500);
@@ -84,28 +84,77 @@ async fn http(proxy: &Endpoint, port: u16) -> Option<()> {
     Some(())
 }
 
-pub(super) async fn check(scope: Scope, proxy: &Endpoint) -> Result<(), Reason> {
-    check_with(scope, proxy, PORTS[0], BUDGET).await
+async fn measure(deadline: Instant, stage: impl Future<Output = Option<()>>) -> Measurement {
+    let start = Instant::now();
+    let result = match timeout_at(deadline, stage).await {
+        Ok(Some(())) => Outcome::Ok,
+        Ok(None) => Outcome::Failed,
+        Err(_) => Outcome::Timeout,
+    };
+    Measurement {
+        result,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    }
+}
+
+impl Checks {
+    pub(super) fn failure(self) -> Option<Reason> {
+        if self.dns.is_some_and(|m| m.result != Outcome::Ok) {
+            Some(Reason::Dns)
+        } else if self.http.is_none_or(|m| m.result != Outcome::Ok) {
+            Some(Reason::Request)
+        } else {
+            None
+        }
+    }
+}
+
+pub(super) async fn check(scope: Scope, proxy: &Endpoint, previous: Option<Checks>) -> Checks {
+    let dns_addr = (scope == Scope::Selected).then(|| {
+        (
+            xray::ORIGIN
+                .parse::<Ipv4Addr>()
+                .expect("gateway origin is an IPv4 literal"),
+            PORTS[2],
+        )
+            .into()
+    });
+    check_with(dns_addr, proxy, PORTS[0], BUDGET, previous).await
 }
 
 async fn check_with(
-    scope: Scope,
+    dns_addr: Option<SocketAddr>,
     proxy: &Endpoint,
     port: u16,
     budget: Duration,
-) -> Result<(), Reason> {
-    let mut stage = Reason::Dns;
-    // A single deadline covers connect, upload and all reads, even if a
-    // peer sends one byte at a time. Dropping the future closes the sockets.
-    let result = timeout(budget, async {
-        if scope == Scope::Selected {
-            dns((xray::ORIGIN.parse::<Ipv4Addr>().ok()?, PORTS[2]).into()).await?;
-        }
-        stage = Reason::Request;
-        http(proxy, port).await
-    })
-    .await;
-    result.ok().flatten().ok_or(stage)
+    previous: Option<Checks>,
+) -> Checks {
+    // Both stages share one deadline. An unattempted stage is null, never a success.
+    let deadline = Instant::now() + budget;
+    let dns = match dns_addr {
+        Some(addr) => Some(measure(deadline, dns(addr)).await),
+        None => None,
+    };
+    let http = if dns.is_none_or(|m| m.result == Outcome::Ok) {
+        Some(measure(deadline, http(proxy, port)).await)
+    } else {
+        None
+    };
+    let mut checks = Checks {
+        checked_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        budget_ms: budget.as_millis() as u64,
+        dns,
+        http,
+        consecutive_failures: 0,
+    };
+    if checks.failure().is_some() {
+        checks.consecutive_failures =
+            previous.map_or(1, |p| p.consecutive_failures.saturating_add(1));
+    }
+    checks
 }
 
 #[cfg(test)]

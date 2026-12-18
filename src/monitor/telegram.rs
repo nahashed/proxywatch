@@ -833,6 +833,12 @@ fn status_panel(
     );
     if settings.intercept.is_some() {
         text.push_str(&format!("\n{}", state.intercept.label(w)));
+        if let Some(checks) = state.intercept_checks {
+            for line in checks.lines(w) {
+                text.push('\n');
+                text.push_str(&line);
+            }
+        }
     }
     if state.internet == Some(false) {
         text.push_str(&format!("\n{}", w.internet_down));

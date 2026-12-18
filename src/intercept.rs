@@ -94,6 +94,60 @@ pub enum Reason {
     Request,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Outcome {
+    Ok,
+    Failed,
+    Timeout,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Measurement {
+    result: Outcome,
+    elapsed_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Checks {
+    pub checked_at: u64,
+    budget_ms: u64,
+    consecutive_failures: u32,
+    dns: Option<Measurement>,
+    http: Option<Measurement>,
+}
+
+impl Checks {
+    pub fn lines(self, words: &AlertText) -> [String; 3] {
+        let stage = |label: &str, measurement: Option<Measurement>| {
+            let Some(m) = measurement else {
+                return format!("{label} · {}", words.check_skipped);
+            };
+            let outcome = match m.result {
+                Outcome::Ok => words.check_passed,
+                Outcome::Failed => words.check_failed,
+                Outcome::Timeout => words.check_timeout,
+            };
+            format!(
+                "{label} · {outcome} · {} {}",
+                m.elapsed_ms, words.milliseconds
+            )
+        };
+        [
+            stage("DNS", self.dns),
+            stage("HTTP", self.http),
+            format!(
+                "{}: {} · {}: {} {}",
+                words.check_failures,
+                self.consecutive_failures,
+                words.check_budget,
+                self.budget_ms,
+                words.milliseconds
+            ),
+        ]
+    }
+}
+
 impl Status {
     pub fn snapshot(self, running: bool) -> Self {
         if running { self } else { Self::Disabled }
@@ -133,7 +187,7 @@ pub fn cleanup(paths: &Paths) -> Result<()> {
             return Ok(());
         }
         let _lock = paths.lock()?;
-        firewall::cleanup(paths.directory())
+        firewall::reset(paths.directory(), false)
             .map_err(|_| anyhow::anyhow!(message!(intercept_cleanup)))?;
     }
     #[cfg(not(target_os = "linux"))]

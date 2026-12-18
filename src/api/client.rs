@@ -49,10 +49,10 @@ fn send(paths: &Paths, api: &super::Config, path: &str, body: Option<Value>) -> 
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(5))
         .timeout((path != "/v1/events").then(|| {
-            Duration::from_secs(if path == "/v1/paths" {
-                super::paths::TIMEOUT_SECONDS + 5
-            } else {
-                65
+            Duration::from_secs(match path {
+                "/v1/paths" => super::paths::TIMEOUT_SECONDS + 5,
+                "/v1/status" => 1,
+                _ => 65,
             })
         }));
     let (origin, token) = match api.listen.as_deref() {

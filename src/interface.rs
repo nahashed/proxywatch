@@ -99,10 +99,13 @@ pub fn run(paths: &Paths, explicit_directory: bool) -> Result<()> {
     loop {
         let settings = paths.load_settings()?;
         ui.set_language(settings.language);
-        let state = paths.load_state()?;
+        let mut state = paths.load_state()?;
         let service =
             crate::user_service::UserService::installed(paths.directory(), explicit_directory);
         let monitor_running = crate::stop::running(paths)?;
+        if monitor_running {
+            crate::automation::refresh_checks(paths, &mut state);
+        }
         let running = monitor_running
             || service
                 .as_ref()
@@ -1767,12 +1770,17 @@ impl Interface {
         }
         self.line(overview::telegram_control(self.language, state, running))?;
         if settings.intercept.is_some() {
-            self.line(
-                state
-                    .intercept
-                    .snapshot(running)
-                    .label(crate::alert_text::alerts(self.language)),
-            )?;
+            let words = crate::alert_text::alerts(self.language);
+            let label = state.intercept.snapshot(running).label(words);
+            if running && let Some(checks) = state.intercept_checks {
+                let age = elapsed_label(self.language, now(), checks.checked_at);
+                self.line(&format!("{label} · {age}"))?;
+                for line in checks.lines(words) {
+                    self.line(&line)?;
+                }
+            } else {
+                self.line(label)?;
+            }
         }
         if state.updated_at == 0 {
             self.line(tui!(self.language, no_state))?;

@@ -73,12 +73,39 @@ fn apply_patch(current: &mut Value, patch: Value) {
     }
 }
 
+// Probes refresh the in-memory API without forcing a new disk snapshot.
+// If the API is disabled or unavailable, keep the timestamped saved result.
+pub(crate) fn refresh_checks(paths: &Paths, state: &mut crate::storage::State) {
+    #[derive(serde::Deserialize)]
+    struct Snapshot {
+        intercept: Gateway,
+    }
+    #[derive(serde::Deserialize)]
+    struct Gateway {
+        #[serde(flatten)]
+        status: crate::intercept::Status,
+        checks: Option<crate::intercept::Checks>,
+    }
+    if state.intercept != crate::intercept::Status::Disabled
+        && let Ok(response) = crate::api::client::monitor_request(paths, "/v1/status", None)
+        && response.status().is_success()
+        && let Ok(snapshot) =
+            serde_json::from_reader::<_, Snapshot>(response.take(16 * 1024 * 1024))
+    {
+        state.intercept = snapshot.intercept.status;
+        state.intercept_checks = snapshot.intercept.checks;
+    }
+}
+
 pub fn status(paths: &Paths, output: Option<impl Write>) -> Result<bool> {
-    let state = paths
+    let mut state = paths
         .read_snapshot()
         .map_err(|_| anyhow!(text().read_state))?;
     let running = crate::stop::running(paths).map_err(|_| anyhow!(text().read_state))?;
     if let Some(mut output) = output {
+        if running {
+            refresh_checks(paths, &mut state);
+        }
         let mut summary = summary(&state, paths.has_settings(), running);
         if let Some(geo) = &state.geo_update {
             summary["geo_update"] = json!({"checked_at":geo.checked_at,"success":geo.success,"restart_required":geo.restart_required});
@@ -94,13 +121,17 @@ pub fn status(paths: &Paths, output: Option<impl Write>) -> Result<bool> {
 
 pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -> Value {
     let status = crate::stop::snapshot_status(&state.status, running);
+    let mut intercept = json!(state.intercept.snapshot(running));
+    if running && let Some(checks) = state.intercept_checks {
+        intercept["checks"] = json!(checks);
+    }
     // Subscription labels, diagnostic URLs and queued messages may contain credentials.
     json!({
         "schema_version": 1,
         "configured": configured,
         "paused": state.paused,
         "telegram_control": if running { state.telegram_control } else { crate::storage::TelegramControl::Disabled },
-        "intercept":state.intercept.snapshot(running),
+        "intercept":intercept,
         "main_direct": running && state.main_direct,
         "internet": state.internet,
         "status": status,
