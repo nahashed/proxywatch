@@ -1,4 +1,6 @@
-use super::{Checks, Intercept, PORTS, Reason, Scope, Status, firewall, probe, xray};
+use super::{
+    Checks, FirewallIssue, Intercept, PORTS, Reason, Scope, Status, firewall, probe, xray,
+};
 use crate::{
     runtime_text::message,
     single::Single,
@@ -23,7 +25,7 @@ struct Target {
 
 pub struct Guard {
     target: watch::Sender<Target>,
-    changes: Receiver<(Status, Option<Checks>)>,
+    changes: Receiver<(Status, Option<Checks>, Option<FirewallIssue>)>,
     worker: Option<thread::JoinHandle<Result<()>>>,
 }
 
@@ -136,7 +138,10 @@ impl Guard {
                 let mut endpoint = Target::default();
                 loop {
                     if current.has_changed().unwrap_or(true) {
-                        health = Health::default();
+                        health = Health {
+                            installed: health.installed.take(),
+                            ..Health::default()
+                        };
                         endpoint = current.borrow_and_update().clone();
                     }
                     if endpoint.pid == u32::MAX {
@@ -144,10 +149,20 @@ impl Guard {
                     }
                     let next = runtime
                         .block_on(health.check(&dir, &config, &nets, &endpoint, &current, status));
-                    if next != status || checks != health.checks {
+                    let mut notify = next != status || checks != health.checks;
+                    if next == Status::Active {
+                        for issue in health.repaired.drain(..) {
+                            tx.send((next, health.checks, Some(issue))).ok();
+                            notify = true;
+                        }
+                    } else {
+                        health.repaired.clear();
+                        health.installed = None;
+                    }
+                    if notify {
                         status = next;
                         checks = health.checks;
-                        if tx.send((next, checks)).is_err() {
+                        if tx.send((next, checks, health.failure.take())).is_err() {
                             break;
                         }
                         let _ = wake.try_send(());
@@ -177,18 +192,20 @@ impl Guard {
             worker.thread().unpark();
         }
         let mut changed = false;
-        for (status, checks) in self.changes.try_iter() {
+        for (status, checks, firewall) in self.changes.try_iter() {
             // Refresh the in-memory API on every probe, checkpoint only on transitions.
             state.intercept_checks = checks;
-            if status == state.intercept {
+            if status == state.intercept && firewall.is_none() {
                 continue;
             }
             state.intercept = status;
             state.history.push(Event {
                 intercept_checks: checks,
+                firewall,
                 at,
                 started_at: state.started_at,
                 kind: match status {
+                    Status::Active if firewall.is_some() => "intercept.repaired",
                     Status::Active => "intercept.active",
                     Status::Suspended {
                         reason: Reason::Memory,
@@ -244,12 +261,33 @@ impl Drop for Guard {
 struct Health {
     module: super::tproxy::Loader,
     firewall: Option<Instant>,
+    installed: Option<firewall::Installed>,
+    repaired: Vec<FirewallIssue>,
+    failure: Option<FirewallIssue>,
     probe: Option<Instant>,
     recovering: bool,
     checks: Option<Checks>,
 }
 
 impl Health {
+    fn reconcile(&mut self, dir: &Path, all: bool) -> Result<bool, Status> {
+        let Some(installed) = self.installed.as_ref() else {
+            return Err(suspend(dir, Reason::Firewall));
+        };
+        match installed.reconcile(dir, all) {
+            Ok(issues) => {
+                let changed = !issues.is_empty();
+                self.repaired.extend(issues);
+                Ok(changed)
+            }
+            Err(issue) => {
+                self.failure = Some(issue);
+                self.probe = None;
+                Err(suspend(dir, Reason::Firewall))
+            }
+        }
+    }
+
     async fn check(
         &mut self,
         dir: &Path,
@@ -274,6 +312,14 @@ impl Health {
         let Some(proxy) = &target.proxy else {
             return suspend(dir, Reason::Xray);
         };
+        if status == Status::Active {
+            if let Err(suspended) = self.reconcile(dir, verify) {
+                return suspended;
+            }
+            if verify {
+                self.firewall = Some(Instant::now());
+            }
+        }
         if self
             .probe
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
@@ -288,7 +334,19 @@ impl Health {
             {
                 return suspend(dir, Reason::Firewall);
             }
-            let checks = probe::check(cfg.scope, proxy, self.checks).await;
+            let mut checks = probe::check(cfg.scope, proxy, self.checks).await;
+            // A table rewrite can remove the loopback probe between ticks.
+            // Only retry when a missing firewall rule was actually restored.
+            if status == Status::Active && checks.failure() == Some(Reason::Dns) {
+                match self.reconcile(dir, true) {
+                    Ok(true) => checks = probe::check(cfg.scope, proxy, self.checks).await,
+                    Ok(false) => (),
+                    Err(suspended) => {
+                        self.checks = Some(checks);
+                        return suspended;
+                    }
+                }
+            }
             self.checks = Some(checks);
             if let Some(reason) = checks.failure() {
                 self.recovering = true;
@@ -307,15 +365,11 @@ impl Health {
         } else if status != Status::Active {
             return status;
         }
-        if status == Status::Active && !verify {
+        if status == Status::Active {
             return status;
         }
-        let ready = if status == Status::Active {
-            firewall::healthy(dir)
-        } else {
-            firewall::install(cfg, nets, PORTS, dir).is_ok()
-        };
-        if ready {
+        if let Ok(installed) = firewall::install(cfg, nets, PORTS, dir) {
+            self.installed = Some(installed);
             self.firewall = Some(Instant::now());
             Status::Active
         } else {

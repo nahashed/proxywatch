@@ -103,7 +103,7 @@ fn cleanup_matches_only_owned_routes_and_ignores_absent_journals() -> Result<()>
     let dir = tempfile::tempdir()?;
     cleanup(dir.path())?;
     cleanup(dir.path())?;
-    assert!(!healthy(dir.path()));
+    assert!(load(dir.path())?.is_none());
     Ok(())
 }
 
@@ -141,5 +141,13 @@ fn volatile_records_survive_a_process_restart_and_reject_symlinks() -> Result<()
     symlink(config.path(), &runtime)?;
     assert!(volatile_directory(ram.path(), config.path(), false).is_err());
     assert!(volatile_directory(ram.path(), config.path(), true).is_err());
+    Ok(())
+}
+
+#[test]
+fn entware_hook_uses_the_default_volatile_directory() -> Result<()> {
+    let hook = include_str!("../../deploy/entware/95-proxywatch.sh");
+    let name = runtime_name(Path::new("/opt/etc/proxywatch"))?;
+    assert!(hook.contains(&format!("runtime=/tmp/{name}\n")));
     Ok(())
 }

@@ -63,6 +63,10 @@ For other service managers, use `/etc/init.d/proxywatch restart` or `/opt/etc/in
 
 Check `intercept.state` in a fresh `status --json` snapshot. The value `active` means the rules are installed. The value `disabled` means interception is off. If the state is `suspended`, look at `intercept.reason`. The values `xray`, `memory` and `firewall` indicate an unavailable process or listener, low memory or a problem installing or checking the rules.
 
+If the system firewall rewrites rules, Proxywatch checks the configured IP families every 10 seconds. On Entware, a hook in `/opt/etc/ndm/netfilter.d/` also requests a check after a `mangle` update. The guard restores only missing rules, keeps the original `sources` restrictions and verifies the result. An `intercept.repaired` event identifies the IP family and type of rule restored. If repair fails, the guard detaches interception and records `intercept.firewall`. Webhook and SSE events include `data.firewall.family` and `data.firewall.rule` when available.
+
+Proxywatch checks policy routing `fwmark` masks and standard marks in `mangle` when choosing a mark and before repairing rules. System tools may not expose the values used by custom extensions.
+
 Read `intercept.checks` for the latest probe time (`checked_at`, Unix seconds), shared `budget_ms` and `consecutive_failures`. Each of `dns` and `http` has `elapsed_ms` and a `result` of `ok`, `failed` or `timeout`. A skipped stage is `null`. Check the timestamp when the local API is unavailable and the CLI uses a saved probe. Transition events include the measurements available at the time.
 
 Every three seconds, the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also asks the interception DNS listener for a known local answer over TCP. Both checks share a 1.5 second deadline. A failure removes the LAN rules and records `intercept.dns` or `intercept.request` in history. The gateway waits for two successful rounds before restoring interception.

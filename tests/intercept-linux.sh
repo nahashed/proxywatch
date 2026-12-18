@@ -313,6 +313,48 @@ JSON
     if [[ $scope == selected ]]; then
         main=$(systemctl show -p MainPID --value "$unit")
         child=$(pgrep -P "$main" -x "$(basename "$xray" | cut -c1-15)")
+        # Simulate a system firewall rewrite in the isolated gateway only.
+        # Keep unrelated rules, flush one target and remove the other stack.
+        cp "$dir/config/intercept-owner.json" "$dir/owner"
+        entry=$(gw ip6tables -t mangle -S PREROUTING | awk '/-i lan0 -j PW_IN_/ {print $NF}')
+        [[ $entry =~ ^PW_IN_[[:xdigit:]]{8}$ ]]
+        gw ip6tables -t mangle -D PREROUTING -i lan0 -j "$entry"
+        gw ip6tables -t mangle -F "$entry"
+        gw ip6tables -t mangle -X "$entry"
+        gw ip6tables -t mangle -F PW_INTERCEPT
+        gw ip6tables -t mangle -X PW_INTERCEPT
+        gw iptables -t mangle -D PW_INTERCEPT 1
+        for _ in {1..16}; do
+            sleep 1
+            rules >"$dir/repaired"
+            if cmp -s "$dir/active" "$dir/repaired"; then break; fi
+        done
+        diff -u "$dir/active" "$dir/repaired"
+        cmp "$dir/owner" "$dir/config/intercept-owner.json"
+        selected 9.9.9.2 A 9.9.9.2 10.75.0.2
+        selected 2606:4700::2 AAAA 2606:4700::2 fd75::2
+        grep -aFq '"kind":"intercept.repaired"' "$dir/config"/state.sqlite3*
+        # Removing the probe itself must trigger repair before DNS suspension.
+        probe_chain=$(gw iptables -t mangle -S PREROUTING | awk '/-i lo -j PW_DNS_/ {print $NF}')
+        [[ $probe_chain =~ ^PW_DNS_[[:xdigit:]]{8}$ ]]
+        gw iptables -t mangle -F "$probe_chain"
+        for _ in {1..12}; do
+            sleep 1
+            gw iptables -t mangle -S "$probe_chain" | grep -q TPROXY && break
+        done
+        rules >"$dir/repaired"
+        diff -u "$dir/active" "$dir/repaired"
+        cmp "$dir/owner" "$dir/config/intercept-owner.json"
+        grep -aFq '"rule":"probe_target"' "$dir/config"/state.sqlite3*
+        # A competing masked mark forbids repair, even with live listeners.
+        gw iptables -t mangle -A OUTPUT -m mark --mark 0x40000000/0xe0000000 -j RETURN
+        gw iptables -t mangle -D PW_INTERCEPT 1
+        wait_for firewall
+        gw iptables -t mangle -C OUTPUT -m mark --mark 0x40000000/0xe0000000 -j RETURN
+        direct
+        grep -aFq '"rule":"mark_conflict"' "$dir/config"/state.sqlite3*
+        gw iptables -t mangle -D OUTPUT -m mark --mark 0x40000000/0xe0000000 -j RETURN
+        wait_for active
         # Leave every socket and process up, but lose real replies.
         for failure in dns request; do
             case $failure in

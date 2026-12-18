@@ -1,8 +1,11 @@
 //! The per-installation chain is the ownership token. Build it together with
 //! the reserved chain in one restore transaction, before attaching any traffic.
+mod marks;
+mod repair;
 use super::{Intercept, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use ipnet::IpNet;
+pub(super) use repair::Installed;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -19,7 +22,7 @@ const PRIORITY: &str = "19191";
 const MANAGEMENT_TLS: &str = "_NDM_HTTP_INPUT_TLS_";
 const JOURNAL: &str = "intercept-owner.json";
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 enum Family {
     V4,
     V6,
@@ -170,7 +173,7 @@ impl Lan {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Eq, PartialEq, Deserialize, Serialize)]
 struct Owner {
     interface: String,
     marker: u32,
@@ -505,12 +508,7 @@ pub(super) fn validate(config: &Intercept) -> Result<()> {
 fn volatile_directory(root: &Path, directory: &Path, create: bool) -> Result<std::path::PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let canonical = directory.canonicalize()?;
-    let hash = ring::digest::digest(
-        &ring::digest::SHA256,
-        canonical.as_os_str().as_encoded_bytes(),
-    );
-    let id = u128::from_be_bytes(hash.as_ref()[..16].try_into()?);
-    let path = root.join(format!("proxywatch-intercept-{id:032x}"));
+    let path = root.join(runtime_name(&canonical)?);
     if create
         && let Err(err) = fs::DirBuilder::new().mode(0o700).create(&path)
         && err.kind() != std::io::ErrorKind::AlreadyExists
@@ -559,15 +557,17 @@ fn load(directory: &Path) -> Result<Option<Owner>> {
     Ok(Some(owner))
 }
 
-pub(super) fn healthy(directory: &Path) -> bool {
-    load(directory).is_ok_and(|saved| {
-        saved.is_some_and(|owner| {
-            owner
-                .families
-                .iter()
-                .all(|&family| owner.check(family).is_ok())
-        })
-    })
+fn runtime_name(canonical: &Path) -> Result<String> {
+    let hash = ring::digest::digest(
+        &ring::digest::SHA256,
+        canonical.as_os_str().as_encoded_bytes(),
+    );
+    let id = u128::from_be_bytes(hash.as_ref()[..16].try_into()?);
+    Ok(format!("proxywatch-intercept-{id:032x}"))
+}
+
+fn refresh(directory: &Path, family: Family) -> bool {
+    crate::ENTWARE && fs::remove_dir(directory.join(format!("refresh-{}", family.tool()))).is_ok()
 }
 
 fn remove(directory: &Path) -> Result<()> {
@@ -583,6 +583,9 @@ fn remove(directory: &Path) -> Result<()> {
     }
     result?;
     fs::remove_file(directory.join(JOURNAL))?;
+    for family in owner.families {
+        refresh(directory, family);
+    }
     Ok(())
 }
 
@@ -696,7 +699,7 @@ pub(super) fn install(
     networks: &[String],
     ports: [u16; 3],
     directory: &Path,
-) -> Result<()> {
+) -> Result<Installed> {
     let _lock = lock(directory)?;
     remove(directory)?;
     ensure!(
@@ -706,23 +709,26 @@ pub(super) fn install(
         "invalid intercept port"
     );
     let lan = preflight(config)?;
+    let families: Vec<_> = [Family::V4, Family::V6]
+        .into_iter()
+        .filter(|&f| lan.serves(f))
+        .collect();
     let owner = Owner {
         interface: config.interface.clone(),
         management_tls: lan.serves(Family::V4)
             && run("iptables", &format!("-t mangle -nL {MANAGEMENT_TLS}"), None).is_ok(),
-        marker: random_marker()?,
-        families: [Family::V4, Family::V6]
-            .into_iter()
-            .filter(|&f| lan.serves(f))
-            .collect(),
+        marker: marks::choose(&families)?,
+        families,
     };
     owner.available()?;
     save(directory, JOURNAL, &owner)?;
-    if let Err(error) = owner.activate(&lan, config, networks, ports) {
+    let result = owner
+        .activate(&lan, config, networks, ports)
+        .and_then(|()| Installed::capture(owner, directory, config.scope));
+    if result.is_err() {
         remove(directory).context("intercept rollback failed")?;
-        return Err(error);
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]
