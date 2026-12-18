@@ -187,6 +187,32 @@ fn status_reads_only_a_public_summary_without_initializing_storage() -> Result<(
 }
 
 #[test]
+fn status_reads_committed_wal_while_the_writer_remains_open() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path();
+    let writer = rusqlite::Connection::open(path.join("state.sqlite3"))?;
+    writer.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         CREATE TABLE snapshot(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+         PRAGMA user_version=1;
+         INSERT INTO snapshot VALUES (1, '{\"updated_at\":31}');
+         BEGIN IMMEDIATE;
+         UPDATE snapshot SET data = '{\"updated_at\":32}';",
+    )?;
+    for expected in [31, 32] {
+        let output = cli(path, &["status", "--json"], &[])?;
+        assert!(output.status.success() && output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(report["updated_at"], expected);
+        if expected == 31 {
+            writer.execute_batch("COMMIT;")?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn status_requires_a_live_monitor_lock_to_report_activity() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path();
