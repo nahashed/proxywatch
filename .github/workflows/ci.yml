@@ -100,6 +100,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         timeout-minutes: 5
         run: |
+          cargo build --manifest-path tools/Cargo.toml --locked --bin gateway-udp
           for version in 26.7.28 26.11.9; do
-            sudo tests/intercept-linux.sh target/x86_64-unknown-linux-musl/release/proxywatch "$RUNNER_TEMP/xray-$version"
+            sudo tests/intercept-linux.sh target/x86_64-unknown-linux-musl/release/proxywatch "$RUNNER_TEMP/xray-$version" tools/target/debug/gateway-udp
           done

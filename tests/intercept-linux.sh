@@ -2,12 +2,13 @@
 # A dual-stack LAN, its gateway and a test Internet. No veth end, address,
 # firewall rule or route is created in the host network namespace.
 set -euo pipefail
-[[ $# == 2 && -x $1 && -x $2 && $EUID == 0 && -d /run/systemd/system ]] || {
-    echo 'Usage on Linux with systemd: sudo tests/intercept-linux.sh PROXYWATCH XRAY' >&2
+[[ $# == 3 && -x $3 && -x $1 && -x $2 && $EUID == 0 && -d /run/systemd/system ]] || {
+    echo 'Usage on Linux with systemd: sudo tests/intercept-linux.sh PROXYWATCH XRAY GATEWAY_UDP' >&2
     exit 2
 }
 pw=$(realpath "$1")
 xray=$(realpath "$2")
+probe=$(realpath "$3")
 service=$(dirname "$0")/../deploy/system/proxywatch.service
 for tool in ip iptables-save ip6tables-save systemd-run socat dnsmasq dig curl jq; do
     command -v "$tool" >/dev/null
@@ -80,16 +81,11 @@ cr=$(printf '\r')
 while IFS= read -r header && [ "$header" != "$cr" ]; do :; done
 printf 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s' "${#SOCAT_PEERADDR}" "$SOCAT_PEERADDR"
 SCRIPT
-cat >"$dir/udp" <<'SCRIPT'
-#!/bin/sh
-read -r request
-printf '%s\n' "$SOCAT_PEERADDR"
-SCRIPT
-chmod +x "$dir/http" "$dir/udp"
+chmod +x "$dir/http"
 external socat TCP4-LISTEN:8080,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
 external socat TCP6-LISTEN:8080,ipv6only=1,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
-external socat UDP4-RECVFROM:8081,reuseaddr,fork "EXEC:/bin/sh $dir/udp" &
-external socat UDP6-RECVFROM:8081,ipv6only=1,reuseaddr,fork "EXEC:/bin/sh $dir/udp" &
+external "$probe" listen 9.9.9.2:8081 &
+external "$probe" listen '[2606:4700::2]:8081' &
 external dnsmasq --no-daemon --conf-file=/dev/null --no-resolv --no-hosts \
     --address=/test/9.9.9.2 --address=/test/2606:4700::2 >"$dir/dns.log" 2>&1 &
 uuid=$("$xray" uuid)
@@ -116,12 +112,14 @@ expect() {
     [[ $1 == "$received" ]] || { echo "Expected $1, got $2" >&2; exit 1; }
 }
 http() {
+    echo "Checking HTTP $1" >&2
     local addr=$1
     [[ $addr != *:* ]] || addr=[$addr]
     lan curl -gfsS --noproxy '*' --max-time 4 -H "Host: $2" "http://$addr:8080/"
 }
 udp() {
-    printf 'ping\n' | lan socat -T 4 -t 0.5 - "$1"
+    echo "Checking UDP $1" >&2
+    lan "$probe" query "$1"
 }
 blocked() {
     if http "$1" blocked.test >"$dir/blocked" 2>/dev/null; then
@@ -135,8 +133,8 @@ resolve() {
 direct() {
     expect 10.75.0.2 "$(http 9.9.9.2 blocked.test)"
     expect fd75::2 "$(http 2606:4700::2 blocked.test)"
-    expect 10.75.0.2 "$(udp UDP4:9.9.9.2:8081)"
-    expect fd75::2 "$(udp 'UDP6:[2606:4700::2]:8081')"
+    expect 10.75.0.2 "$(udp 9.9.9.2:8081)"
+    expect fd75::2 "$(udp '[2606:4700::2]:8081')"
     expect 9.9.9.2 "$(resolve 9.9.9.2 proxied.test A)"
     expect 2606:4700::2 "$(resolve 2606:4700::2 proxied.test AAAA)"
 }
@@ -220,8 +218,8 @@ JSON
     else
         expect 9.9.9.1 "$(http 9.9.9.2 ordinary.test)"
         expect 2606:4700::1 "$(http 2606:4700::2 ordinary.test)"
-        expect 9.9.9.1 "$(udp UDP4:9.9.9.2:8081)"
-        expect 2606:4700::1 "$(udp 'UDP6:[2606:4700::2]:8081')"
+        expect 9.9.9.1 "$(udp 9.9.9.2:8081)"
+        expect 2606:4700::1 "$(udp '[2606:4700::2]:8081')"
         blocked 9.9.9.2
         blocked 2606:4700::2
     fi
