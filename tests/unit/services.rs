@@ -246,6 +246,14 @@ fn outage_checks_only_explicitly_allowed_unpinned_services() {
     let failed = scan.result(&nodes, true, 1);
     assert!(!failed.direct && !failed.available);
     assert_eq!(failed.preferred, old.preferred);
+    let state = State {
+        main_direct: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        scan.reason(&failed, &state, false),
+        ServiceReason::DirectCheckFailed
+    );
     svc.fixed_node = Some("A".into());
     assert!(begin(&svc).finished());
     svc.fixed_node = None;

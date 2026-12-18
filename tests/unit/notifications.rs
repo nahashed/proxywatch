@@ -617,6 +617,44 @@ fn routes_subscription_events_in_summary_and_changes_modes() -> Result<()> {
 }
 
 #[test]
+fn saved_service_reasons_render_in_both_channels_and_languages() -> Result<()> {
+    use ServiceReason::*;
+    let legacy: Event = serde_json::from_str(r#"{"kind":"service_route","from":"A"}"#)?;
+    assert!(legacy.service_reason.is_none());
+    for language in [Language::En, Language::Ru] {
+        let settings = Settings {
+            language,
+            ..Default::default()
+        };
+        let words = alerts(language);
+        for (reason, label) in [
+            (Some(NodeCheckFailed), words.node_check_failed),
+            (Some(AllNodesDown), words.all_nodes_down),
+            (Some(NodeRecovered), words.node_recovered),
+            (Some(DirectCheckFailed), words.direct_check_failed),
+            (Some(DirectAvailable), words.direct_available),
+            (Some(NoRoute), words.no_route),
+            (None, words.reason_unknown),
+        ] {
+            let event = Event {
+                service_reason: reason,
+                ..legacy.clone()
+            };
+            let saved = serde_json::from_str(&serde_json::to_string(&event)?)?;
+            let alert = Alert::from_event(&settings, &saved, false)?;
+            assert!(alert.text().contains(&format!("{}: {label}", words.reason)));
+            assert!(
+                alert
+                    .html()
+                    .contains(&format!("<b>{}:</b> {label}", words.reason))
+            );
+            assert!(!alert.text().contains(words.stopped));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn service_changes_render_the_route_and_escape_untrusted_labels() -> Result<()> {
     for language in [Language::En, Language::Ru] {
         let settings = Settings {
@@ -646,7 +684,7 @@ fn service_changes_render_the_route_and_escape_untrusted_labels() -> Result<()> 
         assert!(
             alert
                 .text()
-                .contains(&format!("{} → {}", words.direct, words.stopped))
+                .contains(&format!("{} → {}", words.direct, words.service_blocked))
         );
         let bypass = Event {
             service_direct_bypass: true,

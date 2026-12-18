@@ -541,6 +541,17 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceReason {
+    NodeCheckFailed,
+    AllNodesDown,
+    NodeRecovered,
+    DirectCheckFailed,
+    DirectAvailable,
+    NoRoute,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Event {
@@ -565,6 +576,8 @@ pub struct Event {
     pub release: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_reason: Option<ServiceReason>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub main_direct: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]

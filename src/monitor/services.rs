@@ -1,5 +1,10 @@
 use super::{Event, Node, Session, Settings, State, now};
-use crate::{engine, routing::Service, single::Single, storage::ServiceState};
+use crate::{
+    engine,
+    routing::Service,
+    single::Single,
+    storage::{ServiceReason, ServiceState},
+};
 use anyhow::Result;
 use reqwest::{blocking::Client, redirect::Policy};
 use std::{
@@ -31,6 +36,8 @@ struct Scan {
     best: Option<(Duration, usize)>,
     fallback: Option<Target>,
     retry_on_failure: bool,
+    node_failed: bool,
+    direct_failed: bool,
 }
 
 impl Scan {
@@ -168,8 +175,39 @@ impl Scan {
                 }
                 Target::Direct | Target::DirectBypass => self.fallback = Some(target),
             }
+        } else {
+            match target {
+                Target::Node(_) => self.node_failed = true,
+                Target::Direct | Target::DirectBypass => self.direct_failed = true,
+            }
         }
         self.advance();
+    }
+
+    // Record the cause while the probe results are fresh. Delivery can happen
+    // after a restart, when both the route and the language may have changed.
+    fn reason(&self, status: &ServiceState, state: &State, had_node: bool) -> ServiceReason {
+        if status.active.is_some()
+            && (status.active == status.preferred || !had_node || !self.node_failed)
+        {
+            ServiceReason::NodeRecovered
+        } else if self.direct_failed && !status.available {
+            ServiceReason::DirectCheckFailed
+        } else if state.main_direct
+            || (!state.nodes.is_empty()
+                && state
+                    .nodes
+                    .values()
+                    .all(|node| node.available == Some(false)))
+        {
+            ServiceReason::AllNodesDown
+        } else if had_node && self.node_failed {
+            ServiceReason::NodeCheckFailed
+        } else if status.direct || status.direct_bypass {
+            ServiceReason::DirectAvailable
+        } else {
+            ServiceReason::NoRoute
+        }
     }
 
     fn result(&self, nodes: &[Node], own_route: bool, at: u64) -> ServiceState {
@@ -432,7 +470,10 @@ impl Services {
                 continue;
             };
             let status = scan.result(nodes, service.own_route, now()?);
-            let event = change(service, previous, &status);
+            let mut event = change(service, previous, &status);
+            if let Some(event) = &mut event {
+                event.service_reason = Some(scan.reason(&status, state, event.from.is_some()));
+            }
             if service.own_route
                 && (slot.reapply || event.is_some() || previous.is_none())
                 && let Some(single) = single

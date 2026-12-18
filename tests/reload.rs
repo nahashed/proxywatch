@@ -960,6 +960,19 @@ fn clash_switches_through_the_monitor_and_keeps_an_open_tunnel() -> Result<()> {
 #[path = "support/proxy_nodes.rs"]
 mod proxy_nodes;
 
+fn service_events(path: &Path) -> Result<Vec<Value>> {
+    let db = rusqlite::Connection::open_with_flags(
+        path.join("state.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut query =
+        db.prepare("SELECT data FROM events WHERE kind='service_route' ORDER BY rowid")?;
+    query
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|row| Ok(serde_json::from_str(&row?)?))
+        .collect()
+}
+
 #[test]
 fn service_keeps_its_node_until_three_consecutive_http_errors() -> Result<()> {
     let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
@@ -992,17 +1005,6 @@ fn service_keeps_its_node_until_three_consecutive_http_errors() -> Result<()> {
         let state: Value = api.get("http://localhost/v1/status").send()?.json()?;
         Ok(state["services"][0].clone())
     };
-    let changes = || -> Result<u32> {
-        let db = rusqlite::Connection::open_with_flags(
-            path.join("state.sqlite3"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        Ok(db.query_row(
-            "SELECT count(*) FROM events WHERE kind='service_route'",
-            [],
-            |r| r.get(0),
-        )?)
-    };
     // The next request is a barrier: the previous result has been processed.
     let reply = |code: u16| -> Result<()> {
         let mut incoming = None;
@@ -1033,12 +1035,14 @@ fn service_keeps_its_node_until_three_consecutive_http_errors() -> Result<()> {
         let s = status()?;
         assert_eq!(s["available"], true);
         assert_eq!(s["direct"], false);
-        assert_eq!(changes()?, 0);
+        assert!(service_events(path)?.is_empty());
     }
     // Only the third consecutive error can start the direct probe.
     reply(204)?;
     wait(|| status().is_ok_and(|s| s["direct"] == true))?;
-    assert_eq!(changes()?, 1);
+    let events = service_events(path)?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["service_reason"], "node_check_failed");
     Ok(())
 }
 
@@ -1135,7 +1139,19 @@ fn service_ports_obey_direct_permissions_across_a_main_outage() -> Result<()> {
     wait(|| status().is_ok_and(|s| s["updated_at"].as_u64().is_some_and(|now| now >= start + 3)))?;
     verify_outage()?;
     healthy.store(true, Ordering::Relaxed);
-    verify_proxy()
+    verify_proxy()?;
+    let events = service_events(path)?;
+    for name in ["Allowed", "Guarded"] {
+        let changes: Vec<_> = events.iter().filter(|e| e["service"] == name).collect();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0]["service_reason"], "all_nodes_down");
+        assert_eq!(changes[1]["service_reason"], "node_recovered");
+        assert!(changes[0]["from"].is_string());
+        assert_eq!(changes[0]["from"], changes[1]["to"]);
+        assert_eq!(changes[0]["service_direct"] == true, name == "Allowed");
+        assert_eq!(changes[1]["service_was_direct"] == true, name == "Allowed");
+    }
+    Ok(())
 }
 
 #[test]

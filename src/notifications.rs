@@ -1,7 +1,7 @@
 use crate::alert_text::{AlertText, alerts};
 use crate::i18n::Language;
 use crate::i18n::language;
-use crate::storage::{Event, Settings, Smtp, Telegram, TelegramControl};
+use crate::storage::{Event, ServiceReason, Settings, Smtp, Telegram, TelegramControl};
 use anyhow::{Result, anyhow, ensure};
 use lettre::{
     Message, SmtpTransport, Transport, message::header::ContentType,
@@ -81,6 +81,15 @@ impl Alert {
                 sections.push(vec![Line::Text(safe_label(tag, words.unspecified))]);
             }
         } else if event.kind == "service_route" {
+            let reason = match event.service_reason {
+                Some(ServiceReason::NodeCheckFailed) => words.node_check_failed,
+                Some(ServiceReason::AllNodesDown) => words.all_nodes_down,
+                Some(ServiceReason::NodeRecovered) => words.node_recovered,
+                Some(ServiceReason::DirectCheckFailed) => words.direct_check_failed,
+                Some(ServiceReason::DirectAvailable) => words.direct_available,
+                Some(ServiceReason::NoRoute) => words.no_route,
+                None => words.reason_unknown,
+            };
             let label = |node: Option<&str>, direct: bool, bypass: bool| {
                 if bypass {
                     words.direct_bypass.to_owned()
@@ -88,7 +97,7 @@ impl Alert {
                     words.direct.to_owned()
                 } else {
                     node.map_or_else(
-                        || words.stopped.into(),
+                        || words.service_blocked.into(),
                         |value| safe_label(value, words.unnamed),
                     )
                 }
@@ -112,6 +121,7 @@ impl Alert {
                     ),
                 ),
                 Line::Field(words.route, format!("{previous} → {next}")),
+                Line::Field(words.reason, reason.into()),
             ]);
         } else if subscription_event {
             subscription_details(lang, event, &mut sections);
