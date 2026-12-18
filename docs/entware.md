@@ -51,6 +51,8 @@ Save a subscription and choose your ports in the wizard. Reopen it with `/opt/bi
 
 ## Manage the service
 
+On systems where the firewall rewrites rules, the installer adds `/opt/etc/ndm/netfilter.d/95-proxywatch.sh`. When the system runs this script after a `mangle` update, an active Proxywatch monitor checks the affected address family and restores missing interception rules. Repeated calls within a second share one check. The script cannot enable interception on its own. Rerun the installer to restore a missing script.
+
 Entware’s `rc.unslung` runs `S95proxywatch` at startup. After you save settings, check the service and the latest health snapshot.
 
 ```sh

@@ -121,7 +121,7 @@ for arch in "${targets[@]}"; do
     name=proxywatch-$version-$platform
     mkdir -- "$stage/$name"
     if [[ $platform == linux-mipsel ]]; then
-        install -Dm755 -t "$stage/$name/deploy/entware" "$source_root"/deploy/entware/{S95proxywatch,run,notify}
+        install -Dm755 -t "$stage/$name/deploy/entware" "$source_root"/deploy/entware/{S95proxywatch,run,notify,95-proxywatch.sh}
     elif [[ $platform == linux-* ]]; then
         mkdir -p -- "$stage/$name/deploy/system"
         install -m 644 "$source_root"/deploy/{proxywatch.service,proxywatch-http.socket,proxywatch-socks.socket} "$stage/$name/deploy/"

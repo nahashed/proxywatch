@@ -10,14 +10,14 @@ name=${archive##*/}
 [[ $name =~ ^proxywatch-[0-9]+\.[0-9]+\.[0-9]+-linux-mipsel\.tar\.gz$ ]]
 extra=()
 if [[ $# == 4 ]]; then extra=(-v "$4:/fallback.zip:ro"); fi
-docker run "${extra[@]}" --rm -i --pull never --network none --ulimit core=0 --entrypoint /bin/bash \
+docker run ${extra[@]+"${extra[@]}"} --rm -i --pull never --network none --ulimit core=0 --entrypoint /bin/bash \
     -v "$root/install.sh:/installer:ro" -v "$packages:/ent:ro" \
     -v "$archive:/release/$name:ro" -v "${archive%/*}/SHA256SUMS:/release/SHA256SUMS:ro" \
     "$1" -es <<'TEST'
 set -euo pipefail
 for p in libc libgcc librt libpthread libssp xray-core entware-opt entware-release opkg daemontools-encore; do cp -a "/ent/$p/opt/." /opt/; done
 mkdir -p /opt/tmp /opt/release
-for p in stat od install ln mv flock tar gzip; do ln -s "$(command -v "$p")" "/opt/bin/$p";done
+for p in stat od install ln mv mkdir flock tar gzip; do ln -s "$(command -v "$p")" "/opt/bin/$p";done
 # Emulate the MIPS kernel and transparent binfmt launch without global handlers.
 cat > /opt/bin/timeout <<'WRAP'
 #!/bin/sh
@@ -55,7 +55,7 @@ name=${1%.tar.gz}
 version=${name#proxywatch-}
 version=v${version%-linux-mipsel}
 cd /opt/release
-tar -xzf "/release/$1" "$name/proxywatch" "$name/deploy/entware/S95proxywatch" "$name/deploy/entware/run" "$name/deploy/entware/notify"
+tar -xzf "/release/$1" "$name/proxywatch" "$name/deploy/entware/"{S95proxywatch,run,notify,95-proxywatch.sh}
 # The Linux kernel has no binfmt registration in this test. Account for the QEMU prefix in ps.
 sed -i 's|exec /opt/bin/proxywatch |exec qemu-mipsel -cpu 24Kc /opt/bin/proxywatch |' "$name/deploy/entware/run"
 sed -i 's|= "\$binary --directory|= "qemu-mipsel -cpu 24Kc $binary --directory|' "$name/deploy/entware/S95proxywatch"
@@ -97,6 +97,53 @@ test ! -e /usr/bin/proxywatch
 test ! -e /usr/local/bin/proxywatch
 svc=/opt/etc/init.d/S95proxywatch
 notify=/opt/var/service/proxywatch/notify
+hook=/opt/etc/ndm/netfilter.d/95-proxywatch.sh
+test -x "$hook"
+cmp "$name/deploy/entware/95-proxywatch.sh" "$hook"
+echo '# custom' >> "$hook"
+! installer || exit 1
+grep -qx '# custom' "$hook"
+unlink "$hook"
+ln -s missing "$hook"
+! installer || exit 1
+test "$(readlink "$hook")" = missing
+unlink "$hook"
+installer
+# Only an active monitor's private runtime directory can receive a refresh.
+digest=$(printf %s /opt/etc/proxywatch | sha256sum)
+runtime=/tmp/proxywatch-intercept-${digest:0:32}
+refresh() { table=mangle type=iptables "$hook"; }
+refresh
+test ! -e "$runtime"
+mkdir -m 0700 "$runtime"
+refresh
+ln -s "$hook" "$runtime/intercept-owner.json"
+refresh
+unlink "$runtime/intercept-owner.json"
+touch "$runtime/intercept-owner.json"
+mv "$runtime" "$runtime.real"
+ln -s "$runtime.real" "$runtime"
+refresh
+unlink "$runtime"
+mv "$runtime.real" "$runtime"
+chmod 0755 "$runtime"
+refresh
+chmod 0700 "$runtime"
+table=nat type=iptables "$hook"
+table=filter type=ip6tables "$hook"
+table=mangle type=other "$hook"
+test "$(ls -A "$runtime")" = intercept-owner.json
+refresh
+test -d "$runtime/refresh-iptables"
+test ! -e "$runtime/refresh-ip6tables"
+inode=$(stat -c %i "$runtime/refresh-iptables")
+refresh
+test "$(stat -c %i "$runtime/refresh-iptables")" = "$inode"
+table=mangle type=ip6tables "$hook"
+rmdir "$runtime"/refresh-{iptables,ip6tables}
+unlink "$runtime/intercept-owner.json"
+rmdir "$runtime"
+echo PASS firewall-hook
 test -x "$notify"
 cmp "$name/deploy/entware/notify" "$notify"
 echo '# custom' >> "$notify"
@@ -119,13 +166,19 @@ grep -Fxq 'GOMEMLIMIT=48MiB' monitor.env
 grep -Fxq 'GOMAXPROCS=1' monitor.env
 test -s "$HOME/state.sqlite3"
 db=$(stat -c %i "$HOME/state.sqlite3")
+unlink "$hook"
 installer
+test -x "$hook"
+cmp "$name/deploy/entware/95-proxywatch.sh" "$hook"
 test "$first" = "$("$svc" pid)"
 echo PASS no-op
 kill -9 "$first"
-sleep 4
-second=$("$svc" pid)
-test "$second" != "$first"
+# Under QEMU the supervisor may still be running its exit handler.
+for _ in {1..15}; do
+    if second=$("$svc" pid) && [[ $second != "$first" ]]; then break; fi
+    sleep 1
+done
+[[ -n $second && $second != "$first" ]]
 grep -qx killed /opt/tmp/exit-events
 echo PASS respawn
 # Preserve the same application version while forcing replacement of the ELF file.

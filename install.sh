@@ -307,6 +307,7 @@ prepare_entware() {
 
 install_entware_service() {
     local dir=/opt/var/service/proxywatch receipts=/opt/lib/proxywatch
+    local hook=/opt/etc/ndm/netfilter.d/95-proxywatch.sh
     ensure_directory /opt/etc/proxywatch
     chmod 0700 /opt/etc/proxywatch
     ensure_directory /opt/var/service
@@ -318,6 +319,10 @@ install_entware_service() {
         service_stage=''
     fi
     [[ -d $dir && -f $dir/down ]] && trusted_path "$dir/down" || fail "Refusing to replace $dir"
+    if [[ -f $work/95-proxywatch.sh ]]; then
+        install_unit "$work/95-proxywatch.sh" "$hook" "$receipts/netfilter.sha256" '' 0755 'firewall hook'
+        [[ $installed_unit_managed == true ]] || fail "Review the existing $hook first"
+    fi
     install_unit "$work/run" "$dir/run" "$receipts/run.sha256" '' 0755
     [[ $installed_unit_managed == true ]] || fail 'Review the existing supervisor script first'
     if [[ $installed_unit_changed == true ]]; then service_changed=true; fi
@@ -485,7 +490,11 @@ install_unit() {
             current=${current%% *}
         fi
         if [[ -z $current || $current != "$digest" && $current != "$recorded" && " $previous " != *" $current "* ]]; then
-            printf 'Preserved the customized service at %s. Review and restart it manually if needed.\n' "$target"
+            if [[ -n ${6:-} ]]; then
+                printf 'Preserved the customized %s at %s.\n' "$6" "$target"
+            else
+                printf 'Preserved the customized service at %s. Review and restart it manually if needed.\n' "$target"
+            fi
             return 0
         fi
     elif [[ ! -e $receipt ]]; then
@@ -496,7 +505,7 @@ install_unit() {
         install -m "${5:-0644}" -- "$source" "$unit_stage"
         mv -fT -- "$unit_stage" "$target"
         installed_unit_changed=true
-        printf 'Installed the Proxywatch service definition at %s.\n' "$target"
+        printf 'Installed the Proxywatch %s at %s.\n' "${6:-service definition}" "$target"
     fi
     if [[ $recorded != "$digest" ]]; then
         unit_stage=$(mktemp "${receipt%/*}/.unit-digest.XXXXXXXX")
@@ -788,7 +797,7 @@ cleanup() {
     if [[ -n $binary_stage ]]; then rm -f -- "$binary_stage"; fi
     if [[ -n $unit_stage ]]; then rm -f -- "$unit_stage"; fi
     if [[ -n $xray_stage ]]; then rm -f -- "$xray_stage"; fi
-    rm -f -- "$work/xray.zip" "$work/xray" "$work/SHA256SUMS" "$work/archive" "$work/proxywatch" "$work/proxywatch.service" "$work/system.service" "$work/run" "$work/notify" "$work/S95proxywatch"
+    rm -f -- "$work/xray.zip" "$work/xray" "$work/SHA256SUMS" "$work/archive" "$work/proxywatch" "$work/proxywatch.service" "$work/system.service" "$work/run" "$work/notify" "$work/S95proxywatch" "$work/95-proxywatch.sh"
     rmdir -- "$work"
 }
 trap cleanup EXIT
@@ -835,6 +844,12 @@ if [[ $platform == entware ]]; then
         regular_member "$notify_member" "$work/notify"
     elif [[ ! $tag =~ ^v(0\.|1\.([0-9]|10|11)\.) ]]; then
         fail "Missing archive member: $notify_member"
+    fi
+    hook_member="$archive_root/deploy/entware/95-proxywatch.sh"
+    if tar -tzf "$work/archive" -- "$hook_member" >/dev/null 2>&1; then
+        regular_member "$hook_member" "$work/95-proxywatch.sh"
+    elif [[ ! $tag =~ ^v(0\.|1\.([0-9]|10|11)\.|1\.12\.[0-3]$) ]]; then
+        fail "Missing archive member: $hook_member"
     fi
 elif [[ $platform == linux ]]; then
     regular_member "$archive_root/deploy/proxywatch.service" "$work/proxywatch.service"
