@@ -2,6 +2,11 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.12.2](https://github.com/nahashed/proxywatch/releases/tag/v1.12.2)
+
+- On a cold boot, the Linux gateway checks for TPROXY in IPv4 and IPv6 before attaching LAN rules. If needed, it loads `xt_TPROXY` with `modprobe`, or with `insmod` when `modprobe` is missing.
+- If the target stays unavailable, LAN traffic continues directly. `pwch status --json` reports `tproxy_unavailable`, and history records `intercept.tproxy_unavailable`. Proxywatch retries automatically and checks Xray before enabling interception.
+
 ## [1.12.1](https://github.com/nahashed/proxywatch/releases/tag/v1.12.1)
 
 - The experimental Linux gateway now checks HTTP through the running Xray process every three seconds. In `selected` mode it also tests the DNS listener. A failed probe removes LAN interception and records `intercept.dns` or `intercept.request`. Two successful rounds restore it.

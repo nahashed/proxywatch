@@ -2,6 +2,11 @@
 
 [English](CHANGELOG.md)
 
+## [1.12.2](https://github.com/nahashed/proxywatch/releases/tag/v1.12.2)
+
+- После перезагрузки шлюз Linux проверяет наличие цели TPROXY для IPv4 и IPv6 до подключения правил локальной сети. При необходимости он загружает `xt_TPROXY` через `modprobe`. Если этой команды нет, использует `insmod`.
+- Если цель недоступна, локальная сеть продолжает работать напрямую. В выводе `pwch status --json` появляется причина `tproxy_unavailable`, а в истории событие `intercept.tproxy_unavailable`. Proxywatch сам повторяет попытку и проверяет Xray перед включением перехвата.
+
 ## [1.12.1](https://github.com/nahashed/proxywatch/releases/tag/v1.12.1)
 
 - Экспериментальный шлюз Linux каждые три секунды проверяет HTTP через запущенный Xray. В режиме `selected` он также проверяет DNS-вход. При сбое шлюз снимает перехват и записывает `intercept.dns` или `intercept.request` в историю. После двух успешных проверок подряд перехват восстанавливается.
