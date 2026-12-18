@@ -2,6 +2,11 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.12.4](https://github.com/nahashed/proxywatch/releases/tag/v1.12.4)
+
+- When the system firewall rewrites rules, the gateway restores missing rules and verifies the result before falling back to direct forwarding. The Entware installer adds a hook for prompt checks after `mangle` updates.
+- Proxywatch checks masked packet marks for conflicts. History, alerts, SSE and webhooks identify the IP family and affected rule on repair or failure.
+
 ## [1.12.3](https://github.com/nahashed/proxywatch/releases/tag/v1.12.3)
 
 - Entware keeps interception recovery files in RAM and uses SQLite WAL with a persistent writer. Recent state updates can be lost on power failure. Settings keep their existing durability.
