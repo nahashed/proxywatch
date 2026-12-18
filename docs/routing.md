@@ -108,6 +108,8 @@ Prefer domains for most services. Content delivery networks use different IP add
 - With `own_route: false`, Proxywatch checks the main node without changing traffic routing. Existing `diagnostic_urls` still work.
 - With `own_route: true`, the service needs at least one domain or network rule, or a dedicated port. Proxywatch chooses a preferred node for this service, switches to a working backup when needed and returns when the preferred node recovers. Set `allow_direct` to `true` only if Proxywatch may try a direct connection when all eligible nodes fail the service check.
 
+For a service with its own route, Proxywatch keeps the current node until it fails `failure_threshold` checks in a row. After the first failure, retries use the main route’s `interval_seconds`. A successful check resets the count and restores the service’s normal interval. A removed or excluded node is no longer eligible, even before the threshold is reached.
+
 ## Dedicated service ports
 
 Give two applications separate ports to reach the same destination through different routes. Under **Settings → Routing and services**, choose a service, select an independent route and open **Dedicated ports**. Enter 0 in the menu to disable a port. In JSON, omit the unused key or set it to `null`.

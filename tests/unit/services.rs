@@ -37,6 +37,115 @@ fn finish(mut scan: Scan, nodes: &[Node], latency: [Option<u64>; 3]) -> ServiceS
 }
 
 #[test]
+fn only_consecutive_failures_trigger_reserve_and_direct_checks() {
+    let settings = Settings {
+        interval_seconds: 2,
+        failure_threshold: 3,
+        ..Default::default()
+    };
+    let nodes = inventory();
+    let service = Service {
+        allow_direct: true,
+        ..service()
+    };
+    let previous = ServiceState {
+        preferred: Some("A".into()),
+        active: Some("A".into()),
+        available: true,
+        ..Default::default()
+    };
+    let poll = |slot: &mut Schedule| {
+        slot.poll(
+            &service,
+            Some(&previous),
+            &nodes,
+            &settings,
+            Some(&nodes[0]),
+            true,
+        )
+    };
+    let mut slot = Schedule::new(Instant::now());
+    slot.reapply = false;
+    for (result, streak) in [(None, 1), (Some(Duration::ZERO), 0), (None, 1), (None, 2)] {
+        assert!(poll(&mut slot).is_none());
+        let scan = slot.scan.as_mut().unwrap();
+        assert_eq!(scan.take(), Some(Target::Node(0)));
+        scan.complete(Target::Node(0), result);
+        assert!(scan.take().is_none());
+        let before = Instant::now();
+        let completed = poll(&mut slot);
+        let delay = if let Some(scan) = completed {
+            assert_eq!(streak, 0);
+            let status = scan.result(&nodes, true, 100);
+            assert!(change(&service, Some(&previous), &status).is_none());
+            service.interval_seconds
+        } else {
+            assert_ne!(streak, 0);
+            settings.interval_seconds
+        };
+        assert_eq!(slot.failures, streak);
+        assert!(slot.scan.is_none());
+        let due = slot.at - Duration::from_secs(delay);
+        assert!((before..=Instant::now()).contains(&due));
+    }
+    assert!(poll(&mut slot).is_none());
+    let scan = slot.scan.as_mut().unwrap();
+    for i in 0..3 {
+        assert_eq!(scan.take(), Some(Target::Node(i)));
+        scan.complete(Target::Node(i), None);
+    }
+    assert_eq!(scan.take(), Some(Target::Direct));
+    scan.complete(Target::Direct, Some(Duration::ZERO));
+    let direct = poll(&mut slot).unwrap().result(&nodes, true, 101);
+    assert!(
+        change(&service, Some(&previous), &direct)
+            .unwrap()
+            .service_direct
+    );
+    assert_eq!(slot.failures, 0);
+}
+
+#[test]
+fn recovering_preferred_node_or_losing_the_engine_skips_the_retry_delay() {
+    let settings = Settings::default();
+    let nodes = inventory();
+    let service = service();
+    let previous = ServiceState {
+        preferred: Some("A".into()),
+        active: Some("B".into()),
+        available: true,
+        ..Default::default()
+    };
+    let poll = |slot: &mut Schedule, shared| {
+        slot.poll(
+            &service,
+            Some(&previous),
+            &nodes,
+            &settings,
+            Some(&nodes[0]),
+            shared,
+        )
+    };
+    let mut slot = Schedule::new(Instant::now());
+    slot.reapply = false;
+    assert!(poll(&mut slot, true).is_none());
+    let scan = slot.scan.as_mut().unwrap();
+    assert_eq!(scan.take(), Some(Target::Node(0)));
+    assert_eq!(scan.take(), Some(Target::Node(1)));
+    scan.complete(Target::Node(1), None);
+    scan.complete(Target::Node(0), Some(Duration::ZERO));
+    let recovered = poll(&mut slot, true).unwrap().result(&nodes, true, 100);
+    assert_eq!(recovered.active, previous.preferred);
+    assert_eq!(slot.failures, 0);
+    assert!(
+        !poll(&mut slot, false)
+            .unwrap()
+            .result(&nodes, true, 101)
+            .available
+    );
+}
+
+#[test]
 fn service_priority_is_independent_of_main_and_returns_after_failover() {
     let settings = Settings::default();
     let nodes = inventory();

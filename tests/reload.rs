@@ -961,6 +961,88 @@ fn clash_switches_through_the_monitor_and_keeps_an_open_tunnel() -> Result<()> {
 mod proxy_nodes;
 
 #[test]
+fn service_keeps_its_node_until_three_consecutive_http_errors() -> Result<()> {
+    let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
+        return Ok(());
+    };
+    let launch = LAUNCH.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    let (main, _origin) = origin()?;
+    let (_edge, link) = edge(&binary)?;
+    let service = TcpListener::bind("127.0.0.1:0")?;
+    service.set_nonblocking(true)?;
+    let url = format!("http://{}/service", service.local_addr()?);
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let config = json!({
+        "manual_links":[link], "xray_binary":binary, "http_port":port, "socks_port":null,
+        "check_url":main, "control_url":main, "interval_seconds":1, "timeout_seconds":4,
+        "failure_threshold":3, "routing":{"direct":["127.0.0.1/32"]},
+        "services":[{"name":"Test","own_route":true,"domains":["domain:example.invalid"],
+            "check_url":url,"interval_seconds":2,"allow_direct":true}]
+    });
+    fs::write(path.join("settings.json"), config.to_string())?;
+    let _monitor = Process(cli(path, "run").stdout(Stdio::null()).spawn()?);
+    let api = Client::builder()
+        .no_proxy()
+        .unix_socket(path.join("api.sock"))
+        .timeout(WAIT)
+        .build()?;
+    let status = || -> Result<Value> {
+        let state: Value = api.get("http://localhost/v1/status").send()?.json()?;
+        Ok(state["services"][0].clone())
+    };
+    let changes = || -> Result<u32> {
+        let db = rusqlite::Connection::open_with_flags(
+            path.join("state.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        Ok(db.query_row(
+            "SELECT count(*) FROM events WHERE kind='service_route'",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    // The next request is a barrier: the previous result has been processed.
+    let reply = |code: u16| -> Result<()> {
+        let mut incoming = None;
+        wait(|| {
+            incoming = service.accept().ok();
+            incoming.is_some()
+        })?;
+        let (mut stream, _) = incoming.unwrap();
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(WAIT))?;
+        for line in BufReader::new(&stream).lines() {
+            if line?.is_empty() {
+                break;
+            }
+        }
+        write!(
+            stream,
+            "HTTP/1.1 {code} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        Ok(())
+    };
+    reply(204)?;
+    drop(launch);
+    wait(|| status().is_ok_and(|s| s["available"] == true))?;
+    // One failure, recovery, then a new streak. No event or direct route yet.
+    for code in [500, 204, 500, 500, 500] {
+        reply(code)?;
+        let s = status()?;
+        assert_eq!(s["available"], true);
+        assert_eq!(s["direct"], false);
+        assert_eq!(changes()?, 0);
+    }
+    // Only the third consecutive error can start the direct probe.
+    reply(204)?;
+    wait(|| status().is_ok_and(|s| s["direct"] == true))?;
+    assert_eq!(changes()?, 1);
+    Ok(())
+}
+
+#[test]
 fn a_live_main_port_falls_back_only_with_internet_and_keeps_direct_streams() -> Result<()> {
     let Ok(binary) = std::env::var("PROXYWATCH_TEST_XRAY") else {
         return Ok(());

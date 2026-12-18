@@ -30,6 +30,7 @@ struct Scan {
     pending: usize,
     best: Option<(Duration, usize)>,
     fallback: Option<Target>,
+    retry_on_failure: bool,
 }
 
 impl Scan {
@@ -245,6 +246,57 @@ struct Schedule {
     at: Instant,
     scan: Option<Scan>,
     reapply: bool,
+    failures: u32,
+}
+
+impl Schedule {
+    fn new(at: Instant) -> Self {
+        Self {
+            at,
+            scan: None,
+            reapply: true,
+            failures: 0,
+        }
+    }
+
+    fn poll(
+        &mut self,
+        service: &Service,
+        previous: Option<&ServiceState>,
+        nodes: &[Node],
+        settings: &Settings,
+        active: Option<&Node>,
+        shared: bool,
+    ) -> Option<Scan> {
+        let scan = self.scan.get_or_insert_with(|| {
+            let mut scan = Scan::new(service, previous, nodes, settings, active, shared);
+            // Only a live, still permitted route can survive a missed check.
+            // Keep probing the preferred node so recovery never waits for the threshold.
+            if !self.reapply
+                && service.own_route
+                && self.failures + 1 < settings.failure_threshold
+                && let Some(current) = previous.and_then(|s| s.active.as_deref())
+                && scan.candidates.iter().any(|&i| nodes[i].name == current)
+            {
+                scan.retry_on_failure = true;
+                scan.reserves.clear();
+                scan.fallbacks.clear();
+            }
+            scan
+        });
+        if !scan.finished() {
+            return None;
+        }
+        let scan = self.scan.take()?;
+        if scan.retry_on_failure && scan.best.is_none() {
+            self.failures += 1;
+            self.at = Instant::now() + Duration::from_secs(settings.interval_seconds);
+            return None;
+        }
+        self.failures = 0;
+        self.at = Instant::now() + Duration::from_secs(service.interval_seconds);
+        Some(scan)
+    }
 }
 
 #[derive(Default)]
@@ -311,11 +363,7 @@ impl Services {
             self.schedules = settings
                 .services
                 .iter()
-                .map(|_| Schedule {
-                    at: tick,
-                    scan: None,
-                    reapply: true,
-                })
+                .map(|_| Schedule::new(tick))
                 .collect();
             state
                 .services
@@ -347,19 +395,16 @@ impl Services {
                 .services
                 .get(&service.name)
                 .or_else(|| self.startup.get(&service.name));
-            let scan = slot.scan.get_or_insert_with(|| {
-                Scan::new(
-                    service,
-                    previous,
-                    nodes,
-                    settings,
-                    active.map(|s| &s.node),
-                    single.is_some(),
-                )
-            });
-            if !scan.finished() {
+            let Some(scan) = slot.poll(
+                service,
+                previous,
+                nodes,
+                settings,
+                active.map(|s| &s.node),
+                single.is_some(),
+            ) else {
                 continue;
-            }
+            };
             let status = scan.result(nodes, service.own_route, now()?);
             let event = change(service, previous, &status);
             if service.own_route
@@ -376,9 +421,7 @@ impl Services {
             self.startup.remove(&service.name);
             events.extend(event);
             state.services.insert(service.name.clone(), status);
-            slot.scan = None;
             slot.reapply = false;
-            slot.at = Instant::now() + Duration::from_secs(service.interval_seconds);
         }
 
         // Rotate between services so a large inventory cannot starve short diagnostic checks.
