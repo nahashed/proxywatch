@@ -312,3 +312,51 @@ fn device_details_share_the_hwid_privacy_boundary() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_retry_preserves_tls_and_rejects_untrusted_certificates() -> Result<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::Arc,
+        thread,
+        time::Duration,
+    };
+    for trusted in [true, false] {
+        let source = TcpListener::bind(("127.0.0.1", 0))?;
+        let url = Url::parse(&format!("https://{}/sub", source.local_addr()?))?;
+        let (tls, root) = local_tls()?;
+        let mut builder = Client::builder().no_proxy().timeout(Duration::from_secs(4));
+        if trusted {
+            builder = builder.add_root_certificate(root);
+        }
+        let client = crate::subscription::transport::retry(builder, &url)?.build()?;
+        let server = thread::spawn(move || -> Result<()> {
+            let (socket, _) = source.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(4)))?;
+            let connection = rustls::ServerConnection::new(Arc::new(tls))?;
+            let mut stream = rustls::StreamOwned::new(connection, socket);
+            let mut header = [0; 8];
+            if !trusted {
+                assert!(stream.read_exact(&mut header).is_err());
+                return Ok(());
+            }
+            stream.read_exact(&mut header)?;
+            assert_eq!(&header, b"GET /sub");
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            )?;
+            stream.flush()?;
+            Ok(())
+        });
+        let response = client.get(url).send();
+        if trusted {
+            assert_eq!(response?.text()?, "ok");
+        } else {
+            assert!(response.is_err());
+        }
+        server.join().unwrap()?;
+    }
+    Ok(())
+}

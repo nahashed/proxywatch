@@ -2,6 +2,8 @@ pub(crate) mod device;
 pub(crate) mod doh;
 mod formats;
 mod metadata;
+#[cfg(target_os = "linux")]
+pub(crate) mod transport;
 pub(crate) mod wireguard;
 pub use formats::Format;
 pub use metadata::Metadata;
@@ -136,18 +138,21 @@ type Download = reqwest::blocking::Response;
 fn fetch(address: &str, settings: &Settings, route: Option<Route>) -> Result<Download> {
     let hwid = &settings.subscription_hwid;
     let url = subscription_url(address, hwid.enabled())?;
-    let mut client = Client::builder()
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(20))
-        .user_agent(
-            settings
-                .subscription_user_agent
-                .as_deref()
-                .unwrap_or(DEFAULT_AGENT),
-        )
-        .referer(false)
-        .redirect(crate::subscription_hwid::redirect_policy(hwid.enabled()));
+    let builder = || {
+        Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(20))
+            .user_agent(
+                settings
+                    .subscription_user_agent
+                    .as_deref()
+                    .unwrap_or(DEFAULT_AGENT),
+            )
+            .referer(false)
+            .redirect(crate::subscription_hwid::redirect_policy(hwid.enabled()))
+    };
+    let mut client = builder();
     if let Some(route) = route {
         let endpoint = match (route.http.or(route.mixed), route.socks) {
             (Some(address), _) => format!("http://{address}"),
@@ -166,9 +171,23 @@ fn fetch(address: &str, settings: &Settings, route: Option<Route>) -> Result<Dow
         .device_model
         .as_deref()
         .unwrap_or(&settings.instance_name);
-    crate::subscription_hwid::device_request(&client, url, hwid, model)?
-        .send()
-        .map_err(|_| anyhow::anyhow!(message!(download_subscription)))
+    let send = |client: &Client| -> Result<_> {
+        Ok(crate::subscription_hwid::device_request(client, url.clone(), hwid, model)?.send())
+    };
+    let result = send(&client)?;
+    #[cfg(target_os = "linux")]
+    if route.is_none()
+        && url.scheme() == "https"
+        && let Err(err) = &result
+        && err.is_connect()
+        && err.is_timeout()
+        && err.url().is_some_and(|failed| failed == &url)
+        && let Ok(retry) = transport::retry(builder(), &url)
+        && let Ok(client) = retry.build()
+    {
+        return send(&client)?.map_err(|_| anyhow::anyhow!(message!(download_subscription)));
+    }
+    result.map_err(|_| anyhow::anyhow!(message!(download_subscription)))
 }
 
 const DEFAULT_AGENT: &str = "Clash.Meta/1.19 Proxywatch/0.1";
