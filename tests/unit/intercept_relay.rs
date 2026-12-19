@@ -64,6 +64,20 @@ async fn saturation_reserves_only_the_exact_local_probe_and_expires_queued_work(
     assert!(pool.admit(local, &question).is_none());
     let end = Instant::now() + pool.deadline;
     assert!(pool.run(control, end, async { Ok(()) }).await);
+    let control = pool.admit(local, &question).unwrap();
+    assert!(
+        !pool
+            .run(control, end, async {
+                Err(io::ErrorKind::InvalidData.into())
+            })
+            .await
+    );
+    let control = pool.admit(local, &question).unwrap();
+    assert!(
+        !pool
+            .run(control, Instant::now(), std::future::pending())
+            .await
+    );
     assert!(
         !pool
             .run(queued, Instant::now(), async { panic!("expired work ran") })
@@ -89,6 +103,13 @@ async fn saturation_reserves_only_the_exact_local_probe_and_expires_queued_work(
             overflows: 2,
             errors: 1,
             timeouts: 2,
+            control: super::super::ControlStats {
+                received: 4,
+                completed: 1,
+                errors: 1,
+                timeouts: 1,
+                overflows: 1,
+            },
             ..Default::default()
         }
     );

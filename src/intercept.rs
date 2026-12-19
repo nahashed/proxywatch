@@ -235,6 +235,50 @@ struct Measurement {
     elapsed_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum UdpStage {
+    Bind,
+    Connect,
+    Question,
+    Send,
+    Receive,
+    Answer,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct UdpFailure {
+    stage: UdpStage,
+    elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errno: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_bytes: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rcode: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id_match: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+struct UdpDiagnostics {
+    retries: u64,
+    ignored_ids: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_failure: Option<UdpFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<UdpFailure>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ControlStats {
+    received: u64,
+    completed: u64,
+    overflows: u64,
+    timeouts: u64,
+    errors: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RelayStats {
     pub active: usize,
@@ -246,6 +290,8 @@ pub struct RelayStats {
     pub timeouts: u64,
     pub errors: u64,
     pub servfail: u64,
+    #[serde(default)]
+    pub(crate) control: ControlStats,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -254,6 +300,8 @@ pub struct Checks {
     budget_ms: u64,
     consecutive_failures: u32,
     dns: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dns_udp: Option<UdpDiagnostics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dns_tcp: Option<Measurement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +326,35 @@ impl Checks {
             )
         };
         let mut lines = vec![stage("DNS", self.dns)];
+        if let Some(d) = self.dns_udp {
+            lines.push(format!(
+                "DNS UDP · {} {} · {} {}",
+                words.udp_retries, d.retries, words.udp_ignored_ids, d.ignored_ids
+            ));
+            for (label, failure) in [
+                (words.udp_first_failure, d.first_failure),
+                (words.check_failed, d.failure),
+            ] {
+                let Some(f) = failure else { continue };
+                let mut details = vec![format!(
+                    "DNS UDP · {label} · {:?} · {} {}",
+                    f.stage, f.elapsed_ms, words.milliseconds
+                )];
+                if let Some(errno) = f.errno {
+                    details.push(format!("errno={errno}"));
+                }
+                if let Some(len) = f.response_bytes {
+                    details.push(format!("len={len}"));
+                }
+                if let Some(rcode) = f.rcode {
+                    details.push(format!("RCODE={rcode}"));
+                }
+                if let Some(matched) = f.id_match {
+                    details.push(format!("id_match={matched}"));
+                }
+                lines.push(details.join(" · "));
+            }
+        }
         if self.dns_tcp.is_some() {
             lines.push(stage("DNS TCP", self.dns_tcp));
         }
@@ -305,6 +382,21 @@ impl Checks {
             lines.push(format!(
                 "DNS · {} {} · {} {} · SERVFAIL {}",
                 words.relay_timeouts, r.timeouts, words.relay_errors, r.errors, r.servfail
+            ));
+            let c = r.control;
+            lines.push(format!(
+                "DNS · {} · {} {} · {} {} · {} {} · {} {} · {} {}",
+                words.relay_control,
+                words.relay_received,
+                c.received,
+                words.relay_completed,
+                c.completed,
+                words.relay_overflows,
+                c.overflows,
+                words.relay_timeouts,
+                c.timeouts,
+                words.relay_errors,
+                c.errors,
             ));
         }
         lines

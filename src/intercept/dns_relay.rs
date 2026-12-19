@@ -59,12 +59,19 @@ impl Pool {
     fn admit(&self, peer: SocketAddr, packet: &[u8]) -> Option<Admission> {
         // LAN clients cannot opt into the probe lane by asking for its name.
         if peer.ip().is_loopback() && packet.get(2..) == Some(&self.question[2..]) {
-            return self
+            let slot = self
                 .control
                 .clone()
                 .try_acquire_owned()
                 .ok()
                 .map(Admission::Control);
+            self.record(|s| {
+                s.control.received += 1;
+                if slot.is_none() {
+                    s.control.overflows += 1;
+                }
+            });
+            return slot;
         }
         if let Ok(permit) = self.active.clone().try_acquire_owned() {
             self.record(|s| {
@@ -110,16 +117,22 @@ impl Pool {
             }
         };
         let outcome = timeout_at(deadline, task).await;
-        if !control {
-            self.record(|s| {
+        self.record(|s| {
+            if control {
+                match outcome {
+                    Ok(Ok(())) => s.control.completed += 1,
+                    Ok(Err(_)) => s.control.errors += 1,
+                    Err(_) => s.control.timeouts += 1,
+                }
+            } else {
                 s.active -= 1;
                 match outcome {
                     Ok(Ok(())) => s.completed += 1,
                     Ok(Err(_)) => s.errors += 1,
                     Err(_) => s.timeouts += 1,
                 }
-            });
-        }
+            }
+        });
         matches!(outcome, Ok(Ok(())))
     }
 }

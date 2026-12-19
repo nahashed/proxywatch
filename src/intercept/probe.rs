@@ -1,6 +1,8 @@
 //! Probe the shared Xray locally. A slow WAN, a blocked web site or a failed
 //! provider must not be mistaken for a broken interception engine.
-use super::{Checks, Measurement, Outcome, PORTS, Reason, Scope, xray};
+use super::{
+    Checks, Measurement, Outcome, PORTS, Reason, Scope, UdpDiagnostics, UdpFailure, UdpStage, xray,
+};
 use crate::{storage::ProxyAuth, subscription::doh::wire};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::rand::{SystemRandom, generate};
@@ -36,15 +38,91 @@ async fn dns_tcp(addr: SocketAddr) -> Option<()> {
     answer(&mut bytes[..len], &request)
 }
 
-async fn dns(addr: SocketAddr) -> Option<()> {
-    // The UDP frontend forwards to Xray over TCP. Probe the whole path.
-    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.ok()?;
-    socket.connect(addr).await.ok()?;
-    let request = question()?;
-    socket.send(&request).await.ok()?;
-    let mut bytes = [0; 513];
-    let count = socket.recv(&mut bytes).await.ok()?;
-    answer(&mut bytes[..count], &request)
+// Only retry a fast local failure. The cutoff is not an extra timeout.
+const FAST_FAILURE: Duration = Duration::from_millis(50);
+
+async fn dns(
+    addr: SocketAddr,
+    deadline: Instant,
+    retries: u64,
+    mut send: impl AsyncFnMut(&UdpSocket, &[u8]) -> io::Result<usize>,
+) -> (Measurement, UdpDiagnostics) {
+    let start = Instant::now();
+    let mut diag = UdpDiagnostics {
+        retries,
+        ..Default::default()
+    };
+    let mut previous_id = None;
+    let result = loop {
+        let attempt = Instant::now();
+        let mut failure = UdpFailure {
+            stage: UdpStage::Bind,
+            elapsed_ms: 0,
+            errno: None,
+            response_bytes: None,
+            rcode: None,
+            id_match: None,
+        };
+        // The UDP frontend forwards to Xray over TCP. Each attempt gets
+        // a fresh socket and ID, even if the OS reuses the source port.
+        let exchange = async {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            failure.stage = UdpStage::Connect;
+            socket.connect(addr).await?;
+            failure.stage = UdpStage::Question;
+            let mut request = question().ok_or(io::ErrorKind::InvalidData)?;
+            if previous_id == Some([request[0], request[1]]) {
+                request[1] ^= 1;
+            }
+            previous_id = Some([request[0], request[1]]);
+            failure.stage = UdpStage::Send;
+            if send(&socket, &request).await? != request.len() {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            failure.stage = UdpStage::Receive;
+            let mut bytes = [0; 4096];
+            loop {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                let count = socket.recv(&mut bytes).await?;
+                let reply = &mut bytes[..count];
+                failure.response_bytes = Some(count as u16);
+                failure.rcode = reply.get(3).map(|code| code & 15);
+                failure.id_match = reply.get(..2).map(|id| id == &request[..2]);
+                if failure.id_match == Some(false) {
+                    diag.ignored_ids = diag.ignored_ids.saturating_add(1);
+                    continue;
+                }
+                failure.stage = UdpStage::Answer;
+                return answer(reply, &request).ok_or_else(|| io::ErrorKind::InvalidData.into());
+            }
+        };
+        let outcome: Result<io::Result<()>, _> = timeout_at(deadline, exchange).await;
+        let elapsed = attempt.elapsed();
+        failure.elapsed_ms = elapsed.as_millis() as u64;
+        let timed_out = match outcome {
+            Ok(Ok(())) if Instant::now() < deadline => break Outcome::Ok,
+            Ok(Err(error)) => {
+                failure.errno = error.raw_os_error();
+                error.kind() == io::ErrorKind::TimedOut || Instant::now() >= deadline
+            }
+            _ => true,
+        };
+        if !timed_out && diag.first_failure.is_none() && elapsed <= FAST_FAILURE {
+            diag.first_failure = Some(failure);
+            diag.retries = diag.retries.saturating_add(1);
+            continue;
+        }
+        diag.failure = Some(failure);
+        break if timed_out {
+            Outcome::Timeout
+        } else {
+            Outcome::Failed
+        };
+    };
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    (Measurement { result, elapsed_ms }, diag)
 }
 
 fn answer(bytes: &mut [u8], request: &[u8]) -> Option<()> {
@@ -159,18 +237,22 @@ async fn check_with(
     // broken client-facing UDP path, nor consume the HTTP stage's budget.
     let backend = async { Some(measure(deadline, dns_tcp(dns_addr?)).await) };
     let frontend = async {
-        let dns = match dns_addr {
-            Some(addr) => Some(measure(deadline, dns(addr)).await),
-            None => None,
+        let (dns, dns_udp) = match dns_addr {
+            Some(addr) => {
+                let retries = previous.and_then(|c| c.dns_udp).map_or(0, |d| d.retries);
+                let (measurement, diag) = dns(addr, deadline, retries, UdpSocket::send).await;
+                (Some(measurement), Some(diag))
+            }
+            None => (None, None),
         };
         let http = if dns.is_none_or(|m| m.result == Outcome::Ok) {
             Some(measure(deadline, http(proxy, port)).await)
         } else {
             None
         };
-        (dns, http)
+        (dns, dns_udp, http)
     };
-    let (dns_tcp, (dns, http)) = tokio::join!(backend, frontend);
+    let (dns_tcp, (dns, dns_udp, http)) = tokio::join!(backend, frontend);
     let mut checks = Checks {
         checked_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -178,6 +260,7 @@ async fn check_with(
             .as_secs(),
         budget_ms: budget.as_millis() as u64,
         dns,
+        dns_udp,
         dns_tcp,
         relay: None,
         http,
