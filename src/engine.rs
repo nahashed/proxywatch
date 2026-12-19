@@ -82,6 +82,21 @@ pub(crate) fn xray_command(binary: &str) -> Command {
                 if libc::getppid() as u32 != parent {
                     return Err(io::Error::from_raw_os_error(libc::ESRCH));
                 }
+                // Transparent UDP and QUIC can hold many sockets. Use the
+                // service's full allowance only in the child, before Go starts.
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if limit.rlim_cur < limit.rlim_max {
+                    limit.rlim_cur = limit.rlim_max;
+                    if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
                 Ok(())
             });
         }
@@ -215,3 +230,7 @@ impl Drop for HandoverProbe {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/unit/engine.rs"]
+mod tests;
