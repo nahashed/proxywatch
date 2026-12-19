@@ -96,9 +96,9 @@ jobs:
           )
           config=$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")
           DOCKER_CONFIG="$config" tests/openwrt.sh "$RUNNER_TEMP/$name.tar.gz" "$RUNNER_TEMP/xray"
-      - name: Test dual-stack gateway interception and service cleanup
+      - name: Exercise isolated LAN, gateway and Internet (DNS load, DoH, IPv4, dual stack, recovery)
         if: matrix.os == 'ubuntu-latest'
-        timeout-minutes: 5
+        timeout-minutes: 7
         run: |
           cargo build --manifest-path tools/Cargo.toml --locked --bin gateway-udp
           for version in 26.7.28 26.11.9; do

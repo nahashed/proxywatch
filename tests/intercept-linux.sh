@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A dual-stack LAN, its gateway and a test Internet. No veth end, address,
+# An isolated LAN, its gateway and a test Internet. No veth end, address,
 # firewall rule or route is created in the host network namespace.
 set -euo pipefail
 [[ $# == 3 && -x $3 && -x $1 && -x $2 && $EUID == 0 && -d /run/systemd/system ]] || {
@@ -74,6 +74,7 @@ ip -n "$client" -6 route add default via fd75::1
 ip -n "$outside" route add 10.75.0.0/24 via 9.9.9.1
 ip -n "$outside" -6 route add fd75::/64 via 2606:4700::1
 gw sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+gw sysctl -qw net.ipv4.conf.lan0.route_localnet=0
 
 cat >"$dir/http" <<'SCRIPT'
 #!/bin/sh
@@ -89,6 +90,11 @@ external "$probe" listen 9.9.9.2:8081 &
 external "$probe" listen '[2606:4700::2]:8081' &
 external dnsmasq --no-daemon --conf-file=/dev/null --no-resolv --no-hosts \
     --address=/test/9.9.9.2 --address=/test/2606:4700::2 >"$dir/dns.log" 2>&1 &
+# These Xray releases label their generated EC private key as RSA.
+"$xray" tls cert -domain test -file "$dir/doh" >/dev/null
+sed -i 's/RSA PRIVATE KEY/EC PRIVATE KEY/' "$dir/doh.key"
+external socat "OPENSSL-LISTEN:8443,reuseaddr,fork,verify=0,cert=$dir/doh.crt,key=$dir/doh.key" \
+    "EXEC:$probe doh 127.0.0.1\:53" >"$dir/doh.log" 2>&1 &
 uuid=$("$xray" uuid)
 # Only a VLESS request carrying the recovered name can originate from
 # 127.0.0.2. Other node traffic, including probes, uses 127.0.0.1.
@@ -159,9 +165,53 @@ selected() {
     expect "$real" "$(resolve "$resolver" ordinary.test "$type")"
     expect "$peer" "$(http "$real" ordinary.test)"
 }
+
+stress_dns() {
+    local child=$1 before after rss peak
+    awk '/^Max open files/ { ok=($4==1024 && $5==1024) } END { exit !ok }' "/proc/$child/limits"
+    before=$(ls -1 "/proc/$child/fd" | wc -l)
+    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$child/status")
+    echo "Xray RSS before DNS: $rss KiB"
+    lan "$probe" flood 9.9.9.2:53
+    after=$(ls -1 "/proc/$child/fd" | wc -l)
+    echo "Xray descriptors before/after DNS: $before/$after (limit 1024)"
+    awk '/^VmRSS:|^VmHWM:/ { print "Xray after DNS:", $0 }' "/proc/$child/status"
+    peak=$(awk '/^VmHWM:/ {print $2}' "/proc/$child/status")
+    (( rss > 0 && peak > 0 && peak <= rss + 65536 ))
+    (( after < before + 64 ))
+}
+
+wan_closed() {
+    local address transport result
+    for address in 9.9.9.1 2606:4700::1; do
+        for transport in +notcp +tcp; do
+            result=0
+            external dig "$transport" +time=1 +tries=1 "@$address" -p 39153 proxied.test A \
+                >"$dir/wan.log" 2>&1 || result=$?
+            # dig returns 9 when no server responded. A DNS error reply
+            # would still expose the listener and must fail this test.
+            [[ $result == 9 ]]
+        done
+    done
+    echo 'PASS: private DNS ingress unreachable from the IPv4 and IPv6 WAN'
+}
+
+# A private resolver must return the real IP. Selected mode routes the
+# resulting connection directly. The same name via port 53 goes to the node.
+private_dns() {
+    expect 10.75.0.2 "$(lan curl -4fsS --noproxy '*' --max-time 5 --doh-insecure \
+        --doh-url https://9.9.9.2:8443/dns-query http://proxied.test:8080/)"
+    local via_tcp
+    via_tcp=$(lan dig +tcp +time=2 +tries=1 +short @10.75.0.1 proxied.test A)
+    [[ $via_tcp == 198.1[89].* ]]
+    expect 127.0.0.2 "$(http "$via_tcp" unrelated.test)"
+    echo 'PASS: client DoH exits directly, intercepted TCP DNS uses the selected node'
+}
+
 # Each installation gets a new ownership token. Compare the complete
 # topology and every rule, normalizing only that token and counters.
 rules() {
+    gw sysctl net.ipv4.conf.lan0.route_localnet
     for command in iptables-save ip6tables-save; do
         gw "$command" | awk '/^-A / || $2=="-" {print}' | sed -E 's/\[[0-9]+:[0-9]+\]/[]/g; s/PW_IN_[[:xdigit:]]{8}/PW_IN_ID/g; s/PW_DNS_[[:xdigit:]]{8}/PW_DNS_ID/g; s/0x[45][[:xdigit:]]{7}/MARK/g'
     done
@@ -192,6 +242,9 @@ set -eu
 dir=${0%/*}
 for table in /proc/$$/task/$$/net/*; do
     case ${table##*/} in ip_tables_targets|ip6_tables_targets) continue ;; esac
+    if test -f "$dir/ipv4"; then
+        case ${table##*/} in *6|*6_*) continue ;; esac
+    fi
     ln -sfT "$table" "$dir/net/${table##*/}"
 done
 mount --bind "$dir/net" "/proc/$$/net"
@@ -211,11 +264,14 @@ SCRIPT
 chmod +x "$dir/cold-start" "$dir/bin/modprobe" "$dir/bin/insmod"
 start() {
     local command=("$pw")
+    local extra=()
+    if [[ -f $dir/ipv4 ]]; then extra+=(-p 'RestrictAddressFamilies=~AF_INET6'); fi
     if [[ ${2:-} == cold ]]; then command=("$dir/cold-start" "$pw"); fi
     systemd-run --quiet --collect --unit="$unit" --service-type=notify \
-        -p PrivateMounts=yes -p 'CapabilityBoundingSet=~CAP_SYS_MODULE' \
+        -p PrivateMounts=yes -p 'CapabilityBoundingSet=~CAP_SYS_MODULE' -p LimitNOFILE=1024:1024 \
+        --setenv=GOMEMLIMIT=48MiB --setenv=GOMAXPROCS=1 \
         -p "NetworkNamespacePath=/run/netns/$gateway" -p "ExecStopPost=$post" \
-        "${command[@]}" --directory "$dir/config" run
+        "${extra[@]}" "${command[@]}" --directory "$dir/config" run
     wait_for "${1:-active}"
 }
 wait_for() {
@@ -313,6 +369,14 @@ JSON
     if [[ $scope == selected ]]; then
         main=$(systemctl show -p MainPID --value "$unit")
         child=$(pgrep -P "$main" -x "$(basename "$xray" | cut -c1-15)")
+        expect 1 "$(gw sysctl -n net.ipv4.conf.lan0.route_localnet)"
+        gw iptables -t nat -S | grep -E -- '-j DNAT .*127\.0\.0\.1:39153'
+        gw iptables -t raw -S | grep -F -- '-d 127.0.0.0/8 -j DROP'
+        gw iptables -t raw -S | grep -F -- '-s 127.0.0.0/8 -j DROP'
+        if gw iptables -t mangle -S | grep -E -- '--dport 53 .*TPROXY'; then exit 1; fi
+        wan_closed
+        stress_dns "$child"
+        private_dns
         # Simulate a system firewall rewrite in the isolated gateway only.
         # Keep unrelated rules, flush one target and remove the other stack.
         cp "$dir/config/intercept-owner.json" "$dir/owner"
@@ -334,18 +398,17 @@ JSON
         selected 9.9.9.2 A 9.9.9.2 10.75.0.2
         selected 2606:4700::2 AAAA 2606:4700::2 fd75::2
         grep -aFq '"kind":"intercept.repaired"' "$dir/config"/state.sqlite3*
-        # Removing the probe itself must trigger repair before DNS suspension.
-        probe_chain=$(gw iptables -t mangle -S PREROUTING | awk '/-i lo -j PW_DNS_/ {print $NF}')
-        [[ $probe_chain =~ ^PW_DNS_[[:xdigit:]]{8}$ ]]
-        gw iptables -t mangle -F "$probe_chain"
-        for _ in {1..12}; do
+        # A firewall can rewrite NAT independently of the data rules.
+        gw iptables -t nat -F
+        gw iptables -t nat -X
+        for _ in {1..16}; do
             sleep 1
-            gw iptables -t mangle -S "$probe_chain" | grep -q TPROXY && break
+            rules >"$dir/repaired"
+            if cmp -s "$dir/active" "$dir/repaired"; then break; fi
         done
-        rules >"$dir/repaired"
         diff -u "$dir/active" "$dir/repaired"
         cmp "$dir/owner" "$dir/config/intercept-owner.json"
-        grep -aFq '"rule":"probe_target"' "$dir/config"/state.sqlite3*
+        selected 9.9.9.2 A 9.9.9.2 10.75.0.2
         # A competing masked mark forbids repair, even with live listeners.
         gw iptables -t mangle -A OUTPUT -m mark --mark 0x40000000/0xe0000000 -j RETURN
         gw iptables -t mangle -D PW_INTERCEPT 1
@@ -358,7 +421,7 @@ JSON
         # Leave every socket and process up, but lose real replies.
         for failure in dns request; do
             case $failure in
-                dns) drop=(-o lo -p tcp -d 127.0.0.2 --dport 39153) ;;
+                dns) drop=(-o lo -p udp -d 127.0.0.1 --sport 39153) ;;
                 request) drop=(-o lo -p tcp -d 127.0.0.2 --dport 39121) ;;
             esac
             echo "Simulating a stalled $failure probe"
@@ -387,6 +450,7 @@ JSON
         done
         diff -u "$dir/before" "$dir/paused"
         wait_for xray
+        direct
         kill -KILL "$child"
         wait_for active
         selected 9.9.9.2 A 9.9.9.2 10.75.0.2
@@ -425,3 +489,31 @@ JSON
     fi
     echo "PASS: $scope, dual stack, cleanup after SIGKILL and clean restart"
 done
+
+# Model a kernel without IPv6 for the gateway service. Deny IPv6 sockets,
+# remove ::1 in this namespace and hide v6 proc tables and commands.
+gw sysctl -qw net.ipv6.conf.all.disable_ipv6=1
+rm -rf "$dir/net"
+mkdir "$dir/net"
+touch "$dir/ipv4"
+echo TPROXY >"$dir/net/ip_tables_targets"
+rm "$dir/bin/ip" "$dir/bin/ip6tables" "$dir/bin/ip6tables-restore"
+cat >"$dir/bin/ip" <<SCRIPT
+#!/bin/sh
+for arg; do
+    if [ "\$arg" = -6 ]; then echo unexpected >>"$dir/ipv6.log"; exit 1; fi
+done
+exec "$(command -v ip)" "\$@"
+SCRIPT
+chmod +x "$dir/bin/ip"
+cli configure --stdin --merge <<<'{"intercept":{"scope":"selected","sources":["10.75.0.2/32"],"min_available_mib":null}}'
+rules >"$dir/before"
+start active cold
+selected 9.9.9.2 A 9.9.9.2 10.75.0.2
+ip -n "$client" addr add 10.75.0.3/24 dev eth0
+expect 9.9.9.2 "$(lan dig -b 10.75.0.3 +time=2 +tries=1 +short @9.9.9.2 proxied.test A)"
+test ! -s "$dir/ipv6.log"
+systemctl stop "$unit"
+rules >"$dir/after"
+diff -u "$dir/before" "$dir/after"
+echo 'PASS: IPv4-only gateway start, selected routing and cleanup'
