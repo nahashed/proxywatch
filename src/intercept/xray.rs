@@ -26,7 +26,9 @@ pub(super) const DNS_ANSWER: &str = "192.0.2.1";
 pub(super) const ORIGIN: &str = "127.0.0.2";
 pub(crate) const CONTROL: &str = "probe-gateway";
 
-const FAMILIES: [(&str, &str); 2] = [("127.0.0.1", "4"), ("::1", "6")];
+fn families() -> impl Iterator<Item = (&'static str, &'static str)> {
+    std::iter::once(("127.0.0.1", "4")).chain(super::ipv6().then_some(("::1", "6")))
+}
 
 fn transparent(tag: &str, address: &str, port: u16, network: &str) -> Value {
     json!({
@@ -50,7 +52,7 @@ pub(crate) fn dispatch(
 ) {
     // All data inbounds share the main selectors, including service pins,
     // blackholes and failover overrides. DNS never enters these selectors.
-    for (_, family) in FAMILIES {
+    for (_, family) in families() {
         for (network, _) in data_ports(intercept) {
             tags.push(format!("gateway{family}-{network}"));
         }
@@ -70,7 +72,10 @@ pub(crate) fn dispatch(
     if intercept.scope != Scope::Selected {
         return;
     }
-    rules.push(json!({"type":"field","inboundTag":["gateway4-dns","gateway6-dns"],"outboundTag":"gateway-dns"}));
+    let dns_tags = families()
+        .map(|(_, family)| format!("gateway{family}-dns"))
+        .collect::<Vec<_>>();
+    rules.push(json!({"type":"field","inboundTag":dns_tags,"outboundTag":"gateway-dns"}));
     exits.push(json!({"tag":"gateway-dns","protocol":"dns"}));
     // Internal resolver requests otherwise fall through to the first
     // outbound (blackhole). A LAN resolver may itself have a private IP.
@@ -80,7 +85,7 @@ pub(crate) fn dispatch(
 
 pub(crate) fn configure(settings: &Settings, intercept: &Intercept, config: &mut Value) {
     let inbound = config["inbounds"].as_array_mut().unwrap();
-    for (address, family) in FAMILIES {
+    for (address, family) in families() {
         for (network, port) in data_ports(intercept) {
             let tag = format!("gateway{family}-{network}");
             let mut listener = transparent(&tag, address, port, network);
@@ -130,8 +135,11 @@ pub(crate) fn configure(settings: &Settings, intercept: &Intercept, config: &mut
     );
     config["dns"] = json!({"tag":"gateway-resolver","servers":servers,
         "hosts":{(format!("full:{DNS_NAME}")): DNS_ANSWER}});
-    config["fakedns"] = json!([
-        {"ipPool":"198.18.0.0/15","poolSize":65535},
-        {"ipPool":"fc00::/18","poolSize":65535}
-    ]);
+    let mut pools = vec![json!({"ipPool":"198.18.0.0/15","poolSize":65535})];
+    if super::ipv6() {
+        pools.push(json!({"ipPool":"fc00::/18","poolSize":65535}));
+    } else {
+        config["dns"]["queryStrategy"] = json!("UseIPv4");
+    }
+    config["fakedns"] = Value::Array(pools);
 }

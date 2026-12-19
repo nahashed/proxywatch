@@ -27,6 +27,17 @@ pub enum Scope {
     All,
 }
 
+// IPv6 can be compiled out, disabled at boot, or disabled only in this
+// network namespace. A missing firewall utility alone is not an opt-out.
+pub(crate) fn ipv6() -> bool {
+    !cfg!(target_os = "linux")
+        || std::fs::read_to_string("/proc/net/if_inet6").is_ok_and(|list| {
+            list.lines().any(|line| {
+                line.split_ascii_whitespace().next() == Some("00000000000000000000000000000001")
+            })
+        })
+}
+
 fn enabled() -> bool {
     true
 }

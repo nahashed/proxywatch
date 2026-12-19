@@ -12,12 +12,8 @@ fn registered(targets: &str) -> bool {
 }
 
 pub(super) fn available() -> bool {
-    [
-        "/proc/net/ip_tables_targets",
-        "/proc/net/ip6_tables_targets",
-    ]
-    .iter()
-    .all(|file| fs::read_to_string(file).is_ok_and(|list| registered(&list)))
+    let has = |path: &str| fs::read_to_string(path).is_ok_and(|list| registered(&list));
+    has("/proc/net/ip_tables_targets") && (!super::ipv6() || has("/proc/net/ip6_tables_targets"))
         || super::firewall::nft_tproxy()
 }
 

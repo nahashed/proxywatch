@@ -57,17 +57,30 @@ fn selected_recovers_routed_names_and_uses_the_shared_selectors() -> Result<()> 
     assert_ne!(dns["disableFallbackIfMatch"], true);
     assert_eq!(dns["servers"][1]["address"], "192.0.2.53");
     assert_eq!(config["fakedns"][0]["ipPool"], "198.18.0.0/15");
-    assert_eq!(config["fakedns"][1]["ipPool"], "fc00::/18");
+    let ipv6 = crate::intercept::ipv6();
+    if ipv6 {
+        assert_eq!(config["fakedns"][1]["ipPool"], "fc00::/18");
+    } else {
+        assert!(config["fakedns"][1].is_null());
+        assert_eq!(config["dns"]["queryStrategy"], "UseIPv4");
+    }
     let rules = config["routing"]["rules"].as_array().unwrap();
     assert_eq!(dns["hosts"]["full:probe.proxywatch.invalid"], "192.0.2.1");
     assert_eq!(
         rules[2]["inboundTag"],
-        json!(["gateway4-dns", "gateway6-dns"])
+        if ipv6 {
+            json!(["gateway4-dns", "gateway6-dns"])
+        } else {
+            json!(["gateway4-dns"])
+        }
     );
     assert_eq!(rules[2]["outboundTag"], "gateway-dns");
     assert_eq!(rules[3]["inboundTag"][0], dns["tag"]);
     assert_eq!(rules[3]["outboundTag"], "gateway-upstream");
     for (family, address) in [("4", "127.0.0.1"), ("6", "::1")] {
+        if family == "6" && !ipv6 {
+            continue;
+        }
         let dns = find(&config, &format!("gateway{family}-dns"));
         assert_eq!(dns["settings"]["network"], "tcp,udp");
         assert_eq!(dns["port"], PORTS[2]);
@@ -115,6 +128,9 @@ fn all_sniffs_for_routing_only_and_does_not_replace_dns() -> Result<()> {
     let config = config(&settings)?;
     assert!(config.get("dns").is_none() && config.get("fakedns").is_none());
     for family in ["4", "6"] {
+        if family == "6" && !crate::intercept::ipv6() {
+            continue;
+        }
         for (network, protocols) in [("tcp", json!(["http", "tls"])), ("udp", json!(["quic"]))] {
             let entry = find(&config, &format!("gateway{family}-{network}"));
             assert_eq!(entry["sniffing"]["destOverride"], protocols);

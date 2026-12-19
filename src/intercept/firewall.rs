@@ -29,6 +29,13 @@ enum Family {
 }
 
 impl Family {
+    fn supported() -> impl Iterator<Item = Self> {
+        let ipv6 = super::ipv6();
+        [Self::V4, Self::V6]
+            .into_iter()
+            .filter(move |family| *family == Self::V4 || ipv6)
+    }
+
     fn tool(self) -> &'static str {
         match self {
             Self::V4 => "iptables",
@@ -442,7 +449,7 @@ impl Owner {
 // iptables-nft can install TPROXY even without the legacy /proc target
 // lists. Test both families without committing a rule or touching LAN traffic.
 pub(super) fn nft_tproxy() -> bool {
-    [Family::V4, Family::V6].into_iter().all(|family| {
+    Family::supported().all(|family| {
         run(family.tool(), "--version", None).is_ok_and(|v| v.contains("(nf_tables)"))
             && family
                 .restore(
@@ -460,6 +467,10 @@ fn preflight(config: &Intercept) -> Result<Lan> {
     );
     let addresses = run("ip", "addr show", None)?;
     let lan = Lan::read(config, &addresses)?;
+    ensure!(
+        Family::supported().any(|family| lan.serves(family)),
+        "no supported source family"
+    );
     let probe = Owner {
         interface: config.interface.clone(),
         marker: 1,
@@ -469,7 +480,7 @@ fn preflight(config: &Intercept) -> Result<Lan> {
     // A cold kernel may reject even --test before the guard loads xt_TPROXY.
     // Validate the front ends now and the full plan again at installation.
     let targets = super::tproxy::available();
-    for family in [Family::V4, Family::V6] {
+    for family in Family::supported() {
         family.show("PREROUTING")?;
         family.ip("rule show")?;
         if !targets {
@@ -490,10 +501,7 @@ pub(super) fn require_free(config: &Intercept) -> Result<()> {
         interface: config.interface.clone(),
         marker: 0x4000_0000,
         management_tls: false,
-        families: [Family::V4, Family::V6]
-            .into_iter()
-            .filter(|f| lan.serves(*f))
-            .collect(),
+        families: Family::supported().filter(|f| lan.serves(*f)).collect(),
     }
     .available()
 }
@@ -576,6 +584,9 @@ fn remove(directory: &Path) -> Result<()> {
     };
     let mut result = Ok(());
     for &family in &owner.families {
+        if family == Family::V6 && !super::ipv6() && !Path::new("/proc/net/tcp6").exists() {
+            continue;
+        }
         // A failure in one stack must never prevent detaching the other.
         if let Err(error) = owner.remove(family) {
             result = Err(error);
@@ -709,10 +720,7 @@ pub(super) fn install(
         "invalid intercept port"
     );
     let lan = preflight(config)?;
-    let families: Vec<_> = [Family::V4, Family::V6]
-        .into_iter()
-        .filter(|&f| lan.serves(f))
-        .collect();
+    let families: Vec<_> = Family::supported().filter(|&f| lan.serves(f)).collect();
     let owner = Owner {
         interface: config.interface.clone(),
         management_tls: lan.serves(Family::V4)
