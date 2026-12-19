@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.12.6](https://github.com/nahashed/proxywatch/releases/tag/v1.12.6)
+
+- Selected gateways queue DNS bursts and return `SERVFAIL` on overflow or timeout. Configure concurrency, queue capacity, deadlines and probe frequency without rebuilding.
+- The local API reports gateway transitions as soon as the guard acts. Status includes relay counters and an independent DNS-over-TCP check against Xray.
+- Gateways using legacy iptables load `iptable_raw` on demand before enabling DNS interception.
+
 ## [1.12.5](https://github.com/nahashed/proxywatch/releases/tag/v1.12.5)
 
 - Selected gateways use NAT for DNS. Short requests to Xray bound memory and file use. The guard checks the UDP path through to Xray and restores missing DNS rules after firewall updates.
