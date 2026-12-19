@@ -51,7 +51,7 @@ Save a subscription and choose your ports in the wizard. Reopen it with `/opt/bi
 
 ## Manage the service
 
-On systems where the firewall rewrites rules, the installer adds `/opt/etc/ndm/netfilter.d/95-proxywatch.sh`. When the system runs this script after a `mangle` update, an active Proxywatch monitor checks the affected address family and restores missing interception rules. Repeated calls within a second share one check. The script cannot enable interception on its own. Rerun the installer to restore a missing script.
+On systems where the firewall rewrites rules, the installer adds `/opt/etc/ndm/netfilter.d/95-proxywatch.sh`. When the system runs this script after changes to `mangle`, `nat` or IPv4 `raw`, an active Proxywatch monitor checks the affected address family and restores missing interception rules. Repeated calls within a second share one check. The script cannot enable interception on its own. Rerun the installer to restore a missing script.
 
 Entware’s `rc.unslung` runs `S95proxywatch` at startup. After you save settings, check the service and the latest health snapshot.
 
@@ -64,7 +64,7 @@ If the service is stopped, run `/opt/etc/init.d/S95proxywatch start`. The superv
 
 ## Limit Xray memory
 
-Xray inherits Go runtime settings from Proxywatch. The service reads one value per file. This example sets a soft memory limit of 48 MiB and limits Go code to one CPU at a time. Restarting interrupts active connections.
+Xray inherits Go runtime settings from Proxywatch. Without an explicit value, Proxywatch sets `GOMEMLIMIT=48MiB` for Xray. FakeDNS keeps up to 4,096 entries per IP family. The service reads one value per file. This example sets a soft memory limit of 48 MiB and limits Go code to one CPU at a time. Restarting interrupts active connections.
 
 ```sh
 printf '%s\n' 48MiB > /opt/etc/proxywatch/GOMEMLIMIT

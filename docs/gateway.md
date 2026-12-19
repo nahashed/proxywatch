@@ -15,9 +15,9 @@ Use `intercept` when devices on your LAN already use this Linux gateway and cann
 
 ## Enable interception
 
-Use the same account and settings directory as the service. The gateway needs administrative network privileges, `ip`, `iptables`, `ip6tables` and kernel TPROXY support for **both IPv4 and IPv6**. Proxywatch checks the interface and firewall tools before saving. Reserve loopback ports `39121` (TCP), `39122` (UDP) and `39153` (DNS), routing table `192` and policy rule priority `19191`. Stop any earlier interception script first. Keep `tun` set to `null`.
+Use the service account and settings directory. The gateway needs network administration privileges, `ip`, `iptables` and kernel TPROXY support. When IPv6 is available, it also needs `ip6tables` and IPv6 TPROXY support. IPv4-only gateways skip the IPv6 listeners and rules. Reserve ports `39121` (TCP), `39122` (UDP) and `39153` (DNS), routing table `192` and policy priority `19191`. Stop any earlier interception script and keep `tun` set to `null`.
 
-Before attaching LAN rules, Proxywatch checks for the TPROXY target in both IP families. If either target is missing, it runs `modprobe xt_TPROXY`. On systems without `modprobe`, it tries `insmod /lib/modules/$(uname -r)/xt_TPROXY.ko`. The kernel must already provide the module.
+Before attaching LAN rules, Proxywatch checks for the TPROXY target in each available IP family. If a target is missing, it runs `modprobe xt_TPROXY`. On systems without `modprobe`, it tries `insmod /lib/modules/$(uname -r)/xt_TPROXY.ko`. The kernel must already provide the module.
 
 If a target is still missing, the LAN keeps its normal direct route. `pwch status --json` reports `intercept.state` as `suspended` and `intercept.reason` as `tproxy_unavailable`. History records `intercept.tproxy_unavailable`. Check the module and the service's permission to load it. Proxywatch retries automatically and checks Xray before attaching the rules.
 
@@ -47,6 +47,8 @@ Save the example as `gateway.json`. Replace the LAN interface, source addresses 
 
 With `dns: null`, ordinary lookups use the gateway's resolver. To choose another upstream, supply its IP address without a port. Set `udp` to `false` to leave UDP data traffic alone. In `selected`, DNS still uses TCP and UDP. Set `min_available_mib` to a positive memory threshold in MiB to suspend interception when available memory runs low. The default `null` leaves the memory check off.
 
+The `selected` mode requires the `nat` table. For IPv4, Proxywatch blocks spoofed loopback traffic in `raw`, enables `route_localnet` on the LAN interface only and translates DNS destinations to `127.0.0.1:39153`. Cleanup restores the original setting. IPv6 redirects DNS to a listener bound to the LAN interface. Proxywatch forwards UDP questions to Xray over short TCP connections. UDP queries and IPv6 TCP sessions share 32 slots. Clients may need to retry under overload.
+
 In `selected` mode, Proxywatch allows Xray at least 35 seconds to start and load domain lists. A longer `timeout_seconds` still applies. This startup allowance does not extend network checks.
 
 Save and restart the service. The commands below assume a systemd system service.
@@ -63,13 +65,13 @@ For other service managers, use `/etc/init.d/proxywatch restart` or `/opt/etc/in
 
 Check `intercept.state` in a fresh `status --json` snapshot. The value `active` means the rules are installed. The value `disabled` means interception is off. If the state is `suspended`, look at `intercept.reason`. The values `xray`, `memory` and `firewall` indicate an unavailable process or listener, low memory or a problem installing or checking the rules.
 
-If the system firewall rewrites rules, Proxywatch checks the configured IP families every 10 seconds. On Entware, a hook in `/opt/etc/ndm/netfilter.d/` also requests a check after a `mangle` update. The guard restores only missing rules, keeps the original `sources` restrictions and verifies the result. An `intercept.repaired` event identifies the IP family and type of rule restored. If repair fails, the guard detaches interception and records `intercept.firewall`. Webhook and SSE events include `data.firewall.family` and `data.firewall.rule` when available.
+If the system firewall rewrites rules, Proxywatch checks the configured IP families every 10 seconds. On Entware, a hook in `/opt/etc/ndm/netfilter.d/` also requests a check after changes to `mangle`, `nat` or IPv4 `raw`. The guard restores only missing rules, keeps the original `sources` restrictions and verifies the result. An `intercept.repaired` event identifies the IP family and type of rule restored. If repair fails, the guard detaches interception and records `intercept.firewall`. Webhook and SSE events include `data.firewall.family` and `data.firewall.rule` when available.
 
 Proxywatch checks policy routing `fwmark` masks and standard marks in `mangle` when choosing a mark and before repairing rules. System tools may not expose the values used by custom extensions.
 
 Read `intercept.checks` for the latest probe time (`checked_at`, Unix seconds), shared `budget_ms` and `consecutive_failures`. Each of `dns` and `http` has `elapsed_ms` and a `result` of `ok`, `failed` or `timeout`. A skipped stage is `null`. Check the timestamp when the local API is unavailable and the CLI uses a saved probe. Transition events include the measurements available at the time.
 
-Every three seconds, the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also asks the interception DNS listener for a known local answer over TCP. Both checks share a 1.5 second deadline. A failure removes the LAN rules and records `intercept.dns` or `intercept.request` in history. The gateway waits for two successful rounds before restoring interception.
+Every three seconds, the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also requests a known local answer through the UDP listener and the TCP connection to Xray. Both checks share a 1.5 second deadline. A failure removes the LAN rules and records `intercept.dns` or `intercept.request` in history. The gateway waits for two successful rounds before restoring interception.
 
 These local checks can catch a stalled Xray even when its ports remain open. They do not test your ISP, the upstream DNS server or the path from a particular device. When diagnosing a problem, test from a LAN client as well. Devices may need to refresh cached synthetic addresses after interception stops.
 
