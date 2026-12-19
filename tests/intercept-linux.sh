@@ -333,6 +333,46 @@ wait_for() {
     echo "Gateway did not reach $1" >&2
     exit 1
 }
+# Dropping the outbound query makes send() return EPERM immediately.
+# Dropping a reply instead would exercise the separate timeout case.
+udp_retry() {
+    local query=(-o lo -p udp -d 127.0.0.1 --dport 39153)
+    local once=(-m limit --limit 1/min --limit-burst 1)
+    local before
+    before=$(jq -e '.intercept.checks.dns_udp.retries' "$dir/status.log")
+    cp "$dir/config/intercept-owner.json" "$dir/owner"
+    gw iptables -I OUTPUT 1 "${query[@]}" "${once[@]}" -j DROP
+    for _ in {1..50}; do
+        cli status --json >"$dir/status.log"
+        jq -e '.intercept.state == "active"' "$dir/status.log" >/dev/null
+        if jq -e --argjson n "$before" '.intercept.checks.dns_udp.retries > $n' "$dir/status.log" >/dev/null; then break; fi
+        sleep 0.2
+    done
+    gw iptables -D OUTPUT "${query[@]}" "${once[@]}" -j DROP
+    jq -c '.intercept' "$dir/status.log"
+    jq -e --argjson n "$before" '.intercept.checks |
+        .consecutive_failures == 0 and .http.result == "ok" and
+        .dns.result == "ok" and .dns_tcp.result == "ok" and
+        .relay.control.received > 0 and .relay.control.completed > 0 and
+        .dns_udp.retries == ($n + 1) and .dns_udp.failure == null and
+        (.dns_udp.first_failure | .stage == "send" and .errno == 1)' "$dir/status.log" >/dev/null
+    cmp "$dir/owner" "$dir/config/intercept-owner.json"
+    selected 9.9.9.2 A 9.9.9.2 10.75.0.2
+
+    gw iptables -I OUTPUT 1 "${query[@]}" -j DROP
+    wait_for dns
+    jq -c '.intercept' "$dir/status.log"
+    jq -e --argjson n "$before" '.intercept.checks |
+        .consecutive_failures >= 1 and .http == null and
+        .dns.result == "failed" and .dns_tcp.result == "ok" and
+        .dns_udp.retries == ($n + 1 + .consecutive_failures) and
+        (.dns_udp | all(.first_failure, .failure; .stage == "send" and .errno == 1))' "$dir/status.log" >/dev/null
+    direct
+    gw iptables -D OUTPUT "${query[@]}" -j DROP
+    wait_for active
+    selected 9.9.9.2 A 9.9.9.2 10.75.0.2
+    echo 'PASS: transient UDP send failure retried, persistent failure suspended interception'
+}
 # Measure status lag only after the kernel has completed the transition.
 # Xray startup time does not count against the publication deadline.
 transition() {
@@ -484,6 +524,7 @@ JSON
         wait_event '"rule":"mark_conflict"'
         gw iptables -t mangle -D OUTPUT -m mark --mark 0x40000000/0xe0000000 -j RETURN
         wait_for active
+        udp_retry
         # Leave every socket and process up, but lose real replies.
         for failure in dns request; do
             case $failure in
@@ -491,11 +532,13 @@ JSON
                 request) drop=(-o lo -p tcp -d 127.0.0.2 --dport 39121) ;;
             esac
             echo "Simulating a stalled $failure probe"
+            retries=$(jq -e '.intercept.checks.dns_udp.retries' "$dir/status.log")
             gw iptables -I OUTPUT 1 "${drop[@]}" -j DROP
             wait_for "$failure"
-            jq -e --arg stage "$failure" '.intercept.checks |
+            jq -e --arg stage "$failure" --argjson retries "$retries" '.intercept.checks |
                 .consecutive_failures >= 1 and .dns_tcp.result == "ok" and
-                (if $stage == "dns" then .dns.result == "timeout" and .http == null
+                .dns_udp.retries == $retries and .dns_udp.first_failure == null and
+                (if $stage == "dns" then .dns.result == "timeout" and .dns_udp.failure.stage == "receive" and .http == null
                  else .dns.result == "ok" and .http.result == "timeout" end)' "$dir/status.log" >/dev/null
             kill -0 "$child"
             direct
