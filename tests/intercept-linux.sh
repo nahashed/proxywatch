@@ -88,7 +88,11 @@ external socat TCP4-LISTEN:8080,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
 external socat TCP6-LISTEN:8080,ipv6only=1,reuseaddr,fork "EXEC:/bin/sh $dir/http" &
 external "$probe" listen 9.9.9.2:8081 &
 external "$probe" listen '[2606:4700::2]:8081' &
+# The ping fixture ignores DNS. Forward only slow.example to it, keeping
+# all normal resolution local to the outside namespace.
+gw "$probe" listen 9.9.9.1:8082 &
 external dnsmasq --no-daemon --conf-file=/dev/null --no-resolv --no-hosts \
+    --server=/slow.example/9.9.9.1#8082 --dns-forward-max=512 \
     --address=/test/9.9.9.2 --address=/test/2606:4700::2 >"$dir/dns.log" 2>&1 &
 # These Xray releases label their generated EC private key as RSA.
 "$xray" tls cert -domain test -file "$dir/doh" >/dev/null
@@ -179,6 +183,40 @@ stress_dns() {
     peak=$(awk '/^VmHWM:/ {print $2}' "/proc/$child/status")
     (( rss > 0 && peak > 0 && peak <= rss + 65536 ))
     (( after < before + 64 ))
+}
+
+overload_dns() {
+    local load start
+    cli status --json >"$dir/status.log"
+    start=$(jq -er '.intercept.checks.checked_at' "$dir/status.log")
+    lan "$probe" overload 9.9.9.2:53 &
+    load=$!
+    while kill -0 "$load" 2>/dev/null; do
+        cli status --json >"$dir/status.log"
+        jq -e '.intercept.state == "active"' "$dir/status.log" >/dev/null
+        gw iptables -t nat -S PREROUTING | grep -Fq -- '-i lan0 -j PW_DNS_'
+        sleep 0.5
+    done
+    wait "$load"
+    # Counters are sampled on each guard round. Allow a final sample after
+    # the last slow request has expired, without relying on exact scheduling.
+    for _ in {1..30}; do
+        cli status --json >"$dir/status.log"
+        jq -e '.intercept.state == "active"' "$dir/status.log" >/dev/null
+        if jq -e --argjson start "$start" '.intercept.checks |
+            .checked_at > $start and .dns.result == "ok" and .dns_tcp.result == "ok" and
+            .http.result == "ok" and .consecutive_failures == 0 and
+            (.relay | .peak_active > 0 and .peak_active <= 64 and
+                .peak_queued >= 0 and .peak_queued <= 192 and
+                .completed >= 150 and .overflows == 0 and
+                .timeouts + .errors >= 80 and .servfail >= 80)' "$dir/status.log" >/dev/null; then
+            jq '.intercept.checks' "$dir/status.log"
+            return 0
+        fi
+        sleep 0.25
+    done
+    echo 'DNS relay counters did not reflect overload' >&2
+    return 1
 }
 
 wan_closed() {
@@ -274,6 +312,15 @@ start() {
         "${extra[@]}" "${command[@]}" --directory "$dir/config" run
     wait_for "${1:-active}"
 }
+# The live API can report the change before the monitor persists it.
+wait_event() {
+    for _ in {1..60}; do
+        if grep -aFq "$1" "$dir/config"/state.sqlite3*; then return 0; fi
+        sleep 0.2
+    done
+    echo "Missing event $1" >&2
+    return 1
+}
 wait_for() {
     for _ in {1..100}; do
         systemctl is-active --quiet "$unit"
@@ -285,6 +332,23 @@ wait_for() {
     done
     echo "Gateway did not reach $1" >&2
     exit 1
+}
+# Measure status lag only after the kernel has completed the transition.
+# Xray startup time does not count against the publication deadline.
+transition() {
+    local expected=$1 state=$2 attempts=$3 changed i
+    for ((i=0; i<attempts; i++)); do
+        rules >"$dir/transition"
+        if cmp -s "$expected" "$dir/transition"; then break; fi
+        sleep 0.1
+    done
+    changed=${EPOCHREALTIME/./}
+    diff -u "$expected" "$dir/transition"
+    wait_for "$state"
+    (( ${EPOCHREALTIME/./} - changed < 3000000 )) || {
+        echo "Status did not reflect $state within three seconds of the rule change" >&2
+        exit 1
+    }
 }
 # Model a router that applies its own management TLS policy in INPUT.
 # An unmarked connection to the gateway must still reach that policy.
@@ -324,7 +388,7 @@ JSON
         echo TPROXY_EXTRA >"$dir/net/ip6_tables_targets"
         start tproxy_unavailable cold
         jq -e '.intercept.state == "suspended"' "$dir/status.log" >/dev/null
-        grep -aFq '"kind":"intercept.tproxy_unavailable"' "$dir/config"/state.sqlite3*
+        wait_event '"kind":"intercept.tproxy_unavailable"'
         grep -Fxq 'modprobe xt_TPROXY' "$dir/loader.log"
         if grep -q '^insmod ' "$dir/loader.log"; then exit 1; fi
         rules >"$dir/unavailable"
@@ -347,7 +411,8 @@ JSON
     jq -e --arg scope "$scope" '.intercept.checks |
         .consecutive_failures == 0 and .budget_ms == 1500 and .checked_at > 0 and
         .http.result == "ok" and .http.elapsed_ms >= 0 and
-        (if $scope == "selected" then .dns.result == "ok" else .dns == null end)' "$dir/status.log" >/dev/null
+        (if $scope == "selected" then .dns.result == "ok" and .dns_tcp.result == "ok"
+         else .dns == null and .dns_tcp == null end)' "$dir/status.log" >/dev/null
     rules >"$dir/active"
     if lan curl -fsS --noproxy '*' --max-time 1 http://10.75.0.1:443/ 2>/dev/null; then
         echo 'Management policy no longer enforced' >&2
@@ -377,6 +442,7 @@ JSON
         wan_closed
         stress_dns "$child"
         private_dns
+        overload_dns
         # Simulate a system firewall rewrite in the isolated gateway only.
         # Keep unrelated rules, flush one target and remove the other stack.
         cp "$dir/config/intercept-owner.json" "$dir/owner"
@@ -397,7 +463,7 @@ JSON
         cmp "$dir/owner" "$dir/config/intercept-owner.json"
         selected 9.9.9.2 A 9.9.9.2 10.75.0.2
         selected 2606:4700::2 AAAA 2606:4700::2 fd75::2
-        grep -aFq '"kind":"intercept.repaired"' "$dir/config"/state.sqlite3*
+        wait_event '"kind":"intercept.repaired"'
         # A firewall can rewrite NAT independently of the data rules.
         gw iptables -t nat -F
         gw iptables -t nat -X
@@ -415,7 +481,7 @@ JSON
         wait_for firewall
         gw iptables -t mangle -C OUTPUT -m mark --mark 0x40000000/0xe0000000 -j RETURN
         direct
-        grep -aFq '"rule":"mark_conflict"' "$dir/config"/state.sqlite3*
+        wait_event '"rule":"mark_conflict"'
         gw iptables -t mangle -D OUTPUT -m mark --mark 0x40000000/0xe0000000 -j RETURN
         wait_for active
         # Leave every socket and process up, but lose real replies.
@@ -428,7 +494,7 @@ JSON
             gw iptables -I OUTPUT 1 "${drop[@]}" -j DROP
             wait_for "$failure"
             jq -e --arg stage "$failure" '.intercept.checks |
-                .consecutive_failures >= 1 and
+                .consecutive_failures >= 1 and .dns_tcp.result == "ok" and
                 (if $stage == "dns" then .dns.result == "timeout" and .http == null
                  else .dns.result == "ok" and .http.result == "timeout" end)' "$dir/status.log" >/dev/null
             kill -0 "$child"
@@ -443,16 +509,10 @@ JSON
         done
         # Hold Xray stopped so even a fast restart cannot hide a stale jump.
         kill -STOP "$child"
-        for _ in {1..50}; do
-            rules >"$dir/paused"
-            if cmp -s "$dir/before" "$dir/paused"; then break; fi
-            sleep 0.1
-        done
-        diff -u "$dir/before" "$dir/paused"
-        wait_for xray
+        transition "$dir/before" xray 50
         direct
         kill -KILL "$child"
-        wait_for active
+        transition "$dir/active" active 150
         selected 9.9.9.2 A 9.9.9.2 10.75.0.2
     fi
     systemctl kill --kill-who=main --signal=SIGKILL "$unit"
