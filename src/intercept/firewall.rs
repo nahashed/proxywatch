@@ -475,6 +475,25 @@ pub(super) fn nft_tproxy() -> bool {
     })
 }
 
+// Some legacy kernels ship the raw table as a module without autoloading it.
+// Always require the real table before allowing DNS to enable route_localnet.
+fn require_ipv4_raw(
+    mut iptables: impl FnMut(&str) -> Result<String>,
+    load: impl FnOnce(&str),
+) -> Result<()> {
+    const QUERY: &str = "-t raw -S PREROUTING";
+    if let Err(error) = iptables(QUERY) {
+        let legacy = iptables("--version")
+            .is_ok_and(|v| v.starts_with("iptables ") && !v.contains("(nf_tables)"));
+        if !legacy {
+            return Err(error);
+        }
+        load("iptable_raw");
+        iptables(QUERY)?;
+    }
+    Ok(())
+}
+
 fn preflight(config: &Intercept) -> Result<Lan> {
     ensure!(
         crate::network::can_administer_network(),
@@ -501,7 +520,10 @@ fn preflight(config: &Intercept) -> Result<Lan> {
         if probe.dns && lan.serves(family) {
             if family == Family::V4 {
                 dns::localnet(&probe.interface)?;
-                family.list("raw", "PREROUTING")?;
+                require_ipv4_raw(
+                    |args| run(family.tool(), args, None),
+                    super::tproxy::load_module,
+                )?;
             }
             family.restore(&probe.dns_plan(family, &lan), true)?;
         }
@@ -743,3 +765,7 @@ pub(super) fn install(
 #[cfg(test)]
 #[path = "../../tests/unit/intercept_firewall.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/intercept_raw.rs"]
+mod raw_tests;

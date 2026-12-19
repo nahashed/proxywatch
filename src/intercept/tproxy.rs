@@ -39,16 +39,18 @@ fn load(tool: &str, argument: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn load_module() {
+pub(super) fn load_module(name: &str) {
     // Respect modprobe policy and dependencies. Only bare systems without
     // modprobe should try the firmware's module for the running kernel.
-    if load("modprobe", Path::new("xt_TPROXY")).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    if load("modprobe", Path::new(name)).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
         && let Ok(release) = fs::read_to_string("/proc/sys/kernel/osrelease")
         && let release = release.trim()
         && !matches!(release, "" | "." | "..")
         && !release.contains('/')
     {
-        let path = Path::new("/lib/modules").join(release).join("xt_TPROXY.ko");
+        let path = Path::new("/lib/modules")
+            .join(release)
+            .join(format!("{name}.ko"));
         let _ = load("insmod", &path);
     }
 }
@@ -70,7 +72,7 @@ impl Loader {
             return false;
         }
         self.attempted = Some(Instant::now());
-        load_module();
+        load_module("xt_TPROXY");
         available()
     }
 }
