@@ -2,6 +2,10 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## Unreleased
+
+- The gateway retries one fast UDP probe failure within the existing deadline. Status now shows where the probe failed and how the DNS relay handled control requests.
+
 ## [1.12.6](https://github.com/nahashed/proxywatch/releases/tag/v1.12.6)
 
 - Selected gateways queue DNS bursts and return `SERVFAIL` on overflow or timeout. Configure concurrency, queue capacity, deadlines and probe frequency without rebuilding.
