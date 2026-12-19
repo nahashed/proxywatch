@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## [1.12.5](https://github.com/nahashed/proxywatch/releases/tag/v1.12.5)
+
+- Selected gateways use NAT for DNS. Short requests to Xray bound memory and file use. The guard checks the UDP path through to Xray and restores missing DNS rules after firewall updates.
+- Gateways can run without IPv6. Xray uses the service hard file limit on Linux and Android. Entware defaults to `GOMEMLIMIT=48MiB` for Xray and 4,096 FakeDNS entries per IP family.
+- The isolated CI lab covers 4,200 DNS requests under a 1,024-file limit, client DoH, IPv4-only operation, firewall resets and Xray interruptions.
+
 ## [1.12.4](https://github.com/nahashed/proxywatch/releases/tag/v1.12.4)
 
 - When the system firewall rewrites rules, the gateway restores missing rules and verifies the result before falling back to direct forwarding. The Entware installer adds a hook for prompt checks after `mangle` updates.
