@@ -176,12 +176,21 @@ cmp "$name/deploy/entware/95-proxywatch.sh" "$hook"
 test "$first" = "$("$svc" pid)"
 echo PASS no-op
 kill -9 "$first"
-# Under QEMU the supervisor may still be running its exit handler.
-for _ in {1..15}; do
-    if second=$("$svc" pid) && [[ $second != "$first" ]]; then break; fi
+# supervise may report a new PID before the previous daemon lock is
+# released under QEMU. Wait for the replacement that actually owns it.
+inode=$(stat -c %i "$HOME/daemon.lock")
+second=
+for _ in {1..60}; do
+    if candidate=$("$svc" pid) && [[ $candidate != "$first" ]] &&
+        awk -v p="$candidate" -v i="$inode" '
+            $2=="FLOCK" && $4=="WRITE" && $5==p && $6 ~ (":" i "$") { found=1 }
+            END { exit !found }' /proc/locks; then
+        second=$candidate
+        break
+    fi
     sleep 1
 done
-[[ -n $second && $second != "$first" ]]
+[[ -n $second ]]
 grep -qx killed /opt/tmp/exit-events
 echo PASS respawn
 # Preserve the same application version while forcing replacement of the ELF file.
