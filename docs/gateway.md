@@ -47,7 +47,7 @@ Save the example as `gateway.json`. Replace the LAN interface, source addresses 
 
 With `dns: null`, ordinary lookups use the gateway's resolver. To choose another upstream, supply its IP address without a port. Set `udp` to `false` to leave UDP data traffic alone. In `selected`, DNS still uses TCP and UDP. Set `min_available_mib` to a positive memory threshold in MiB to suspend interception when available memory runs low. The default `null` leaves the memory check off.
 
-The `selected` mode requires the `nat` table. For IPv4, Proxywatch blocks spoofed loopback traffic in `raw`, enables `route_localnet` on the LAN interface only and translates DNS destinations to `127.0.0.1:39153`. Cleanup restores the original setting. IPv6 redirects DNS to a listener bound to the LAN interface. Proxywatch forwards UDP questions to Xray over short TCP connections. UDP queries and IPv6 TCP sessions share 32 slots. Clients may need to retry under overload.
+The `selected` mode requires the `nat` table. For IPv4, Proxywatch blocks spoofed loopback traffic in `raw`, enables `route_localnet` on the LAN interface only and translates DNS destinations to `127.0.0.1:39153`. Cleanup restores the original setting. IPv6 redirects DNS to a listener bound to the LAN interface. Proxywatch forwards UDP questions to Xray over short TCP connections. On legacy iptables, Proxywatch loads `iptable_raw` if needed and verifies the table before changing `route_localnet`.
 
 In `selected` mode, Proxywatch allows Xray at least 35 seconds to start and load domain lists. A longer `timeout_seconds` still applies. This startup allowance does not extend network checks.
 
@@ -61,6 +61,29 @@ proxywatch status --json
 
 For other service managers, use `/etc/init.d/proxywatch restart` or `/opt/etc/init.d/S95proxywatch restart`. Restart after changing interception settings or destinations in `selected`.
 
+## Tune DNS load
+
+For an existing Entware gateway, the example below shows the defaults. Adjust just the fields you need. Merging preserves subscriptions, routing rules and `sources`. Restart to apply changes.
+
+```sh
+pwch --directory /opt/etc/proxywatch configure --stdin --merge <<'JSON' &&
+{
+  "intercept": {
+    "relay": {"concurrency": 64, "queue": 192, "timeout_ms": 1500},
+    "probe": {"interval_ms": 3000, "budget_ms": 1500}
+  }
+}
+JSON
+  /opt/etc/init.d/S95proxywatch restart
+pwch --directory /opt/etc/proxywatch status --json
+```
+
+In `selected`, UDP queries and IPv6 TCP DNS sessions share 1–256 connections (`concurrency`). The queue holds 0–1024 requests. Zero disables waiting. The `timeout_ms` deadline (100–5000 ms) includes queue time. On overflow, error or timeout the relay returns `SERVFAIL` to a valid single-question UDP request. The local probe has one reserved connection.
+
+Read `intercept.checks.relay` for current load (`active`, `queued`), peaks (`peak_active`, `peak_queued`), completions (`completed`), `overflows`, `timeouts`, `errors` and `servfail` replies sent. Counters reset when the relay starts. If `dns` fails while `dns_tcp` succeeds, check UDP and the queue. If both fail, check Xray. A healthy local probe cannot guarantee upstream resolution. Test from a LAN client as well.
+
+`interval_ms` sets the probe interval (1000–10000 ms) and `budget_ms` sets the shared deadline (100–5000 ms). The guard checks the timer once per second. Higher values delay failure detection.
+
 ## Verify the route
 
 Check `intercept.state` in a fresh `status --json` snapshot. The value `active` means the rules are installed. The value `disabled` means interception is off. If the state is `suspended`, look at `intercept.reason`. The values `xray`, `memory` and `firewall` indicate an unavailable process or listener, low memory or a problem installing or checking the rules.
@@ -71,7 +94,7 @@ Proxywatch checks policy routing `fwmark` masks and standard marks in `mangle` w
 
 Read `intercept.checks` for the latest probe time (`checked_at`, Unix seconds), shared `budget_ms` and `consecutive_failures`. Each of `dns` and `http` has `elapsed_ms` and a `result` of `ok`, `failed` or `timeout`. A skipped stage is `null`. Check the timestamp when the local API is unavailable and the CLI uses a saved probe. Transition events include the measurements available at the time.
 
-Every three seconds, the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also requests a known local answer through the UDP listener and the TCP connection to Xray. Both checks share a 1.5 second deadline. A failure removes the LAN rules and records `intercept.dns` or `intercept.request` in history. The gateway waits for two successful rounds before restoring interception.
+By default, every three seconds the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also requests a known local answer through the UDP listener and the TCP connection to Xray. Both checks share a 1.5 second deadline. A failure removes the LAN rules and records `intercept.dns` or `intercept.request` in history. The gateway waits for two successful rounds before restoring interception.
 
 These local checks can catch a stalled Xray even when its ports remain open. They do not test your ISP, the upstream DNS server or the path from a particular device. When diagnosing a problem, test from a LAN client as well. Devices may need to refresh cached synthetic addresses after interception stops.
 
