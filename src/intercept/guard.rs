@@ -119,7 +119,12 @@ fn networks(settings: &Settings) -> Result<Vec<String>> {
 }
 
 impl Guard {
-    pub fn start(paths: &Paths, settings: &Settings, wake: SyncSender<()>) -> Result<Option<Self>> {
+    pub fn start(
+        paths: &Paths,
+        settings: &Settings,
+        wake: SyncSender<()>,
+        report: impl Fn(Status, Option<Checks>) + Send + 'static,
+    ) -> Result<Option<Self>> {
         let dir = firewall::reset(paths.directory(), settings.intercept.is_some())
             .map_err(|_| anyhow::anyhow!(message!(intercept_cleanup)))?;
         let Some(config) = settings.intercept.clone() else {
@@ -162,6 +167,7 @@ impl Guard {
                     {
                         checks.relay = relay.as_ref().map(|r| r.snapshot());
                     }
+                    report(next, health.checks);
                     let mut notify = next != status || checks != health.checks;
                     if next == Status::Active {
                         for issue in health.repaired.drain(..) {
@@ -182,7 +188,9 @@ impl Guard {
                     }
                     thread::park_timeout(Duration::from_secs(1));
                 }
-                firewall::cleanup(&dir)
+                firewall::cleanup(&dir)?;
+                report(Status::Disabled, None);
+                Ok(())
             })?;
         Ok(Some(Self {
             target,

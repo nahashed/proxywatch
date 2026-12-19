@@ -119,12 +119,27 @@ pub fn status(paths: &Paths, output: Option<impl Write>) -> Result<bool> {
     ))
 }
 
-pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -> Value {
-    let status = crate::stop::snapshot_status(&state.status, running);
-    let mut intercept = json!(state.intercept.snapshot(running));
-    if running && let Some(checks) = state.intercept_checks {
+pub(crate) fn intercept_summary(
+    status: crate::intercept::Status,
+    checks: Option<crate::intercept::Checks>,
+) -> Value {
+    let mut intercept = json!(status);
+    if let Some(checks) = checks {
         intercept["checks"] = json!(checks);
     }
+    intercept
+}
+
+pub fn summary(state: &crate::storage::State, configured: bool, running: bool) -> Value {
+    let status = crate::stop::snapshot_status(&state.status, running);
+    let intercept = intercept_summary(
+        state.intercept.snapshot(running),
+        if running {
+            state.intercept_checks
+        } else {
+            None
+        },
+    );
     // Subscription labels, diagnostic URLs and queued messages may contain credentials.
     json!({
         "schema_version": 1,

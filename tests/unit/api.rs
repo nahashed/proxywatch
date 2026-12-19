@@ -404,6 +404,77 @@ fn reload_endpoint_is_private_and_only_valid_during_this_run() -> Result<()> {
 mod clash_tests;
 
 #[test]
+fn guard_transitions_reach_status_even_while_the_monitor_is_blocked() -> Result<()> {
+    use crate::intercept::{Reason, Status};
+    let root = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(root.path().to_owned()))?;
+    let _lock = paths.lock()?;
+    let mut saved = state();
+    saved.intercept = Status::Active;
+    paths.save_state(&mut saved)?;
+    let settings = Settings::default();
+    let server = Server::start(&paths, &settings, mpsc::sync_channel(1).0)?;
+    let socket = paths.directory().join("api.sock");
+    server.update(&settings, &saved, &[]);
+    let publish = server.intercept_reporter();
+    let suspended = Status::Suspended {
+        reason: Reason::Xray,
+    };
+    publish(suspended, None);
+    // A stale monitor write after rule removal must not resurrect the gateway.
+    server.update(&settings, &saved, &[]);
+    assert_eq!(get(&socket, "/v1/status")?["intercept"], json!(suspended));
+    let mut cli = Vec::new();
+    crate::automation::status(&paths, Some(&mut cli))?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli)?["intercept"],
+        json!(suspended)
+    );
+    let mut tui = paths.read_snapshot()?;
+    crate::automation::refresh_checks(&paths, &mut tui);
+    assert_eq!(tui.intercept, suspended);
+    let checks = json!({
+        "checked_at": 200,
+        "budget_ms": 1500,
+        "consecutive_failures": 1,
+        "dns": {"result":"timeout","elapsed_ms":1500},
+        "dns_tcp": {"result":"ok","elapsed_ms":1},
+        "relay": crate::intercept::RelayStats {
+            peak_active: 64,
+            overflows: 3,
+            ..Default::default()
+        },
+        "http": null
+    });
+    publish(
+        Status::Suspended {
+            reason: Reason::Dns,
+        },
+        Some(serde_json::from_value(checks.clone())?),
+    );
+    let mut cli = Vec::new();
+    crate::automation::status(&paths, Some(&mut cli))?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli)?["intercept"],
+        json!({"state":"suspended","reason":"dns","checks":checks})
+    );
+    // Recovery is visible before the monitor can commit another snapshot.
+    server.update(&settings, &tui, &[]);
+    publish(Status::Active, None);
+    assert_eq!(
+        get(&socket, "/v1/status")?["intercept"],
+        json!(Status::Active)
+    );
+    assert_eq!(paths.read_snapshot()?.intercept, Status::Active);
+    publish(Status::Disabled, None);
+    assert_eq!(
+        get(&socket, "/v1/status")?["intercept"],
+        json!(Status::Disabled)
+    );
+    Ok(())
+}
+
+#[test]
 fn intercept_status_uses_live_checks_without_rewriting_the_snapshot() -> Result<()> {
     use crate::intercept::{Reason, Status};
     let root = tempfile::tempdir()?;

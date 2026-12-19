@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, fmt::Write};
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub status: Bytes,
+    pub gateway: super::Gateway,
     pub nodes: Bytes,
     pub metrics: Bytes,
     pub endpoints: Option<Bytes>,
@@ -75,6 +76,7 @@ impl Snapshot {
             subscription.remove("title");
         }
         self.status = Bytes::from(status.to_string());
+        self.gateway = (state.intercept, state.intercept_checks);
         let mut catalog: BTreeMap<_, _> = nodes
             .iter()
             .map(|node| (node.name.as_str(), crate::single::tag(node)))

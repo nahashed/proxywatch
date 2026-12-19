@@ -46,7 +46,7 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 use tokio::sync::broadcast;
 use zeroize::Zeroizing;
@@ -175,14 +175,35 @@ pub fn validate(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+type Gateway = (crate::intercept::Status, Option<crate::intercept::Checks>);
+
 struct Shared {
     snapshot: RwLock<Snapshot>,
+    gateway: Mutex<Option<Gateway>>,
     endpoints: Bytes,
     commands: mpsc::SyncSender<Command>,
     wake: mpsc::SyncSender<()>,
     events: broadcast::Sender<Bytes>,
     auth: Option<http::Bearer>,
     dashboard: Option<clash::Dashboard>,
+}
+
+impl Shared {
+    fn status(&self) -> Bytes {
+        let (bytes, saved) = {
+            let snapshot = self.snapshot.read().unwrap();
+            (snapshot.status.clone(), snapshot.gateway)
+        };
+        let live = *self.gateway.lock().unwrap();
+        let Some((status, checks)) = live.filter(|reading| *reading != saved) else {
+            return bytes;
+        };
+        // A blocking network operation can delay the monitor checkpoint. Only
+        // re-encode on the API thread while the guard is ahead of the snapshot.
+        let mut body: Value = serde_json::from_slice(&bytes).expect("serialized status");
+        body["intercept"] = crate::automation::intercept_summary(status, checks);
+        body.to_string().into()
+    }
 }
 
 pub struct Server {
@@ -206,6 +227,7 @@ impl Server {
         let endpoints = crate::webhooks::current_endpoints(settings);
         let shared = Arc::new(Shared {
             snapshot: RwLock::new(Snapshot::initial(configured)),
+            gateway: Mutex::new(None),
             endpoints: Bytes::from(
                 serde_json::json!({"schema_version":1,"endpoints":endpoints}).to_string(),
             ),
@@ -228,6 +250,17 @@ impl Server {
             metrics: settings.metrics_listen.is_some(),
             configured,
         })
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub fn intercept_reporter(
+        &self,
+    ) -> impl Fn(crate::intercept::Status, Option<crate::intercept::Checks>) + Send + 'static {
+        let shared = self.shared.clone();
+        move |status, checks| {
+            // Do not wait on monitor serialization, SQLite or network I/O here.
+            *shared.gateway.lock().unwrap() = Some((status, checks));
+        }
     }
 
     pub fn update(&self, settings: &Settings, state: &State, nodes: &[Node]) {

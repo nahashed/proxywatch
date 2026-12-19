@@ -227,7 +227,7 @@ pub(super) async fn respond(
     }
     Ok(match *request.method() {
         Method::GET => match path {
-            "/v1/status" => json_bytes(200, shared.snapshot.read().unwrap().status.clone()),
+            "/v1/status" => json_bytes(200, shared.status()),
             "/v1/nodes" => json_bytes(200, shared.snapshot.read().unwrap().nodes.clone()),
             "/v1/endpoints" => json_bytes(
                 200,
