@@ -15,24 +15,45 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+#[cfg(test)]
 const BUDGET: Duration = Duration::from_millis(1500);
+
+fn question() -> Option<Vec<u8>> {
+    let mut request = wire::question(xray::DNS_NAME, wire::A)?;
+    let token = generate::<[u8; 2]>(&SystemRandom::new()).ok()?.expose();
+    request[..2].copy_from_slice(&token);
+    Some(request)
+}
+
+async fn dns_tcp(addr: SocketAddr) -> Option<()> {
+    let mut stream = TcpStream::connect(addr).await.ok()?;
+    let request = question()?;
+    stream.write_u16(request.len() as u16).await.ok()?;
+    stream.write_all(&request).await.ok()?;
+    let len = usize::from(stream.read_u16().await.ok()?);
+    let mut bytes = [0; 512];
+    stream.read_exact(bytes.get_mut(..len)?).await.ok()?;
+    answer(&mut bytes[..len], &request)
+}
 
 async fn dns(addr: SocketAddr) -> Option<()> {
     // The UDP frontend forwards to Xray over TCP. Probe the whole path.
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.ok()?;
     socket.connect(addr).await.ok()?;
-    let mut request = wire::question(xray::DNS_NAME, wire::A)?;
-    let token = generate::<[u8; 2]>(&SystemRandom::new()).ok()?.expose();
-    request[..2].copy_from_slice(&token);
+    let request = question()?;
     socket.send(&request).await.ok()?;
     let mut bytes = [0; 513];
     let count = socket.recv(&mut bytes).await.ok()?;
-    if !(12..=512).contains(&count) || bytes[..2] != token {
+    answer(&mut bytes[..count], &request)
+}
+
+fn answer(bytes: &mut [u8], request: &[u8]) -> Option<()> {
+    if !(12..=512).contains(&bytes.len()) || bytes[..2] != request[..2] {
         return None;
     }
     // The DoH decoder expects a zero ID after matching the DNS response.
     bytes[..2].fill(0);
-    let (address, _) = wire::answer(&bytes[..count], xray::DNS_NAME, wire::A)??;
+    let (address, _) = wire::answer(bytes, xray::DNS_NAME, wire::A)??;
     (address == xray::DNS_ANSWER.parse::<Ipv4Addr>().ok()?).then_some(())
 }
 
@@ -109,9 +130,20 @@ impl Checks {
     }
 }
 
-pub(super) async fn check(scope: Scope, proxy: &Endpoint, previous: Option<Checks>) -> Checks {
-    let dns_addr = (scope == Scope::Selected).then(|| (Ipv4Addr::LOCALHOST, PORTS[2]).into());
-    check_with(dns_addr, proxy, PORTS[0], BUDGET, previous).await
+pub(super) async fn check(
+    cfg: &super::Intercept,
+    proxy: &Endpoint,
+    previous: Option<Checks>,
+) -> Checks {
+    let dns_addr = (cfg.scope == Scope::Selected).then(|| (Ipv4Addr::LOCALHOST, PORTS[2]).into());
+    check_with(
+        dns_addr,
+        proxy,
+        PORTS[0],
+        Duration::from_millis(cfg.probe.budget_ms),
+        previous,
+    )
+    .await
 }
 
 async fn check_with(
@@ -123,15 +155,22 @@ async fn check_with(
 ) -> Checks {
     // Both stages share one deadline. An unattempted stage is null, never a success.
     let deadline = Instant::now() + budget;
-    let dns = match dns_addr {
-        Some(addr) => Some(measure(deadline, dns(addr)).await),
-        None => None,
+    // Run the diagnostic independently. A healthy backend must not mask a
+    // broken client-facing UDP path, nor consume the HTTP stage's budget.
+    let backend = async { Some(measure(deadline, dns_tcp(dns_addr?)).await) };
+    let frontend = async {
+        let dns = match dns_addr {
+            Some(addr) => Some(measure(deadline, dns(addr)).await),
+            None => None,
+        };
+        let http = if dns.is_none_or(|m| m.result == Outcome::Ok) {
+            Some(measure(deadline, http(proxy, port)).await)
+        } else {
+            None
+        };
+        (dns, http)
     };
-    let http = if dns.is_none_or(|m| m.result == Outcome::Ok) {
-        Some(measure(deadline, http(proxy, port)).await)
-    } else {
-        None
-    };
+    let (dns_tcp, (dns, http)) = tokio::join!(backend, frontend);
     let mut checks = Checks {
         checked_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -139,6 +178,8 @@ async fn check_with(
             .as_secs(),
         budget_ms: budget.as_millis() as u64,
         dns,
+        dns_tcp,
+        relay: None,
         http,
         consecutive_failures: 0,
     };

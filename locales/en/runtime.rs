@@ -52,6 +52,7 @@ macro_rules! text {
     (interface_core) => { "Interface nodes require Xray 26.11.9 or later. Earlier builds can use the default route if an interface disappears." };
     (intercept_linux) => { "Network interception requires Linux" };
     (intercept_default) => { "Selected interception requires routing.default set to direct" };
+    (intercept_limits) => { "Check DNS concurrency (1–256), queue (0–1024), timeout and probe budget (100–5000 ms), and probe interval (1000–10000 ms)" };
     (intercept_config) => { "Check the gateway ports, DNS and memory threshold. Disable TUN before enabling interception" };
     (intercept_permissions) => { "Check the LAN interface, source networks, CAP_NET_ADMIN, iproute2, iptables with TPROXY for available IP families and DNS NAT support in selected mode" };
     (intercept_busy) => { "Cannot reserve the gateway. Check the interface, TPROXY, PW_INTERCEPT chain, table 192 and priority 19191" };

@@ -10,6 +10,8 @@ fn gateway(scope: Scope, udp: bool) -> Intercept {
         udp,
         dns: Some("192.0.2.53".parse().unwrap()),
         min_available_mib: None,
+        relay: Default::default(),
+        probe: Default::default(),
     }
 }
 

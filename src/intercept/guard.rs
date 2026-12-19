@@ -138,7 +138,6 @@ impl Guard {
         let worker = thread::Builder::new()
             .name("intercept".into())
             .spawn(move || {
-                let _relay = relay;
                 let mut status = Status::Disabled;
                 let mut health = Health::default();
                 let mut checks = None;
@@ -156,6 +155,13 @@ impl Guard {
                     }
                     let next = runtime
                         .block_on(health.check(&dir, &config, &nets, &endpoint, &current, status));
+                    // Sample counters with the probe. LAN traffic alone should not
+                    // wake the monitor or cause more database writes.
+                    if let Some(checks) = health.checks.as_mut()
+                        && (checks.relay.is_none() || next != status)
+                    {
+                        checks.relay = relay.as_ref().map(|r| r.snapshot());
+                    }
                     let mut notify = next != status || checks != health.checks;
                     if next == Status::Active {
                         for issue in health.repaired.drain(..) {
@@ -328,13 +334,13 @@ impl Health {
         }
         if self
             .probe
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
+            .is_none_or(|at| at.elapsed() >= Duration::from_millis(cfg.probe.interval_ms))
         {
             self.probe = Some(Instant::now());
             if status != Status::Active && !self.module.ready() {
                 return suspend(dir, Reason::TproxyUnavailable);
             }
-            let checks = probe::check(cfg.scope, proxy, self.checks).await;
+            let checks = probe::check(cfg, proxy, self.checks).await;
             self.checks = Some(checks);
             if let Some(reason) = checks.failure() {
                 self.recovering = true;

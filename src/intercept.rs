@@ -44,6 +44,50 @@ fn enabled() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RelayOptions {
+    pub concurrency: usize,
+    pub queue: usize,
+    pub timeout_ms: u64,
+}
+
+impl Default for RelayOptions {
+    fn default() -> Self {
+        Self {
+            concurrency: 64,
+            queue: 192,
+            timeout_ms: 1500,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProbeOptions {
+    pub interval_ms: u64,
+    pub budget_ms: u64,
+}
+
+impl Default for ProbeOptions {
+    fn default() -> Self {
+        Self {
+            interval_ms: 3000,
+            budget_ms: 1500,
+        }
+    }
+}
+
+impl Intercept {
+    fn valid_limits(&self) -> bool {
+        (1..=256).contains(&self.relay.concurrency)
+            && self.relay.queue <= 1024
+            && (100..=5000).contains(&self.relay.timeout_ms)
+            && (1000..=10000).contains(&self.probe.interval_ms)
+            && (100..=5000).contains(&self.probe.budget_ms)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intercept {
@@ -56,11 +100,16 @@ pub struct Intercept {
     pub udp: bool,
     pub dns: Option<IpAddr>,
     pub min_available_mib: Option<u64>,
+    #[serde(default)]
+    pub relay: RelayOptions,
+    #[serde(default)]
+    pub probe: ProbeOptions,
 }
 
 impl Intercept {
     pub fn validate(&self, settings: &Settings) -> Result<()> {
         ensure!(cfg!(target_os = "linux"), message!(intercept_linux));
+        ensure!(self.valid_limits(), message!(intercept_limits));
         ensure!(
             self.scope != Scope::Selected
                 || settings.routing.default == crate::routing::DefaultRoute::Direct,
@@ -186,17 +235,34 @@ struct Measurement {
     elapsed_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RelayStats {
+    pub active: usize,
+    pub queued: usize,
+    pub peak_active: usize,
+    pub peak_queued: usize,
+    pub completed: u64,
+    pub overflows: u64,
+    pub timeouts: u64,
+    pub errors: u64,
+    pub servfail: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Checks {
     pub checked_at: u64,
     budget_ms: u64,
     consecutive_failures: u32,
     dns: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dns_tcp: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<RelayStats>,
     http: Option<Measurement>,
 }
 
 impl Checks {
-    pub fn lines(self, words: &AlertText) -> [String; 3] {
+    pub fn lines(self, words: &AlertText) -> Vec<String> {
         let stage = |label: &str, measurement: Option<Measurement>| {
             let Some(m) = measurement else {
                 return format!("{label} · {}", words.check_skipped);
@@ -211,8 +277,11 @@ impl Checks {
                 m.elapsed_ms, words.milliseconds
             )
         };
-        [
-            stage("DNS", self.dns),
+        let mut lines = vec![stage("DNS", self.dns)];
+        if self.dns_tcp.is_some() {
+            lines.push(stage("DNS TCP", self.dns_tcp));
+        }
+        lines.extend([
             stage("HTTP", self.http),
             format!(
                 "{}: {} · {}: {} {}",
@@ -222,7 +291,23 @@ impl Checks {
                 self.budget_ms,
                 words.milliseconds
             ),
-        ]
+        ]);
+        if let Some(r) = self.relay {
+            lines.push(format!(
+                "DNS · {} {} · {} {} · {} {}",
+                words.relay_active,
+                r.active,
+                words.relay_queue,
+                r.queued,
+                words.relay_overflows,
+                r.overflows
+            ));
+            lines.push(format!(
+                "DNS · {} {} · {} {} · SERVFAIL {}",
+                words.relay_timeouts, r.timeouts, words.relay_errors, r.errors, r.servfail
+            ));
+        }
+        lines
     }
 }
 

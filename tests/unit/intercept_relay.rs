@@ -1,0 +1,95 @@
+use super::*;
+
+#[test]
+fn compatibility_and_tuning_limits() {
+    let mut cfg: Intercept = serde_json::from_str(r#"{"interface":"lan0"}"#).unwrap();
+    assert_eq!(cfg.relay, RelayOptions::default());
+    assert!(cfg.valid_limits());
+    cfg.relay.concurrency = 0;
+    assert!(!cfg.valid_limits());
+    cfg.relay.concurrency = 256;
+    cfg.relay.queue = 0;
+    assert!(cfg.valid_limits());
+    cfg.relay.queue = 1025;
+    assert!(!cfg.valid_limits());
+    cfg.relay.queue = 1024;
+    cfg.probe.budget_ms = 99;
+    assert!(!cfg.valid_limits());
+    cfg.probe.budget_ms = 5000;
+    cfg.probe.interval_ms = 10001;
+    assert!(!cfg.valid_limits());
+    cfg.probe.interval_ms = 10000;
+    cfg.relay.timeout_ms = 5001;
+    assert!(!cfg.valid_limits());
+    assert!(
+        serde_json::from_str::<Intercept>(r#"{"interface":"lan0","relay":{"typo":1}}"#).is_err()
+    );
+}
+
+#[test]
+fn servfail_keeps_question_and_id_only() {
+    let mut request = wire::question("example.org", wire::A).unwrap();
+    request[..2].copy_from_slice(&[4, 2]);
+    let original = request.clone();
+    request[11] = 1;
+    request.extend_from_slice(&[0, 0, 41, 4, 0, 0, 0, 0, 0, 0, 0]);
+    let reply = servfail(&mut request).unwrap();
+    assert_eq!(&reply[..4], &[4, 2, 0x81, 0x82]);
+    assert_eq!(&reply[4..], &original[4..]);
+    assert!(servfail(&mut request).is_none());
+    for i in 0..original.len() {
+        assert!(servfail(&mut original[..i].to_vec()).is_none());
+    }
+    let mut malformed = original;
+    malformed[12] = 192;
+    assert!(servfail(&mut malformed).is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn saturation_reserves_only_the_exact_local_probe_and_expires_queued_work() {
+    let pool = Pool::new(RelayOptions {
+        concurrency: 1,
+        queue: 1,
+        timeout_ms: 100,
+    });
+    let lan = "192.0.2.1:53000".parse().unwrap();
+    let local = "127.0.0.1:53000".parse().unwrap();
+    let mut question = pool.question.clone();
+    question[0] = 42;
+    let active = pool.admit(lan, &question).unwrap();
+    let queued = pool.admit(lan, &question).unwrap();
+    assert!(pool.admit(lan, &question).is_none());
+    assert!(pool.admit(local, &question[..20]).is_none());
+    let control = pool.admit(local, &question).unwrap();
+    assert!(pool.admit(local, &question).is_none());
+    let end = Instant::now() + pool.deadline;
+    assert!(pool.run(control, end, async { Ok(()) }).await);
+    assert!(
+        !pool
+            .run(queued, Instant::now(), async { panic!("expired work ran") })
+            .await
+    );
+    let waiting = pool.admit(lan, &question).unwrap();
+    assert!(pool.run(active, end, async { Ok(()) }).await);
+    assert!(
+        !pool
+            .run(waiting, end, async {
+                Err(io::ErrorKind::InvalidData.into())
+            })
+            .await
+    );
+    let next = pool.admit(lan, &question).unwrap();
+    assert!(!pool.run(next, Instant::now(), std::future::pending()).await);
+    assert_eq!(
+        *pool.stats.lock().unwrap(),
+        RelayStats {
+            peak_active: 1,
+            peak_queued: 1,
+            completed: 1,
+            overflows: 2,
+            errors: 1,
+            timeouts: 2,
+            ..Default::default()
+        }
+    );
+}

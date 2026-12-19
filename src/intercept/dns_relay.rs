@@ -1,7 +1,8 @@
 //! Bound DNS work independently of the number of LAN source ports. Even
 //! without TPROXY, Xray retains a UDP session per peer. Give each datagram
 //! a short, isolated DNS-over-TCP exchange with the loopback dokodemo input.
-use super::{Intercept, PORTS, Scope, ipv6};
+use super::{Intercept, PORTS, RelayOptions, RelayStats, Scope, ipv6};
+use crate::subscription::doh::wire;
 use anyhow::Result;
 use ipnet::IpNet;
 use socket2::{Domain, Socket, Type};
@@ -16,15 +17,157 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
     runtime::Builder,
-    sync::{Semaphore, oneshot},
-    time::timeout,
+    sync::{OwnedSemaphorePermit, Semaphore, oneshot},
+    time::{Instant, timeout_at},
 };
 
 const PORT: u16 = PORTS[2];
 const MAX_DATAGRAM: usize = 4096;
-const TIMEOUT: Duration = Duration::from_secs(5);
+// Admission is synchronous. Never spawn unbounded tasks waiting for a permit.
+// The queue stores datagrams, not open connections to Xray.
+struct Pool {
+    active: Arc<Semaphore>,
+    queue: Arc<Semaphore>,
+    control: Arc<Semaphore>,
+    deadline: Duration,
+    stats: std::sync::Mutex<RelayStats>,
+    question: Vec<u8>,
+}
+
+enum Admission {
+    Control(OwnedSemaphorePermit),
+    Active(OwnedSemaphorePermit),
+    Waiting(OwnedSemaphorePermit),
+}
+
+impl Pool {
+    fn new(options: RelayOptions) -> Arc<Self> {
+        Arc::new(Self {
+            active: Arc::new(Semaphore::new(options.concurrency)),
+            queue: Arc::new(Semaphore::new(options.queue)),
+            control: Arc::new(Semaphore::new(1)),
+            deadline: Duration::from_millis(options.timeout_ms),
+            stats: Default::default(),
+            question: wire::question(super::xray::DNS_NAME, wire::A).expect("valid probe name"),
+        })
+    }
+
+    fn record(&self, f: impl FnOnce(&mut RelayStats)) {
+        f(&mut self.stats.lock().unwrap());
+    }
+
+    fn admit(&self, peer: SocketAddr, packet: &[u8]) -> Option<Admission> {
+        // LAN clients cannot opt into the probe lane by asking for its name.
+        if peer.ip().is_loopback() && packet.get(2..) == Some(&self.question[2..]) {
+            return self
+                .control
+                .clone()
+                .try_acquire_owned()
+                .ok()
+                .map(Admission::Control);
+        }
+        if let Ok(permit) = self.active.clone().try_acquire_owned() {
+            self.record(|s| {
+                s.active += 1;
+                s.peak_active = s.peak_active.max(s.active);
+            });
+            return Some(Admission::Active(permit));
+        }
+        if let Ok(permit) = self.queue.clone().try_acquire_owned() {
+            self.record(|s| {
+                s.queued += 1;
+                s.peak_queued = s.peak_queued.max(s.queued);
+            });
+            return Some(Admission::Waiting(permit));
+        }
+        self.record(|s| s.overflows += 1);
+        None
+    }
+
+    async fn run(
+        &self,
+        admission: Admission,
+        deadline: Instant,
+        task: impl Future<Output = io::Result<()>>,
+    ) -> bool {
+        let control = matches!(admission, Admission::Control(_));
+        let _slot = match admission {
+            Admission::Control(permit) | Admission::Active(permit) => permit,
+            Admission::Waiting(place) => {
+                let permit = timeout_at(deadline, self.active.clone().acquire_owned()).await;
+                self.record(|s| {
+                    s.queued -= 1;
+                    if matches!(permit, Ok(Ok(_))) {
+                        s.active += 1;
+                        s.peak_active = s.peak_active.max(s.active);
+                    } else {
+                        s.timeouts += 1;
+                    }
+                });
+                drop(place);
+                let Ok(Ok(permit)) = permit else { return false };
+                permit
+            }
+        };
+        let outcome = timeout_at(deadline, task).await;
+        if !control {
+            self.record(|s| {
+                s.active -= 1;
+                match outcome {
+                    Ok(Ok(())) => s.completed += 1,
+                    Ok(Err(_)) => s.errors += 1,
+                    Err(_) => s.timeouts += 1,
+                }
+            });
+        }
+        matches!(outcome, Ok(Ok(())))
+    }
+}
+
+// Reply only to standard, single-question requests. Strip additional
+// records, preserve RD/CD and never copy client-supplied answer sections.
+fn servfail(packet: &mut [u8]) -> Option<&[u8]> {
+    if packet.len() < 12 || packet[2] & 0xf8 != 0 || packet[4..6] != [0, 1] {
+        return None;
+    }
+    let mut end = 12;
+    loop {
+        let length = usize::from(*packet.get(end)?);
+        end += 1;
+        if length == 0 {
+            break;
+        }
+        if length > 63 {
+            return None;
+        }
+        end += length;
+    }
+    if end - 12 > 255 {
+        return None;
+    }
+    let reply = packet.get_mut(..end + 4)?;
+    reply[2] = 0x80 | (reply[2] & 1);
+    reply[3] = 0x82 | (reply[3] & 0x10);
+    reply[6..12].fill(0);
+    Some(reply)
+}
+
+async fn reject(socket: &UdpSocket, peer: SocketAddr, packet: &mut [u8], pool: &Pool) {
+    if let Some(reply) = servfail(packet) {
+        // A full kernel send buffer must not block admission indefinitely.
+        if matches!(
+            tokio::time::timeout(Duration::from_millis(25), socket.send_to(reply, peer)).await,
+            Ok(Ok(_))
+        ) {
+            pool.record(|s| s.servfail += 1);
+        } else {
+            pool.record(|s| s.errors += 1);
+        }
+    }
+}
 
 pub(super) struct Relay {
+    pool: Arc<Pool>,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -49,12 +192,16 @@ fn lan_socket(interface: &str, kind: Type) -> io::Result<Socket> {
 }
 
 impl Relay {
+    pub(super) fn snapshot(&self) -> RelayStats {
+        *self.pool.stats.lock().unwrap()
+    }
+
     pub(super) fn start(config: &Intercept) -> Result<Option<Self>> {
         if config.scope != Scope::Selected {
             return Ok(None);
         }
         let rt = Builder::new_current_thread().enable_all().build()?;
-        let slots = Arc::new(Semaphore::new(32));
+        let slots = Pool::new(config.relay);
         let sources: Arc<Vec<_>> = Arc::new(
             config
                 .sources
@@ -79,7 +226,7 @@ impl Relay {
             ));
             rt.spawn(tcp6(
                 TcpListener::from_std(listener.into())?,
-                slots,
+                slots.clone(),
                 sources,
             ));
         }
@@ -90,6 +237,7 @@ impl Relay {
                 let _ = rt.block_on(stopped);
             })?;
         Ok(Some(Self {
+            pool: slots,
             stop: Some(stop),
             worker: Some(worker),
         }))
@@ -100,7 +248,7 @@ fn permitted(sources: &[IpNet], peer: SocketAddr) -> bool {
     peer.ip().is_loopback() || sources.is_empty() || sources.iter().any(|n| n.contains(&peer.ip()))
 }
 
-async fn udp(socket: UdpSocket, slots: Arc<Semaphore>, sources: Arc<Vec<IpNet>>) {
+async fn udp(socket: UdpSocket, pool: Arc<Pool>, sources: Arc<Vec<IpNet>>) {
     let socket = Arc::new(socket);
     let mut bytes = [0u8; MAX_DATAGRAM + 1];
     loop {
@@ -112,14 +260,21 @@ async fn udp(socket: UdpSocket, slots: Arc<Semaphore>, sources: Arc<Vec<IpNet>>)
         {
             continue;
         }
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        let Some(admission) = pool.admit(peer, &bytes[..len]) else {
+            reject(&socket, peer, &mut bytes[..len], &pool).await;
             continue;
         };
-        let packet = bytes[..len].to_vec();
+        let deadline = Instant::now() + pool.deadline;
+        let mut packet = bytes[..len].to_vec();
         let socket = socket.clone();
+        let pool = pool.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            let _ = timeout(TIMEOUT, exchange(&packet, peer, &socket)).await;
+            if !pool
+                .run(admission, deadline, exchange(&packet, peer, &socket))
+                .await
+            {
+                reject(&socket, peer, &mut packet, &pool).await;
+            }
         });
     }
 }
@@ -131,12 +286,12 @@ async fn exchange(packet: &[u8], peer: SocketAddr, socket: &UdpSocket) -> io::Re
     stream.write_all(packet).await?;
     let len = usize::from(stream.read_u16().await?);
     if len < 12 {
-        return Ok(());
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let mut reply = vec![0; len.min(MAX_DATAGRAM)];
     stream.read_exact(&mut reply).await?;
     if reply[..2] != packet[..2] || reply[2] & 0x80 == 0 {
-        return Ok(());
+        return Err(io::ErrorKind::InvalidData.into());
     }
     if len > MAX_DATAGRAM {
         // Signal truncation so the client retries over TCP.
@@ -147,7 +302,7 @@ async fn exchange(packet: &[u8], peer: SocketAddr, socket: &UdpSocket) -> io::Re
     Ok(())
 }
 
-async fn tcp6(listener: TcpListener, slots: Arc<Semaphore>, sources: Arc<Vec<IpNet>>) {
+async fn tcp6(listener: TcpListener, pool: Arc<Pool>, sources: Arc<Vec<IpNet>>) {
     loop {
         let Ok((mut client, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -156,16 +311,22 @@ async fn tcp6(listener: TcpListener, slots: Arc<Semaphore>, sources: Arc<Vec<IpN
         if !permitted(&sources, peer) {
             continue;
         }
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        let Some(admission) = pool.admit(peer, &[]) else {
             continue;
         };
+        let pool = pool.clone();
+        let deadline = Instant::now() + pool.deadline;
         tokio::spawn(async move {
-            let _permit = permit;
-            let _ = timeout(TIMEOUT, async {
+            pool.run(admission, deadline, async {
                 let mut backend = TcpStream::connect((Ipv4Addr::LOCALHOST, PORT)).await?;
-                tokio::io::copy_bidirectional(&mut client, &mut backend).await
+                tokio::io::copy_bidirectional(&mut client, &mut backend).await?;
+                Ok(())
             })
             .await;
         });
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/intercept_relay.rs"]
+mod tests;

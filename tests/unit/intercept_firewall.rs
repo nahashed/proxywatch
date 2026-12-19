@@ -15,6 +15,8 @@ fn config() -> Intercept {
         udp: true,
         dns: None,
         min_available_mib: None,
+        relay: Default::default(),
+        probe: Default::default(),
     }
 }
 
