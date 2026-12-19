@@ -45,6 +45,8 @@ pub struct AlertText {
     pub intercept_tproxy_unavailable: &'static str,
     pub intercept_firewall: &'static str,
     pub intercept_repaired: &'static str,
+    pub firewall_dns_redirect: &'static str,
+    pub firewall_loopback_guard: &'static str,
     pub firewall_probe_chain: &'static str,
     pub firewall_probe_jump: &'static str,
     pub firewall_probe_target: &'static str,

@@ -21,6 +21,8 @@ fn config() -> Intercept {
 fn owner() -> Owner {
     Owner {
         interface: "lan0".into(),
+        dns: true,
+        restore_localnet: false,
         marker: 0x4123abcd,
         management_tls: false,
         families: vec![Family::V4, Family::V6],
@@ -46,7 +48,20 @@ fn selected_intercepts_dns_and_fake_ranges_before_private_exclusions() -> Result
     assert!(v6.contains("-d 2001:db8:3::/64 -j TPROXY"));
     assert!(v6.contains("-d 2001:db8:2::1/128 -j RETURN"));
     assert!(v6.find("-d fc00::/18 -j TPROXY").unwrap() < v6.find("-d fc00::/7 -j RETURN").unwrap());
-    assert_eq!(v6.matches("--on-ip ::1 --on-port 103").count(), 2);
+    for plan in [&v4, &v6] {
+        assert!(!plan.contains("--on-port 103"));
+        assert_eq!(plan.matches("--dport 53 -j RETURN").count(), 2);
+    }
+    let dns = owner.dns_plan(Family::V4, &lan);
+    assert!(
+        dns.contains("-s 172.24.2.0/24 -p udp --dport 53 -j DNAT --to-destination 127.0.0.1:39153")
+    );
+    assert!(!dns.contains("2001:db8"));
+    assert!(
+        owner
+            .dns_plan(Family::V6, &lan)
+            .contains("-s 2001:db8:1::/64 -p tcp --dport 53 -j REDIRECT --to-ports 39153")
+    );
     assert!(!v6.contains("172.24"));
     Ok(())
 }

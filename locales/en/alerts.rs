@@ -43,6 +43,8 @@ AlertText {
     intercept_tproxy_unavailable: "Interception suspended. TPROXY is unavailable for IPv4 or IPv6. Check the xt_TPROXY kernel module",
     intercept_firewall: "Interception error. Check firewall rules",
     intercept_repaired: "Interception rules restored",
+    firewall_dns_redirect: "DNS redirection rule missing",
+    firewall_loopback_guard: "loopback protection rule missing",
     firewall_probe_chain: "DNS probe chain missing",
     firewall_probe_jump: "loopback jump to the DNS probe chain missing",
     firewall_probe_target: "TPROXY rule for the DNS probe missing",

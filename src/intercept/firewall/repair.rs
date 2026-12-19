@@ -12,12 +12,13 @@ struct Stack {
     family: Family,
     entry: String,
     targets: String,
-    probe: Option<(String, String)>,
+    dns: Vec<(&'static str, String)>,
 }
 
 #[derive(Default)]
 struct Patch {
     rules: String,
+    extra: Vec<String>,
     policy: bool,
     route: bool,
     missing: Vec<Rule>,
@@ -96,6 +97,9 @@ impl Patch {
         if self.policy {
             family.ip(&format!("rule add {}", owner.policy()))?;
         }
+        for transaction in &self.extra {
+            family.restore(transaction, false)?;
+        }
         if !self.rules.is_empty() {
             family.restore(&format!("*mangle\n{}COMMIT\n", self.rules), false)?;
         }
@@ -150,19 +154,31 @@ impl Stack {
             Rule::SourceChain,
             Rule::SourceRule,
         )?;
-        if let Some((name, expected)) = &self.probe {
-            patch.chain(
-                name,
+        if owner.dns && f == Family::V4 {
+            ensure!(dns::localnet(&owner.interface)?, "route_localnet disabled");
+        }
+        for (table, expected) in &self.dns {
+            let name = probe_name(owner.marker);
+            let mut change = Patch::default();
+            let rule = if *table == "raw" {
+                Rule::LoopbackGuard
+            } else {
+                Rule::DnsRedirect
+            };
+            change.chain(
+                &name,
                 expected,
-                chain(f, name)?.as_deref(),
-                Rule::ProbeChain,
-                Rule::ProbeTarget,
+                table_chain(f, table, &name)?.as_deref(),
+                rule,
+                rule,
             )?;
-            patch.jump(
-                &jumps,
-                &format!("PREROUTING -i lo -j {name}"),
-                Rule::ProbeJump,
-            )?;
+            change.jump(&f.list(table, "PREROUTING")?, &owner.dns_jump(), rule)?;
+            if !change.rules.is_empty() {
+                patch
+                    .extra
+                    .push(format!("*{table}\n{}COMMIT\n", change.rules));
+                patch.missing.push(rule);
+            }
         }
         if let Some(rule) = owner.tls_rule(f)
             && let Err(err) = run(f.tool(), &format!("-t mangle -C {rule}"), None)
@@ -183,20 +199,23 @@ impl Stack {
 }
 
 impl Installed {
-    pub(super) fn capture(owner: Owner, dir: &Path, scope: Scope) -> Result<Self> {
+    pub(super) fn capture(owner: Owner) -> Result<Self> {
         let mut stacks = Vec::new();
         for &family in &owner.families {
-            let probe = if family == Family::V4 && scope == Scope::Selected {
-                let name = probe_name(probe_marker(dir)?);
-                let list = family.show(&name)?;
+            let mut dns = Vec::new();
+            for table in owner.dns_tables(family) {
+                let name = probe_name(owner.marker);
+                let list = family.list(table, &name)?;
                 ensure!(
-                    entries(&list).count() == 1 && pair(&list, "-j", "TPROXY"),
-                    "missing DNS target"
+                    entries(&list).count() >= 2
+                        && family
+                            .list(table, "PREROUTING")?
+                            .lines()
+                            .any(|s| s == format!("-A {}", owner.dns_jump())),
+                    "missing DNS rules"
                 );
-                Some((name, list))
-            } else {
-                None
-            };
+                dns.push((table, list));
+            }
             let entry = family.show(&owner.name())?;
             let targets = family.show(CHAIN)?;
             ensure!(
@@ -207,7 +226,7 @@ impl Installed {
                 family,
                 entry,
                 targets,
-                probe,
+                dns,
             });
         }
         Ok(Self { owner, stacks })

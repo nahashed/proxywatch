@@ -1,5 +1,6 @@
 //! The per-installation chain is the ownership token. Build it together with
 //! the reserved chain in one restore transaction, before attaching any traffic.
+mod dns;
 mod marks;
 mod repair;
 use super::{Intercept, Scope};
@@ -59,7 +60,11 @@ impl Family {
     }
 
     fn show(self, chain: &str) -> Result<String> {
-        run(self.tool(), &format!("-t mangle -S {chain}"), None)
+        self.list("mangle", chain)
+    }
+
+    fn list(self, table: &str, chain: &str) -> Result<String> {
+        run(self.tool(), &format!("-t {table} -S {chain}"), None)
     }
 
     fn restore(self, rules: &str, test: bool) -> Result<()> {
@@ -187,6 +192,10 @@ struct Owner {
     families: Vec<Family>,
     #[serde(default)]
     management_tls: bool,
+    #[serde(default)]
+    dns: bool,
+    #[serde(default)]
+    restore_localnet: bool,
 }
 
 impl Owner {
@@ -234,9 +243,9 @@ impl Owner {
         };
         let selected = config.scope == Scope::Selected;
         if selected {
-            // LAN DNS includes the gateway's own resolver, even in TCP-only mode.
+            // Leave port 53 to the NAT table even when the resolver falls inside a proxy CIDR.
             for protocol in ["tcp", "udp"] {
-                rules.push_str(&target(protocol, "--dport 53", ports[2]));
+                rules.push_str(&format!("-A {CHAIN} -p {protocol} --dport 53 -j RETURN\n"));
             }
         }
         for local in lan.local.iter().filter(|n| family.accepts(n.addr())) {
@@ -280,7 +289,11 @@ fn reserved(line: &str) -> bool {
 }
 
 fn chain(family: Family, name: &str) -> Result<Option<String>> {
-    match family.show(name) {
+    table_chain(family, "mangle", name)
+}
+
+fn table_chain(family: Family, table: &str, name: &str) -> Result<Option<String>> {
+    match family.list(table, name) {
         Ok(text) => Ok(Some(text)),
         Err(e)
             if e.to_string().contains("No chain/target/match by that name")
@@ -408,6 +421,7 @@ impl Owner {
 
     fn available(&self) -> Result<()> {
         for &family in &self.families {
+            self.check_dns_available(family)?;
             ensure!(
                 !family.ip("rule show")?.lines().any(reserved)
                     && family.table()?.trim().is_empty()
@@ -441,13 +455,14 @@ impl Owner {
                 None,
             )?;
             self.check(family)?;
+            self.attach_dns(family, lan)?;
         }
         Ok(())
     }
 }
 
 // iptables-nft can install TPROXY even without the legacy /proc target
-// lists. Test both families without committing a rule or touching LAN traffic.
+// lists. Test available families without committing a rule or touching LAN traffic.
 pub(super) fn nft_tproxy() -> bool {
     Family::supported().all(|family| {
         run(family.tool(), "--version", None).is_ok_and(|v| v.contains("(nf_tables)"))
@@ -475,12 +490,21 @@ fn preflight(config: &Intercept) -> Result<Lan> {
         interface: config.interface.clone(),
         marker: 1,
         management_tls: false,
+        dns: config.scope == Scope::Selected,
+        restore_localnet: false,
         families: vec![],
     };
     // A cold kernel may reject even --test before the guard loads xt_TPROXY.
     // Validate the front ends now and the full plan again at installation.
     let targets = super::tproxy::available();
     for family in Family::supported() {
+        if probe.dns && lan.serves(family) {
+            if family == Family::V4 {
+                dns::localnet(&probe.interface)?;
+                family.list("raw", "PREROUTING")?;
+            }
+            family.restore(&probe.dns_plan(family, &lan), true)?;
+        }
         family.show("PREROUTING")?;
         family.ip("rule show")?;
         if !targets {
@@ -501,6 +525,8 @@ pub(super) fn require_free(config: &Intercept) -> Result<()> {
         interface: config.interface.clone(),
         marker: 0x4000_0000,
         management_tls: false,
+        dns: config.scope == Scope::Selected,
+        restore_localnet: false,
         families: Family::supported().filter(|f| lan.serves(*f)).collect(),
     }
     .available()
@@ -588,6 +614,9 @@ fn remove(directory: &Path) -> Result<()> {
             continue;
         }
         // A failure in one stack must never prevent detaching the other.
+        if let Err(error) = owner.detach_dns(family) {
+            result = Err(error);
+        }
         if let Err(error) = owner.remove(family) {
             result = Err(error);
         }
@@ -610,10 +639,7 @@ fn lock(directory: &Path) -> Result<fs::File> {
     Ok(lock)
 }
 
-// Connecting directly to a dokodemo TCP listener is rejected as a loop.
-// A direct UDP probe is worse: Xray binds reply sockets to the listener's
-// own port, stealing subsequent LAN packets. Give the local DNS check its
-// own original destination and send it through TPROXY before attaching LAN.
+// Only needed to clean up installations that stopped before 1.12.5.
 const PROBE: &str = "intercept-probe.json";
 
 fn probe_name(marker: u32) -> String {
@@ -629,30 +655,7 @@ fn probe_marker(directory: &Path) -> Result<u32> {
     Ok(marker)
 }
 
-pub(super) fn prepare_probe(directory: &Path) -> Result<()> {
-    let _lock = lock(directory)?;
-    let record = directory.join(PROBE);
-    let marker = if record.try_exists()? {
-        probe_marker(directory)?
-    } else {
-        let marker = random_marker()?;
-        ensure!(
-            chain(Family::V4, &probe_name(marker))?.is_none(),
-            "probe chain is occupied"
-        );
-        save(directory, PROBE, &marker)?;
-        marker
-    };
-    let name = probe_name(marker);
-    let port = super::PORTS[2];
-    let host = super::xray::ORIGIN;
-    // Only loopback TCP traffic to this single address and port is eligible.
-    Family::V4.restore(&format!(
-        "*mangle\n-N {name}\n-A {name} -s 127.0.0.1 -d {host} -p tcp --dport {port} -j TPROXY --on-ip 127.0.0.1 --on-port {port}\n-I PREROUTING -i lo -j {name}\nCOMMIT\n"
-    ), false)
-}
-
-fn detach_probe(directory: &Path, keep_marker: bool) -> Result<()> {
+fn detach_probe(directory: &Path) -> Result<()> {
     let record = directory.join(PROBE);
     if !record.try_exists()? {
         return Ok(());
@@ -671,23 +674,17 @@ fn detach_probe(directory: &Path, keep_marker: bool) -> Result<()> {
         undo.push_str(&format!("-F {name}\n-X {name}\nCOMMIT\n"));
         Family::V4.restore(&undo, false)?;
     }
-    if !keep_marker {
-        fs::remove_file(record)?;
-    }
+    fs::remove_file(record)?;
     Ok(())
 }
 
-pub(super) fn suspend(directory: &Path, keep_marker: bool) -> Result<()> {
+pub(super) fn cleanup(directory: &Path) -> Result<()> {
     if !directory.join(JOURNAL).try_exists()? && !directory.join(PROBE).try_exists()? {
         return Ok(());
     }
     let _lock = lock(directory)?;
     // Attempt both detachments even if one stack has become unavailable.
-    remove(directory).and(detach_probe(directory, keep_marker))
-}
-
-pub(super) fn cleanup(directory: &Path) -> Result<()> {
-    suspend(directory, false)
+    remove(directory).and(detach_probe(directory))
 }
 
 fn random_marker() -> Result<u32> {
@@ -723,6 +720,10 @@ pub(super) fn install(
     let families: Vec<_> = Family::supported().filter(|&f| lan.serves(f)).collect();
     let owner = Owner {
         interface: config.interface.clone(),
+        dns: config.scope == Scope::Selected,
+        restore_localnet: config.scope == Scope::Selected
+            && families.contains(&Family::V4)
+            && !dns::localnet(&config.interface)?,
         management_tls: lan.serves(Family::V4)
             && run("iptables", &format!("-t mangle -nL {MANAGEMENT_TLS}"), None).is_ok(),
         marker: marks::choose(&families)?,
@@ -732,7 +733,7 @@ pub(super) fn install(
     save(directory, JOURNAL, &owner)?;
     let result = owner
         .activate(&lan, config, networks, ports)
-        .and_then(|()| Installed::capture(owner, directory, config.scope));
+        .and_then(|()| Installed::capture(owner));
     if result.is_err() {
         remove(directory).context("intercept rollback failed")?;
     }

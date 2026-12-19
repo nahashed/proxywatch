@@ -54,6 +54,9 @@ pub(crate) fn xray_command(binary: &str) -> Command {
     let mut command = Command::new(binary);
     if crate::ENTWARE {
         command.env("TMPDIR", crate::storage::temporary_directory());
+        if std::env::var_os("GOMEMLIMIT").is_none() {
+            command.env("GOMEMLIMIT", "48MiB");
+        }
     }
     command
         .env_remove("XRAY_LOCATION_CONFDIR")

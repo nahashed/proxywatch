@@ -56,13 +56,14 @@ fn alive(pid: u32) -> bool {
 // without opening a probe connection that would count as client traffic.
 fn listeners(config: &Intercept) -> bool {
     let ipv6 = super::ipv6();
+    let dns6 = config.sources.is_empty() || config.sources.iter().any(|s| s.contains(':'));
     ["tcp", "tcp6", "udp", "udp6"].iter().all(|table| {
         if table.ends_with('6') && !ipv6 {
             return true;
         }
         let tcp = table.starts_with("tcp");
         let mut data = !tcp && !config.udp;
-        let mut dns = config.scope != Scope::Selected;
+        let mut dns = config.scope != Scope::Selected || (table.ends_with('6') && !dns6);
         if data && dns {
             return true;
         }
@@ -131,11 +132,13 @@ impl Guard {
             vec![]
         };
         let (target, mut current) = watch::channel(Target::default());
+        let relay = super::dns_relay::Relay::start(&config)?;
         let runtime = Builder::new_current_thread().enable_all().build()?;
         let (tx, changes) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("intercept".into())
             .spawn(move || {
+                let _relay = relay;
                 let mut status = Status::Disabled;
                 let mut health = Health::default();
                 let mut checks = None;
@@ -274,15 +277,14 @@ struct Health {
 }
 
 impl Health {
-    fn reconcile(&mut self, dir: &Path, all: bool) -> Result<bool, Status> {
+    fn reconcile(&mut self, dir: &Path, all: bool) -> Result<(), Status> {
         let Some(installed) = self.installed.as_ref() else {
             return Err(suspend(dir, Reason::Firewall));
         };
         match installed.reconcile(dir, all) {
             Ok(issues) => {
-                let changed = !issues.is_empty();
                 self.repaired.extend(issues);
-                Ok(changed)
+                Ok(())
             }
             Err(issue) => {
                 self.failure = Some(issue);
@@ -332,25 +334,7 @@ impl Health {
             if status != Status::Active && !self.module.ready() {
                 return suspend(dir, Reason::TproxyUnavailable);
             }
-            if cfg.scope == Scope::Selected
-                && status != Status::Active
-                && firewall::prepare_probe(dir).is_err()
-            {
-                return suspend(dir, Reason::Firewall);
-            }
-            let mut checks = probe::check(cfg.scope, proxy, self.checks).await;
-            // A table rewrite can remove the loopback probe between ticks.
-            // Only retry when a missing firewall rule was actually restored.
-            if status == Status::Active && checks.failure() == Some(Reason::Dns) {
-                match self.reconcile(dir, true) {
-                    Ok(true) => checks = probe::check(cfg.scope, proxy, self.checks).await,
-                    Ok(false) => (),
-                    Err(suspended) => {
-                        self.checks = Some(checks);
-                        return suspended;
-                    }
-                }
-            }
+            let checks = probe::check(cfg.scope, proxy, self.checks).await;
             self.checks = Some(checks);
             if let Some(reason) = checks.failure() {
                 self.recovering = true;
@@ -358,7 +342,7 @@ impl Health {
             }
             // Require a second clean round after any failed active probe.
             if std::mem::take(&mut self.recovering) {
-                if firewall::suspend(dir, true).is_err() {
+                if firewall::cleanup(dir).is_err() {
                     return suspend(dir, Reason::Firewall);
                 }
                 return status;
@@ -384,8 +368,7 @@ impl Health {
 }
 
 fn suspend(dir: &Path, reason: Reason) -> Status {
-    // Keep the owner token across a failed probe to avoid rewriting flash.
-    if firewall::suspend(dir, matches!(reason, Reason::Dns | Reason::Request)).is_err() {
+    if firewall::cleanup(dir).is_err() {
         return Status::Suspended {
             reason: Reason::Firewall,
         };

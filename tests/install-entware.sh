@@ -130,6 +130,9 @@ chmod 0755 "$runtime"
 refresh
 chmod 0700 "$runtime"
 table=nat type=iptables "$hook"
+rmdir "$runtime/refresh-iptables"
+table=raw type=iptables "$hook"
+rmdir "$runtime/refresh-iptables"
 table=filter type=ip6tables "$hook"
 table=mangle type=other "$hook"
 test "$(ls -A "$runtime")" = intercept-owner.json

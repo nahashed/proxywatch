@@ -72,10 +72,7 @@ pub(crate) fn dispatch(
     if intercept.scope != Scope::Selected {
         return;
     }
-    let dns_tags = families()
-        .map(|(_, family)| format!("gateway{family}-dns"))
-        .collect::<Vec<_>>();
-    rules.push(json!({"type":"field","inboundTag":dns_tags,"outboundTag":"gateway-dns"}));
+    rules.push(json!({"type":"field","inboundTag":["gateway4-dns"],"outboundTag":"gateway-dns"}));
     exits.push(json!({"tag":"gateway-dns","protocol":"dns"}));
     // Internal resolver requests otherwise fall through to the first
     // outbound (blackhole). A LAN resolver may itself have a private IP.
@@ -102,18 +99,19 @@ pub(crate) fn configure(settings: &Settings, intercept: &Intercept, config: &mut
             };
             inbound.push(listener);
         }
-        if intercept.scope == Scope::Selected {
-            inbound.push(transparent(
-                &format!("gateway{family}-dns"),
-                address,
-                PORTS[2],
-                "tcp,udp",
-            ));
-        }
     }
     if intercept.scope != Scope::Selected {
         return;
     }
+    // UDP and LAN IPv6 DNS share this bounded, loopback-only backend.
+    let upstream = intercept
+        .dns
+        .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
+    inbound.push(json!({
+        "tag":"gateway4-dns", "protocol":"dokodemo-door",
+        "listen":"127.0.0.1", "port":PORTS[2],
+        "settings":{"network":"tcp","address":upstream,"port":53}
+    }));
     let domains = rules(settings)
         .into_iter()
         .filter(|item| {
@@ -135,9 +133,10 @@ pub(crate) fn configure(settings: &Settings, intercept: &Intercept, config: &mut
     );
     config["dns"] = json!({"tag":"gateway-resolver","servers":servers,
         "hosts":{(format!("full:{DNS_NAME}")): DNS_ANSWER}});
-    let mut pools = vec![json!({"ipPool":"198.18.0.0/15","poolSize":65535})];
+    let capacity = if crate::ENTWARE { 4096 } else { 65535 };
+    let mut pools = vec![json!({"ipPool":"198.18.0.0/15","poolSize":capacity})];
     if super::ipv6() {
-        pools.push(json!({"ipPool":"fc00::/18","poolSize":65535}));
+        pools.push(json!({"ipPool":"fc00::/18","poolSize":capacity}));
     } else {
         config["dns"]["queryStrategy"] = json!("UseIPv4");
     }

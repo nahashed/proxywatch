@@ -1,4 +1,6 @@
 #[cfg(target_os = "linux")]
+mod dns_relay;
+#[cfg(target_os = "linux")]
 mod firewall;
 #[cfg(target_os = "linux")]
 mod guard;
@@ -116,6 +118,8 @@ pub enum FirewallFamily {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FirewallRule {
+    DnsRedirect,
+    LoopbackGuard,
     ProbeChain,
     ProbeJump,
     ProbeTarget,
@@ -142,6 +146,8 @@ pub struct FirewallIssue {
 impl FirewallIssue {
     pub fn label(self, words: &AlertText) -> String {
         let reason = match self.rule {
+            FirewallRule::DnsRedirect => words.firewall_dns_redirect,
+            FirewallRule::LoopbackGuard => words.firewall_loopback_guard,
             FirewallRule::ProbeChain => words.firewall_probe_chain,
             FirewallRule::ProbeJump => words.firewall_probe_jump,
             FirewallRule::ProbeTarget => words.firewall_probe_target,

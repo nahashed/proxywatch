@@ -43,6 +43,8 @@ AlertText {
     intercept_tproxy_unavailable: "Перехват приостановлен. TPROXY недоступен для IPv4 или IPv6. Проверьте модуль ядра xt_TPROXY",
     intercept_firewall: "Ошибка перехвата. Проверьте правила сетевого экрана",
     intercept_repaired: "Правила перехвата восстановлены",
+    firewall_dns_redirect: "нет правила перенаправления DNS",
+    firewall_loopback_guard: "нет правила защиты петлевых адресов",
     firewall_probe_chain: "нет цепочки проверки DNS",
     firewall_probe_jump: "нет перехода с локального интерфейса в цепочку проверки DNS",
     firewall_probe_target: "нет правила TPROXY для проверки DNS",

@@ -53,7 +53,7 @@ macro_rules! text {
     (intercept_linux) => { "Network interception requires Linux" };
     (intercept_default) => { "Selected interception requires routing.default set to direct" };
     (intercept_config) => { "Check the gateway ports, DNS and memory threshold. Disable TUN before enabling interception" };
-    (intercept_permissions) => { "Check the LAN interface, source networks, CAP_NET_ADMIN, iproute2 and IPv4 and IPv6 iptables with TPROXY" };
+    (intercept_permissions) => { "Check the LAN interface, source networks, CAP_NET_ADMIN, iproute2, iptables with TPROXY for available IP families and DNS NAT support in selected mode" };
     (intercept_busy) => { "Cannot reserve the gateway. Check the interface, TPROXY, PW_INTERCEPT chain, table 192 and priority 19191" };
     (intercept_cleanup) => { "Could not remove interception rules. Check the firewall before restarting" };
     (tun_config) => { "Choose a TUN interface name of 1 to 15 letters, digits, hyphens or underscores. Use one gateway CIDR per address family and explicit, non-overlapping network routes. Keep default, loopback and link-local routes outside TUN." };

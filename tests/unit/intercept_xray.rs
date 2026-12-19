@@ -66,14 +66,15 @@ fn selected_recovers_routed_names_and_uses_the_shared_selectors() -> Result<()> 
     }
     let rules = config["routing"]["rules"].as_array().unwrap();
     assert_eq!(dns["hosts"]["full:probe.proxywatch.invalid"], "192.0.2.1");
+    assert_eq!(rules[2]["inboundTag"], json!(["gateway4-dns"]));
+    let listener = find(&config, "gateway4-dns");
     assert_eq!(
-        rules[2]["inboundTag"],
-        if ipv6 {
-            json!(["gateway4-dns", "gateway6-dns"])
-        } else {
-            json!(["gateway4-dns"])
-        }
+        listener["settings"],
+        json!({"network":"tcp","address":"192.0.2.53","port":53})
     );
+    assert_eq!(listener["listen"], "127.0.0.1");
+    assert_eq!(listener["port"], PORTS[2]);
+    assert!(listener.get("streamSettings").is_none());
     assert_eq!(rules[2]["outboundTag"], "gateway-dns");
     assert_eq!(rules[3]["inboundTag"][0], dns["tag"]);
     assert_eq!(rules[3]["outboundTag"], "gateway-upstream");
@@ -81,9 +82,6 @@ fn selected_recovers_routed_names_and_uses_the_shared_selectors() -> Result<()> 
         if family == "6" && !ipv6 {
             continue;
         }
-        let dns = find(&config, &format!("gateway{family}-dns"));
-        assert_eq!(dns["settings"]["network"], "tcp,udp");
-        assert_eq!(dns["port"], PORTS[2]);
         for (protocol, port) in [("tcp", PORTS[0]), ("udp", PORTS[1])] {
             let tag = format!("gateway{family}-{protocol}");
             let entry = find(&config, &tag);

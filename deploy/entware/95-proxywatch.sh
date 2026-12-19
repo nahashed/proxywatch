@@ -1,7 +1,7 @@
 #!/bin/sh
 # The monitor owns the rules. Coalesce firewall reloads by address family.
 case "${table:-}:${type:-}" in
-    mangle:iptables|mangle:ip6tables)
+    mangle:iptables|mangle:ip6tables|nat:iptables|nat:ip6tables|raw:iptables)
         (
             # Volatile interception directory for /opt/etc/proxywatch.
             runtime=/tmp/proxywatch-intercept-ba1f94a08aa4c4c51196b2d1d066db1f

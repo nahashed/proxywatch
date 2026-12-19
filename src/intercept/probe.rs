@@ -11,23 +11,23 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
     time::{Instant, timeout_at},
 };
 
 const BUDGET: Duration = Duration::from_millis(1500);
 
 async fn dns(addr: SocketAddr) -> Option<()> {
-    let mut socket = TcpStream::connect(addr).await.ok()?;
+    // The UDP frontend forwards to Xray over TCP. Probe the whole path.
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.ok()?;
+    socket.connect(addr).await.ok()?;
     let mut request = wire::question(xray::DNS_NAME, wire::A)?;
     let token = generate::<[u8; 2]>(&SystemRandom::new()).ok()?.expose();
     request[..2].copy_from_slice(&token);
-    socket.write_u16(request.len() as u16).await.ok()?;
-    socket.write_all(&request).await.ok()?;
-    let mut bytes = [0; 512];
-    let count = usize::from(socket.read_u16().await.ok()?);
-    socket.read_exact(bytes.get_mut(..count)?).await.ok()?;
-    if count < 12 || bytes[..2] != token {
+    socket.send(&request).await.ok()?;
+    let mut bytes = [0; 513];
+    let count = socket.recv(&mut bytes).await.ok()?;
+    if !(12..=512).contains(&count) || bytes[..2] != token {
         return None;
     }
     // The DoH decoder expects a zero ID after matching the DNS response.
@@ -110,15 +110,7 @@ impl Checks {
 }
 
 pub(super) async fn check(scope: Scope, proxy: &Endpoint, previous: Option<Checks>) -> Checks {
-    let dns_addr = (scope == Scope::Selected).then(|| {
-        (
-            xray::ORIGIN
-                .parse::<Ipv4Addr>()
-                .expect("gateway origin is an IPv4 literal"),
-            PORTS[2],
-        )
-            .into()
-    });
+    let dns_addr = (scope == Scope::Selected).then(|| (Ipv4Addr::LOCALHOST, PORTS[2]).into());
     check_with(dns_addr, proxy, PORTS[0], BUDGET, previous).await
 }
 

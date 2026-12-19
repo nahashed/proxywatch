@@ -14,12 +14,11 @@ fn endpoint(listener: &TcpListener) -> Endpoint {
 #[tokio::test]
 async fn dns_needs_its_own_id_question_and_answer() {
     for bad in ["", "id", "name", "address", "length"] {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let responder = async {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let n = usize::from(socket.read_u16().await.unwrap());
-            let mut msg = vec![0; n];
-            socket.read_exact(&mut msg).await.unwrap();
+            let mut msg = vec![0; 512];
+            let (n, peer) = listener.recv_from(&mut msg).await.unwrap();
+            msg.truncate(n);
             msg[2] = 0x81;
             msg[3] = 0x80;
             msg[7] = 1;
@@ -30,15 +29,10 @@ async fn dns_needs_its_own_id_question_and_answer() {
                 "address" => *msg.last_mut().unwrap() ^= 1,
                 _ => {}
             }
-            socket
-                .write_u16(if bad == "length" {
-                    u16::MAX
-                } else {
-                    msg.len() as u16
-                })
-                .await
-                .unwrap();
-            socket.write_all(&msg).await.unwrap();
+            if bad == "length" {
+                msg.resize(513, 0);
+            }
+            listener.send_to(&msg, peer).await.unwrap();
         };
         let (result, ()) = tokio::join!(dns(listener.local_addr().unwrap()), responder);
         assert_eq!(result.is_some(), bad.is_empty());
@@ -110,9 +104,9 @@ async fn wildcard_listener_conflict_prevents_the_http_check() {
 
 #[tokio::test]
 async fn failed_dns_skips_http_and_counts_failed_rounds() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let proxy = endpoint(&listener);
+    let proxy = endpoint(&TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
     let first = check_with(Some(addr), &proxy, 0, Duration::from_millis(40), None).await;
     assert_eq!(first.failure(), Some(Reason::Dns));
     assert_eq!(first.dns.unwrap().result, Outcome::Timeout);

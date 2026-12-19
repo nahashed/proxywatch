@@ -166,6 +166,8 @@ mod tests {
     fn owner() -> Owner {
         Owner {
             interface: "br0".into(),
+            dns: true,
+            restore_localnet: false,
             marker: 0x4123_abcd,
             management_tls: true,
             families: vec![Family::V4, Family::V6],
