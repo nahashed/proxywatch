@@ -750,20 +750,24 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
     let (wake, sleep) = mpsc::sync_channel(1);
     let mut services = services::Services::with_wake(wake.clone());
     let mut reset_services = true;
-    let stop_flag = Arc::clone(&stop);
-    let stop_wake = wake.clone();
-    let _stop_endpoint = crate::stop::Endpoint::listen(paths, move || {
-        stop_flag.store(true, Ordering::Relaxed);
-        let _ = stop_wake.try_send(());
-    })?;
-    let server = crate::api::Server::start(paths, &settings, wake.clone())?;
+    #[cfg(target_os = "linux")]
+    let stop_gateway = Arc::new(tokio::sync::Notify::new());
     let notifier = wake.clone();
-    let interrupted = Arc::clone(&stop);
-    ctrlc::set_handler(move || {
-        interrupted.store(true, Ordering::Relaxed);
-        let _ = wake.try_send(());
-    })
-    .context(message!(install_signal_handler))?;
+    let request_stop = {
+        let stop = Arc::clone(&stop);
+        #[cfg(target_os = "linux")]
+        let stop_gateway = Arc::clone(&stop_gateway);
+        move || {
+            stop.store(true, Ordering::Relaxed);
+            // The monitor may be blocked on storage while the LAN still uses Xray.
+            #[cfg(target_os = "linux")]
+            stop_gateway.notify_one();
+            let _ = wake.try_send(());
+        }
+    };
+    let _stop_endpoint = crate::stop::Endpoint::listen(paths, request_stop.clone())?;
+    let server = crate::api::Server::start(paths, &settings, notifier.clone())?;
+    ctrlc::set_handler(request_stop).context(message!(install_signal_handler))?;
     crate::stop::install_reload_handler().context(message!(install_signal_handler))?;
     let relay = Relay::open(&settings)?;
     relay.sessions.notify(notifier.clone());
@@ -813,6 +817,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
         paths,
         &settings,
         notifier.clone(),
+        stop_gateway,
         server.intercept_reporter(),
     )?;
     state.restore_watch(&settings);

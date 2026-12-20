@@ -11,11 +11,17 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     path::Path,
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, SyncSender},
+    },
     thread,
     time::{Duration, Instant},
 };
-use tokio::{runtime::Builder, sync::watch};
+use tokio::{
+    runtime::Builder,
+    sync::{Notify, watch},
+};
 
 #[derive(Default, Clone)]
 struct Target {
@@ -25,6 +31,7 @@ struct Target {
 
 pub struct Guard {
     target: watch::Sender<Target>,
+    shutdown: Arc<Notify>,
     changes: Receiver<(Status, Option<Checks>, Option<FirewallIssue>)>,
     worker: Option<thread::JoinHandle<Result<()>>>,
 }
@@ -123,6 +130,7 @@ impl Guard {
         paths: &Paths,
         settings: &Settings,
         wake: SyncSender<()>,
+        shutdown: Arc<Notify>,
         report: impl Fn(Status, Option<Checks>) + Send + 'static,
     ) -> Result<Option<Self>> {
         let dir = firewall::reset(paths.directory(), settings.intercept.is_some())
@@ -140,26 +148,22 @@ impl Guard {
         let relay = super::dns_relay::Relay::start(&config)?;
         let runtime = Builder::new_current_thread().enable_all().build()?;
         let (tx, changes) = mpsc::channel();
+        let stop = Arc::clone(&shutdown);
         let worker = thread::Builder::new()
             .name("intercept".into())
-            .spawn(move || {
+            .spawn(move || runtime.block_on(async move {
                 let mut status = Status::Disabled;
                 let mut health = Health::default();
                 let mut checks = None;
-                let mut endpoint = Target::default();
+                let mut endpoint = current.borrow_and_update().clone();
                 loop {
-                    if current.has_changed().unwrap_or(true) {
-                        health = Health {
-                            installed: health.installed.take(),
-                            ..Health::default()
-                        };
-                        endpoint = current.borrow_and_update().clone();
-                    }
-                    if endpoint.pid == u32::MAX {
-                        break;
-                    }
-                    let next = runtime
-                        .block_on(health.check(&dir, &config, &nets, &endpoint, &current, status));
+                    // Cancel an in-flight probe as well as the idle wait. The relay stays
+                    // alive until cleanup has detached both DNS redirects.
+                    let next = tokio::select! {
+                        biased;
+                        _ = stop.notified() => break,
+                        next = health.check(&dir, &config, &nets, &endpoint, &current, status) => next,
+                    };
                     // Sample counters with the probe. LAN traffic alone should not
                     // wake the monitor or cause more database writes.
                     if let Some(checks) = health.checks.as_mut()
@@ -186,14 +190,29 @@ impl Guard {
                         }
                         let _ = wake.try_send(());
                     }
-                    thread::park_timeout(Duration::from_secs(1));
+                    tokio::select! {
+                        biased;
+                        _ = stop.notified() => break,
+                        result = current.changed() => {
+                            if result.is_err() {
+                                break;
+                            }
+                            health = Health {
+                                installed: health.installed.take(),
+                                ..Health::default()
+                            };
+                            endpoint = current.borrow_and_update().clone();
+                        }
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    }
                 }
                 firewall::cleanup(&dir)?;
                 report(Status::Disabled, None);
                 Ok(())
-            })?;
+            }))?;
         Ok(Some(Self {
             target,
+            shutdown,
             changes,
             worker: Some(worker),
         }))
@@ -201,17 +220,14 @@ impl Guard {
 
     pub fn update(&self, single: Option<&Single>, state: &mut State, at: u64) -> bool {
         let pid = single.map_or(0, Single::pid);
-        if self.target.send_if_modified(|target| {
+        self.target.send_if_modified(|target| {
             if target.pid == pid {
                 return false;
             }
             target.pid = pid;
             target.proxy = single.and_then(|s| s.gateway.clone());
             true
-        }) && let Some(worker) = &self.worker
-        {
-            worker.thread().unpark();
-        }
+        });
         let mut changed = false;
         for (status, checks, firewall) in self.changes.try_iter() {
             // Refresh the in-memory API on every probe, checkpoint only on transitions.
@@ -255,11 +271,7 @@ impl Guard {
 
     fn stop(&mut self) -> Result<()> {
         if let Some(worker) = self.worker.take() {
-            self.target.send_replace(Target {
-                pid: u32::MAX,
-                proxy: None,
-            });
-            worker.thread().unpark();
+            self.shutdown.notify_one();
             worker
                 .join()
                 .ok()
