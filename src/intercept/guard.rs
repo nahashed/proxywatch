@@ -293,7 +293,7 @@ struct Health {
 impl Health {
     fn reconcile(&mut self, dir: &Path, all: bool) -> Result<(), Status> {
         let Some(installed) = self.installed.as_ref() else {
-            return Err(suspend(dir, Reason::Firewall));
+            return Err(self.suspend(dir, Reason::Firewall));
         };
         match installed.reconcile(dir, all) {
             Ok(issues) => {
@@ -303,7 +303,7 @@ impl Health {
             Err(issue) => {
                 self.failure = Some(issue);
                 self.probe = None;
-                Err(suspend(dir, Reason::Firewall))
+                Err(self.suspend(dir, Reason::Firewall))
             }
         }
     }
@@ -323,14 +323,14 @@ impl Health {
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(10));
         if !alive(target.pid) || (verify && !listeners(cfg)) {
             self.probe = None;
-            return suspend(dir, Reason::Xray);
+            return self.suspend(dir, Reason::Xray);
         }
         if !memory_ok(cfg.min_available_mib) {
             self.probe = None;
-            return suspend(dir, Reason::Memory);
+            return self.suspend(dir, Reason::Memory);
         }
         let Some(proxy) = &target.proxy else {
-            return suspend(dir, Reason::Xray);
+            return self.suspend(dir, Reason::Xray);
         };
         if status == Status::Active {
             if let Err(suspended) = self.reconcile(dir, verify) {
@@ -346,23 +346,23 @@ impl Health {
         {
             self.probe = Some(Instant::now());
             if status != Status::Active && !self.module.ready() {
-                return suspend(dir, Reason::TproxyUnavailable);
+                return self.suspend(dir, Reason::TproxyUnavailable);
             }
             let checks = probe::check(cfg, proxy, self.checks).await;
             self.checks = Some(checks);
             if let Some(reason) = checks.failure() {
                 self.recovering = true;
-                return suspend(dir, reason);
+                return self.suspend(dir, reason);
             }
             // Require a second clean round after any failed active probe.
             if std::mem::take(&mut self.recovering) {
                 if firewall::cleanup(dir).is_err() {
-                    return suspend(dir, Reason::Firewall);
+                    return self.suspend(dir, Reason::Firewall);
                 }
                 return status;
             }
             if current.has_changed().unwrap_or(true) || !alive(target.pid) {
-                return suspend(dir, Reason::Xray);
+                return self.suspend(dir, Reason::Xray);
             }
         } else if status != Status::Active {
             return status;
@@ -376,16 +376,19 @@ impl Health {
             Status::Active
         } else {
             self.probe = None;
-            suspend(dir, Reason::Firewall)
+            self.suspend(dir, Reason::Firewall)
         }
     }
-}
 
-fn suspend(dir: &Path, reason: Reason) -> Status {
-    if firewall::cleanup(dir).is_err() {
-        return Status::Suspended {
-            reason: Reason::Firewall,
-        };
+    fn suspend(&mut self, dir: &Path, reason: Reason) -> Status {
+        if let Err(error) = firewall::cleanup(dir) {
+            if let Some(issue) = firewall::cleanup_issue(&error, reason) {
+                self.failure.get_or_insert(issue).cleanup_failure = issue.cleanup_failure;
+            }
+            return Status::Suspended {
+                reason: Reason::Firewall,
+            };
+        }
+        Status::Suspended { reason }
     }
-    Status::Suspended { reason }
 }

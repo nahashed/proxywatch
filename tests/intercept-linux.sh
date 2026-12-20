@@ -282,6 +282,18 @@ for tool in iptables ip6tables; do
     cat >"$dir/bin/$tool" <<SCRIPT
 #!/bin/sh
 if [ "\$1" = --version ]; then echo '$tool (legacy)'; exit 0; fi
+# Inject lock contention only after the daemon starts removing its rules.
+if [ "$tool" = iptables ] && [ -f "$dir/cleanup-faults" ]; then
+    case "\$*" in
+        "-t mangle -D PREROUTING "*) : > "$dir/removing" ;;
+        "-t mangle -C _NDM_HTTP_INPUT_TLS_ "*|"-t mangle -D _NDM_HTTP_INPUT_TLS_ "*)
+            if [ -f "$dir/removing" ] && [ ! -f "$dir/fault-\$3" ]; then
+                : > "$dir/fault-\$3"
+                echo 'Another app is currently holding the xtables lock' >&2
+                exit 4
+            fi ;;
+    esac
+fi
 exec "$(command -v "$tool")" "\$@"
 SCRIPT
     chmod +x "$dir/bin/$tool"
@@ -541,6 +553,7 @@ JSON
         wait_for active
         udp_retry
         # Leave every socket and process up, but lose real replies.
+        touch "$dir/cleanup-faults"
         for failure in dns request; do
             case $failure in
                 dns) drop=(-o lo -p udp -d 127.0.0.1 --sport 39153) ;;
@@ -558,6 +571,11 @@ JSON
             kill -0 "$child"
             direct
             gw iptables -D OUTPUT "${drop[@]}" -j DROP
+            if [[ $failure == dns ]]; then
+                test -f "$dir/fault--C" && test -f "$dir/fault--D" || exit 1
+                rules >"$dir/fallback"
+                diff -u "$dir/before" "$dir/fallback"
+            fi
             wait_for active
             jq -e '.intercept.checks.consecutive_failures == 0' "$dir/status.log" >/dev/null
             kill -0 "$child"

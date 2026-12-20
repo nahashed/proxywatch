@@ -3,7 +3,10 @@
 mod dns;
 mod marks;
 mod repair;
-use super::{Intercept, RestoreCommand, RestoreError, RestoreFailure, RestoreTable, Scope};
+use super::{
+    CleanupFailure, FirewallCommand, FirewallError, FirewallFailure, FirewallFamily, FirewallIssue,
+    FirewallOperation, FirewallRule, FirewallTable, Intercept, Reason, Scope,
+};
 use anyhow::{Context, Result, bail, ensure};
 use ipnet::IpNet;
 pub(super) use repair::Installed;
@@ -76,50 +79,92 @@ impl Family {
         run(&format!("{}-restore", self.tool()), flags, Some(rules)).map(drop)
     }
 
+    fn has_tls_rule(self, rule: &str) -> Result<bool> {
+        match run(self.tool(), &format!("-t mangle -C {rule}"), None) {
+            Ok(_) => Ok(true),
+            Err(err) => {
+                let message = err.to_string();
+                if !busy(&err)
+                    && [
+                        "Bad rule",
+                        "does a matching rule exist",
+                        "No chain/target/match",
+                        "No such file",
+                    ]
+                    .iter()
+                    .any(|s| message.contains(s))
+                {
+                    Ok(false)
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
     fn table(self) -> Result<String> {
         self.ip(&format!("route show table {TABLE}"))
     }
 }
 
-impl std::fmt::Display for RestoreFailure {
+impl std::fmt::Display for FirewallFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "{:?} restore failed ({:?})",
-            self.table, self.error
+            "{:?} {:?} failed ({:?})",
+            self.command, self.table, self.error
         )
     }
 }
 
-fn restore_failure(
+fn command_failure(
     tool: &str,
     input: &str,
     exit_code: Option<i32>,
     stderr: &str,
-) -> Option<RestoreFailure> {
+) -> Option<FirewallFailure> {
     let command = match tool {
-        "iptables-restore" => RestoreCommand::Ipv4,
-        "ip6tables-restore" => RestoreCommand::Ipv6,
+        "iptables-restore" => FirewallCommand::IptablesRestore,
+        "ip6tables-restore" => FirewallCommand::Ip6tablesRestore,
+        "iptables" => FirewallCommand::Iptables,
+        "ip6tables" => FirewallCommand::Ip6tables,
         _ => return None,
     };
-    let table = match input.lines().next()? {
-        "*raw" => RestoreTable::Raw,
-        "*nat" => RestoreTable::Nat,
-        "*mangle" => RestoreTable::Mangle,
+    let (table, operation) = match command {
+        FirewallCommand::IptablesRestore | FirewallCommand::Ip6tablesRestore => {
+            (input.lines().next()?.strip_prefix('*')?, None)
+        }
+        _ => {
+            let mut args = input.strip_prefix("-t ")?.split_ascii_whitespace();
+            let table = args.next()?;
+            let operation = match args.next()? {
+                "-S" => FirewallOperation::List,
+                "-C" => FirewallOperation::Check,
+                "-D" => FirewallOperation::Delete,
+                _ => return None,
+            };
+            (table, Some(operation))
+        }
+    };
+    let table = match table {
+        "raw" => FirewallTable::Raw,
+        "nat" => FirewallTable::Nat,
+        "mangle" => FirewallTable::Mangle,
         _ => return None,
     };
     let error = if stderr.contains("xtables lock") {
-        RestoreError::XtablesLock
+        FirewallError::XtablesLock
     } else if stderr.contains("Resource temporarily unavailable")
         || stderr.contains("resource busy")
     {
-        RestoreError::ResourceBusy
+        FirewallError::ResourceBusy
     } else if stderr.contains("Permission denied") || stderr.contains("Operation not permitted") {
-        RestoreError::PermissionDenied
+        FirewallError::PermissionDenied
     } else {
-        RestoreError::Other
+        FirewallError::Other
     };
-    Some(RestoreFailure {
+    Some(FirewallFailure {
+        operation,
         command,
         table,
         exit_code,
@@ -152,13 +197,13 @@ fn run(tool: &str, args: &str, input: Option<&str>) -> Result<String> {
         {
             return Ok(String::new());
         }
-        let error = anyhow::anyhow!("{tool} {args} failed: {}", message.trim());
+        let error = format!("{tool} {args} failed: {}", message.trim());
         if let Some(failure) =
-            input.and_then(|rules| restore_failure(tool, rules, output.status.code(), &message))
+            command_failure(tool, input.unwrap_or(args), output.status.code(), &message)
         {
-            return Err(error.context(failure));
+            return Err(anyhow::Error::msg(failure).context(error));
         }
-        return Err(error);
+        bail!(error);
     }
     write.transpose()?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -439,6 +484,7 @@ impl Owner {
         // still works. Never leave a live jump just because inspection failed.
         let count = match family.show("PREROUTING") {
             Ok(list) => list.lines().filter(|l| *l == jump).count(),
+            Err(err) if busy(&err) => return Err(err),
             Err(_) => 1,
         };
         for _ in 0..count {
@@ -449,7 +495,7 @@ impl Owner {
             )?;
         }
         if let Some(rule) = self.tls_rule(family)
-            && run(family.tool(), &format!("-t mangle -C {rule}"), None).is_ok()
+            && family.has_tls_rule(&rule)?
         {
             run(family.tool(), &format!("-t mangle -D {rule}"), None)?;
         }
@@ -682,6 +728,47 @@ fn refresh(directory: &Path, family: Family) -> bool {
     crate::ENTWARE && fs::remove_dir(directory.join(format!("refresh-{}", family.tool()))).is_ok()
 }
 
+fn busy(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<FirewallFailure>()
+        .is_some_and(|failure| failure.exit_code == Some(4))
+}
+
+// Reinspect the owned rules on each attempt under the cleanup lock. A previous
+// attempt may already have detached one jump or an entire table.
+fn detach(mut action: impl FnMut() -> Result<()>) -> Result<()> {
+    for delay in [50, 100, 200] {
+        match action() {
+            Err(err) if busy(&err) => std::thread::sleep(std::time::Duration::from_millis(delay)),
+            result => return result,
+        }
+    }
+    action()
+}
+
+pub(super) fn cleanup_issue(error: &anyhow::Error, trigger: Reason) -> Option<FirewallIssue> {
+    let failure = *error.downcast_ref::<FirewallFailure>()?;
+    let family = match failure.command {
+        FirewallCommand::IptablesRestore | FirewallCommand::Iptables => FirewallFamily::Ipv4,
+        FirewallCommand::Ip6tablesRestore | FirewallCommand::Ip6tables => FirewallFamily::Ipv6,
+    };
+    let rule = match failure.table {
+        FirewallTable::Nat => FirewallRule::DnsRedirect,
+        FirewallTable::Raw => FirewallRule::LoopbackGuard,
+        FirewallTable::Mangle if failure.operation == Some(FirewallOperation::Check) => {
+            FirewallRule::ManagementTls
+        }
+        FirewallTable::Mangle => FirewallRule::Inspection,
+    };
+    Some(FirewallIssue {
+        family,
+        rule,
+        cleanup_failure: Some(CleanupFailure { trigger, failure }),
+        restore_failure: None,
+        retry_failure: None,
+    })
+}
+
 fn remove(directory: &Path) -> Result<()> {
     let Some(owner) = load(directory)? else {
         return Ok(());
@@ -692,12 +779,8 @@ fn remove(directory: &Path) -> Result<()> {
             continue;
         }
         // A failure in one stack must never prevent detaching the other.
-        if let Err(error) = owner.detach_dns(family) {
-            result = Err(error);
-        }
-        if let Err(error) = owner.remove(family) {
-            result = Err(error);
-        }
+        result = result.and(detach(|| owner.detach_dns(family)));
+        result = result.and(detach(|| owner.remove(family)));
     }
     result?;
     fs::remove_file(directory.join(JOURNAL))?;

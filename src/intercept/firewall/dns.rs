@@ -18,7 +18,10 @@ pub(super) fn localnet(interface: &str) -> Result<bool> {
 }
 
 impl Owner {
-    pub(super) fn dns_tables(&self, family: Family) -> impl Iterator<Item = &'static str> {
+    pub(super) fn dns_tables(
+        &self,
+        family: Family,
+    ) -> impl DoubleEndedIterator<Item = &'static str> {
         ["raw", "nat"]
             .into_iter()
             .filter(move |table| self.dns && (*table == "nat" || family == Family::V4))
@@ -91,13 +94,15 @@ impl Owner {
         if !self.dns {
             return Ok(());
         }
-        if family == Family::V4 && self.restore_localnet {
-            let path = knob(&self.interface);
-            if path.try_exists()? {
-                fs::write(path, "0\n")?;
+        // Undo NAT before disabling loopback routing. Keep the raw guards
+        // until the original route_localnet setting is restored.
+        for table in self.dns_tables(family).rev() {
+            if table == "raw" && self.restore_localnet {
+                let path = knob(&self.interface);
+                if path.try_exists()? {
+                    fs::write(path, "0\n")?;
+                }
             }
-        }
-        for table in self.dns_tables(family) {
             let name = probe_name(self.marker);
             let jump = self.dns_jump();
             if table_chain(family, table, &name)?.is_some() {

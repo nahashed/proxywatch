@@ -207,16 +207,20 @@ pub enum FirewallRule {
 
 // This record is forwarded to webhooks. Never include command input or raw stderr.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum RestoreCommand {
+pub enum FirewallCommand {
+    #[serde(rename = "iptables")]
+    Iptables,
+    #[serde(rename = "ip6tables")]
+    Ip6tables,
     #[serde(rename = "iptables-restore")]
-    Ipv4,
+    IptablesRestore,
     #[serde(rename = "ip6tables-restore")]
-    Ipv6,
+    Ip6tablesRestore,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum RestoreTable {
+pub enum FirewallTable {
     Mangle,
     Nat,
     Raw,
@@ -224,7 +228,7 @@ pub enum RestoreTable {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RestoreError {
+pub enum FirewallError {
     XtablesLock,
     ResourceBusy,
     PermissionDenied,
@@ -232,21 +236,40 @@ pub enum RestoreError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct RestoreFailure {
-    pub command: RestoreCommand,
-    pub table: RestoreTable,
+#[serde(rename_all = "snake_case")]
+pub enum FirewallOperation {
+    List,
+    Check,
+    Delete,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FirewallFailure {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<FirewallOperation>,
+    pub command: FirewallCommand,
+    pub table: FirewallTable,
     pub exit_code: Option<i32>,
-    pub error: RestoreError,
+    pub error: FirewallError,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CleanupFailure {
+    pub trigger: Reason,
+    #[serde(flatten)]
+    pub failure: FirewallFailure,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FirewallIssue {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_failure: Option<CleanupFailure>,
     pub family: FirewallFamily,
     pub rule: FirewallRule,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub restore_failure: Option<RestoreFailure>,
+    pub restore_failure: Option<FirewallFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_failure: Option<RestoreFailure>,
+    pub retry_failure: Option<FirewallFailure>,
 }
 
 impl FirewallIssue {

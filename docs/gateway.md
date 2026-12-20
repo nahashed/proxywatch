@@ -100,6 +100,8 @@ If the system firewall rewrites rules, Proxywatch checks the configured IP famil
 
 When a restore command exits with code 4 during repair, the guard waits 150 ms and tries once more for that IP family. It checks ownership and packet marks again and rebuilds the patch from the current rules. A failed retry or another exit code triggers direct fallback for both families. The event records the first failure in `data.firewall.restore_failure` and a second restore failure in `retry_failure`. Each record contains the command, table, exit code and an error category. Raw command output stays out of events.
 
+When detaching interception, Proxywatch removes DNS translation before restoring the loopback setting. If a firewall command exits with code 4, cleanup rechecks the remaining rules after delays of 50, 100 and 200 ms. If cleanup still fails, the gateway retains its ownership record. Check `data.firewall.cleanup_failure` for the initial trigger, command, table, exit code and error category. Verify direct access from a LAN client before restarting.
+
 Proxywatch checks policy routing `fwmark` masks and standard marks in `mangle` when choosing a mark and before repairing rules. System tools may not expose the values used by custom extensions.
 
 Read `intercept.checks` for the latest probe time (`checked_at`, Unix seconds), shared `budget_ms` and `consecutive_failures`. Each of `dns` and `http` has `elapsed_ms` and a `result` of `ok`, `failed` or `timeout`. A skipped stage is `null`. Check the timestamp when the local API is unavailable and the CLI uses a saved probe. Transition events include the measurements available at the time.

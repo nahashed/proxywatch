@@ -115,6 +115,7 @@ impl Stack {
                 Family::V6 => FirewallFamily::Ipv6,
             },
             rule,
+            cleanup_failure: None,
             restore_failure: None,
             retry_failure: None,
         }
@@ -183,16 +184,8 @@ impl Stack {
             }
         }
         if let Some(rule) = owner.tls_rule(f)
-            && let Err(err) = run(f.tool(), &format!("-t mangle -C {rule}"), None)
+            && !f.has_tls_rule(&rule)?
         {
-            let msg = err.to_string();
-            ensure!(
-                msg.contains("Bad rule")
-                    || msg.contains("does a matching rule exist")
-                    || msg.contains("No chain/target/match")
-                    || msg.contains("No such file"),
-                "{err}"
-            );
             patch.insert(&rule, Rule::ManagementTls);
         }
         patch.jump(&jumps, &owner.jump(), Rule::LanJump)?;
@@ -261,7 +254,7 @@ impl Installed {
         patch
             .apply(&self.owner, stack.family)
             .map_err(|err| FirewallIssue {
-                restore_failure: err.downcast_ref::<RestoreFailure>().copied(),
+                restore_failure: err.downcast_ref::<FirewallFailure>().copied(),
                 ..stack.issue(first)
             })?;
         if let Some(&rule) = stack

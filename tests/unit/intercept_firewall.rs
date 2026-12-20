@@ -6,23 +6,23 @@ fn restore_diagnostics_only_export_known_fields() {
         (
             "iptables-restore",
             "nat",
-            RestoreCommand::Ipv4,
-            RestoreTable::Nat,
+            FirewallCommand::IptablesRestore,
+            FirewallTable::Nat,
         ),
         (
             "ip6tables-restore",
             "mangle",
-            RestoreCommand::Ipv6,
-            RestoreTable::Mangle,
+            FirewallCommand::Ip6tablesRestore,
+            FirewallTable::Mangle,
         ),
         (
             "iptables-restore",
             "raw",
-            RestoreCommand::Ipv4,
-            RestoreTable::Raw,
+            FirewallCommand::IptablesRestore,
+            FirewallTable::Raw,
         ),
     ] {
-        let failure = restore_failure(
+        let failure = command_failure(
             tool,
             &format!("*{table}\nprivate-input\nCOMMIT\n"),
             Some(4),
@@ -31,12 +31,12 @@ fn restore_diagnostics_only_export_known_fields() {
         .unwrap();
         assert_eq!(failure.command, command);
         assert_eq!(failure.table, expected);
-        assert_eq!(failure.error, RestoreError::XtablesLock);
+        assert_eq!(failure.error, FirewallError::XtablesLock);
         assert_eq!(failure.exit_code, Some(4));
         assert!(!serde_json::to_string(&failure).unwrap().contains("private"));
     }
-    assert!(restore_failure("ip", "*nat", Some(4), "").is_none());
-    assert!(restore_failure("iptables-restore", "*foreign", Some(4), "").is_none());
+    assert!(command_failure("ip", "*nat", Some(4), "").is_none());
+    assert!(command_failure("iptables-restore", "*foreign", Some(4), "").is_none());
 }
 
 const ADDRESS: &str = "2: lan0@if5: <UP>
@@ -249,4 +249,37 @@ fn entware_hook_uses_the_default_volatile_directory() -> Result<()> {
     let name = runtime_name(Path::new("/opt/etc/proxywatch"))?;
     assert!(hook.contains(&format!("runtime=/tmp/{name}\n")));
     Ok(())
+}
+
+#[test]
+fn cleanup_rechecks_busy_rules_and_preserves_the_trigger() {
+    let mut attempts = 0;
+    let error = detach(|| {
+        attempts += 1;
+        let failure = command_failure(
+            "ip6tables",
+            "-t nat -S PREROUTING",
+            Some(if attempts == 1 { 4 } else { 1 }),
+            "private error",
+        )
+        .unwrap();
+        Err(anyhow::Error::msg(failure).context("private context"))
+    })
+    .unwrap_err();
+    assert_eq!(attempts, 2);
+    let issue = cleanup_issue(&error, Reason::Dns).unwrap();
+    assert_eq!(issue.family, FirewallFamily::Ipv6);
+    assert_eq!(issue.rule, FirewallRule::DnsRedirect);
+    let report = serde_json::to_value(issue).unwrap();
+    assert_eq!(
+        report["cleanup_failure"],
+        serde_json::json!({
+            "trigger":"dns", "command":"ip6tables", "operation":"list",
+            "table":"nat", "exit_code":1, "error":"other"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<FirewallIssue>(report).unwrap(),
+        issue
+    );
 }
