@@ -1,0 +1,1 @@
+SELECT IFNULL(MAX(id), 0) FROM events;

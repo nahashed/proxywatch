@@ -214,6 +214,7 @@ macro_rules! text {
     (read_state) => { "Не удалось прочитать состояние Proxywatch" };
     (read_event) => { "Не удалось прочитать событие Proxywatch" };
     (create_database) => { "Не удалось создать файл SQLite" };
+    (save_checkpoint) => { "Не удалось сохранить состояние на накопитель. Рабочая база осталась в памяти." };
     (open_database) => { "Не удалось открыть базу SQLite" };
     (database_version) => { "Неизвестная версия базы SQLite" };
     (parse_file) => { "Не удалось разобрать файл {}" };

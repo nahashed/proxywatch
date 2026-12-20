@@ -784,6 +784,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             &(settings.listen_address, settings.ports(), service_ports),
         )?;
     }
+    let _state_writer = paths.start_state_writer()?;
     let mut state = paths.load_state()?;
     state.active_sessions.clear();
     state.internet = None;

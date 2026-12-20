@@ -1,3 +1,5 @@
+mod flash;
+
 use crate::runtime_text::message;
 use anyhow::{Context, Result, ensure};
 use fs2::FileExt;
@@ -702,7 +704,7 @@ pub struct State {
 
 pub struct Paths {
     directory: PathBuf,
-    flash_writer: Mutex<Option<Connection>>,
+    live: Mutex<Option<flash::Live>>,
 }
 
 const HISTORY_WINDOW: usize = 500;
@@ -747,7 +749,7 @@ impl Paths {
             .context(message!(choose_directory))?;
         Ok(Self {
             directory,
-            flash_writer: Mutex::default(),
+            live: Mutex::default(),
         })
     }
     pub fn ensure_directory(&self) -> Result<()> {
@@ -851,7 +853,7 @@ impl Paths {
             .map_err(|_| anyhow::anyhow!(message!(save_settings)))
     }
     pub fn read_snapshot(&self) -> Result<State> {
-        let path = self.directory.join("state.sqlite3");
+        let path = self.state_path()?;
         if path.try_exists()? {
             let connection =
                 Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -867,7 +869,12 @@ impl Paths {
         Ok(self.read("state.json")?.unwrap_or_default())
     }
     pub fn load_state(&self) -> Result<State> {
-        let mut connection = self.database()?;
+        let path = self.state_path()?;
+        let mut connection = if path == self.directory.join("state.sqlite3") {
+            self.database()?
+        } else {
+            flash::reader(&path)?
+        };
         let transaction = connection.transaction()?;
         let snapshot: String = transaction.query_row(READ_SNAPSHOT, [], |row| row.get(0))?;
         let mut state: State = serde_json::from_str(&snapshot).context(message!(read_state))?;
@@ -888,30 +895,10 @@ impl Paths {
         Ok(state)
     }
     pub fn save_state(&self, state: &mut State) -> Result<()> {
-        if crate::ENTWARE {
-            self.save_to_flash(state)
-        } else {
-            Self::commit_state(&mut self.database()?, state)
+        if let Some(live) = self.live.lock().unwrap().as_mut() {
+            return live.save(state);
         }
-    }
-
-    fn save_to_flash(&self, state: &mut State) -> Result<()> {
-        // Closing the last connection checkpoints the WAL. Keep one writer
-        // across saves so NORMAL syncs at checkpoints instead of every commit.
-        let mut writer = self.flash_writer.lock().unwrap();
-        let connection = match writer.as_mut() {
-            Some(connection) => connection,
-            None => {
-                let connection = self.database()?;
-                let mode: String =
-                    connection
-                        .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-                ensure!(mode == "wal", message!(open_database));
-                connection.pragma_update(None, "synchronous", "NORMAL")?;
-                writer.insert(connection)
-            }
-        };
-        Self::commit_state(connection, state)
+        Self::commit_state(&mut self.database()?, state)
     }
 
     fn commit_state(connection: &mut Connection, state: &mut State) -> Result<()> {
@@ -1092,55 +1079,6 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o077, 0);
-        Ok(())
-    }
-
-    #[test]
-    fn flash_writer_preserves_legacy_state_and_keeps_readers_current() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let paths = Paths::resolve(Some(temp.path().into()))?;
-        let pending = serde_json::json!({"at": 1, "kind": "outage"});
-        paths.write(
-            "state.json",
-            &serde_json::json!({"pending": [pending], "history": [pending]}),
-        )?;
-        let mut state = paths.load_state()?;
-        let db = temp.path().join("state.sqlite3");
-        let wal = temp.path().join("state.sqlite3-wal");
-        state.updated_at = 8;
-        paths.save_to_flash(&mut state)?;
-        assert!(fs::metadata(&wal)?.len() > 0);
-        let changes = || {
-            let lock = paths.flash_writer.lock().unwrap();
-            let writer = lock.as_ref().unwrap();
-            let sync: u32 = writer
-                .pragma_query_value(None, "synchronous", |row| row.get(0))
-                .unwrap();
-            assert_eq!(sync, 1);
-            writer.total_changes()
-        };
-        let initial = changes();
-        paths.save_to_flash(&mut state)?;
-        assert_eq!(changes(), initial);
-        state.history.push(Event {
-            at: 10,
-            kind: "recovery".into(),
-            ..Default::default()
-        });
-        paths.save_to_flash(&mut state)?;
-        assert_eq!(changes(), initial + 1);
-        let reader = Paths::resolve(Some(temp.path().into()))?;
-        assert_eq!(reader.read_snapshot()?.updated_at, 8);
-        assert_eq!(reader.load_state()?.history.len(), 2);
-        assert!(wal.exists());
-        drop(paths);
-        // A clean shutdown checkpoints the state for a single-file backup.
-        let backup = tempfile::tempdir()?;
-        fs::copy(db, backup.path().join("state.sqlite3"))?;
-        let restored = Paths::resolve(Some(backup.path().into()))?.load_state()?;
-        assert_eq!(restored.updated_at, 8);
-        assert_eq!(restored.history.len(), 2);
-        assert_eq!(restored.pending.len(), 1);
         Ok(())
     }
 

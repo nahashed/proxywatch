@@ -214,6 +214,7 @@ macro_rules! text {
     (read_state) => { "Could not read Proxywatch state" };
     (read_event) => { "Could not read a Proxywatch event" };
     (create_database) => { "Could not create the SQLite file" };
+    (save_checkpoint) => { "Could not checkpoint state to persistent storage. Retaining the live database in memory." };
     (open_database) => { "Could not open the SQLite database" };
     (database_version) => { "Unknown SQLite database version" };
     (parse_file) => { "Could not parse {}" };
