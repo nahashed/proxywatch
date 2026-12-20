@@ -7,7 +7,7 @@ use rusqlite::OpenFlags;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -18,7 +18,34 @@ const FINAL_WAIT: Duration = Duration::from_millis(1500);
 const LAST_ID: &str = include_str!("../../data/sql/latest-event-id.sql");
 const MAX_PENDING: i64 = 4096;
 
+// Coalesce refreshes, and never hold the queue lock across USB I/O.
+#[derive(Clone, Default)]
+struct Cache(Arc<Mutex<Option<Arc<[u8]>>>>);
+
+#[cfg(any(test, target_os = "linux"))]
+impl Cache {
+    fn flush(&self, directory: &Path) -> Result<()> {
+        use std::io::Write;
+        let Some(bytes) = self.0.lock().unwrap().clone() else {
+            return Ok(());
+        };
+        Paths::persist_file(directory, "subscription.json", |file| {
+            file.write_all(&bytes)?;
+            Ok(())
+        })?;
+        let mut slot = self.0.lock().unwrap();
+        if slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &bytes))
+        {
+            *slot = None;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Live {
+    cache: Cache,
     path: PathBuf,
     connection: Connection,
     wake: mpsc::SyncSender<()>,
@@ -81,6 +108,9 @@ impl Paths {
         anyhow::ensure!(latest(&connection)? >= last, message!(read_state));
         let mut source = reader(&path)?;
         let (wake, requests) = mpsc::sync_channel(1);
+        let cache = Cache::default();
+        let pending = cache.clone();
+        let directory = self.directory.clone();
         let (done, finished) = mpsc::channel();
         std::thread::Builder::new()
             .name("state-writer".into())
@@ -91,7 +121,8 @@ impl Paths {
                         Err(mpsc::RecvTimeoutError::Disconnected)
                     );
                     let result = checkpoint(&mut source, &mut durable);
-                    if result.is_err() {
+                    let saved = pending.flush(&directory);
+                    if result.is_err() || saved.is_err() {
                         eprintln!("{}", message!(save_checkpoint));
                     }
                     if stopping {
@@ -103,6 +134,7 @@ impl Paths {
                 }
             })?;
         *self.live.lock().unwrap() = Some(Live {
+            cache,
             path,
             connection,
             wake,
@@ -166,6 +198,14 @@ fn copy(source: &mut Connection, destination: &mut Connection, after: i64) -> Re
 }
 
 impl Live {
+    pub(super) fn queue_cache(&self, bytes: Vec<u8>) {
+        *self.cache.0.lock().unwrap() = Some(bytes.into());
+    }
+
+    pub(super) fn cache(&self) -> Option<Arc<[u8]>> {
+        self.cache.0.lock().unwrap().clone()
+    }
+
     pub(super) fn save(&mut self, state: &mut State) -> Result<()> {
         let events = state.history.len() != state.saved_history;
         let tx = self.connection.transaction()?;

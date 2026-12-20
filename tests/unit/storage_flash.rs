@@ -152,3 +152,19 @@ fn periodic_checkpoint_works_while_daemon_is_running() -> Result<()> {
     assert_eq!(latest(&disk)?, 3);
     Ok(())
 }
+
+#[test]
+fn subscription_refresh_is_visible_without_waiting_for_flash() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let paths = Paths::resolve(Some(temp.path().into()))?;
+    let disk = Paths::resolve(Some(temp.path().into()))?;
+    disk.write("subscription.json", &1)?;
+    let writer = paths.start_writer(temp.path().join("live.sqlite3"), Duration::from_secs(300))?;
+    paths.write("subscription.json", &2)?;
+    paths.write("subscription.json", &3)?;
+    assert_eq!(paths.read::<u32>("subscription.json")?, Some(3));
+    assert_eq!(disk.read::<u32>("subscription.json")?, Some(1));
+    drop(writer);
+    assert_eq!(disk.read::<u32>("subscription.json")?, Some(3));
+    Ok(())
+}

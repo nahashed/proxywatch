@@ -941,6 +941,18 @@ impl Paths {
         Ok(connection)
     }
     pub fn read<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        if name == "subscription.json"
+            && let Some(cache) = self
+                .live
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(flash::Live::cache)
+        {
+            return serde_json::from_slice(&cache)
+                .map(Some)
+                .map_err(|_| anyhow::anyhow!(message!(parse_file, name)));
+        }
         match File::open(self.directory.join(name)) {
             Ok(f) => serde_json::from_reader(f)
                 .map(Some)
@@ -950,12 +962,28 @@ impl Paths {
         }
     }
     pub fn write<T: Serialize>(&self, name: &str, data: &T) -> Result<()> {
-        let mut f = NamedTempFile::new_in(&self.directory)?;
-        serde_json::to_writer(f.as_file_mut(), data)?;
+        if name == "subscription.json"
+            && let Some(live) = self.live.lock().unwrap().as_ref()
+        {
+            live.queue_cache(serde_json::to_vec(data)?);
+            return Ok(());
+        }
+        Self::persist_file(&self.directory, name, |file| {
+            serde_json::to_writer(file, data)?;
+            Ok(())
+        })
+    }
+    fn persist_file(
+        directory: &std::path::Path,
+        name: &str,
+        write: impl FnOnce(&mut File) -> Result<()>,
+    ) -> Result<()> {
+        let mut f = NamedTempFile::new_in(directory)?;
+        write(f.as_file_mut())?;
         f.flush()?;
         f.as_file().sync_all()?;
-        f.persist(self.directory.join(name))?;
-        File::open(&self.directory)?.sync_all()?;
+        f.persist(directory.join(name))?;
+        File::open(directory)?.sync_all()?;
         Ok(())
     }
     pub fn lock(&self) -> Result<File> {
