@@ -4,6 +4,8 @@ mod automation;
 mod cli_text;
 mod config;
 mod engine;
+#[cfg(target_os = "linux")]
+mod entware_ram;
 mod geo;
 mod handover;
 mod i18n;

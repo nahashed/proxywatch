@@ -78,6 +78,7 @@ macro_rules! text {
     (invalid_geo_dir) => { "Choose an absolute path to the folder containing the required geoip.dat or geosite.dat file" };
 
     (routing_blocked) => { "Xray could not start. Proxywatch has paused forwarding and will retry at the next check." };
+    (intercept_ram) => { "Could not prepare executables in RAM. Interception is disabled until restart." };
     (xray_control) => { "Could not control Xray over its private socket" };
     (xray_tag_collision) => { "Different nodes have the same Xray tag" };
     (xray_missing_node) => { "The selected node is missing from Xray" };

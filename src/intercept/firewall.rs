@@ -663,7 +663,11 @@ pub(super) fn validate(config: &Intercept) -> Result<()> {
 // Rules only live until reboot. On Entware store their recovery records in
 // RAM, shared by the guard and the supervisor's independent cleanup process.
 // Resolve the installation once, before entering the guard thread.
-fn volatile_directory(root: &Path, directory: &Path, create: bool) -> Result<std::path::PathBuf> {
+pub(crate) fn volatile_directory(
+    root: &Path,
+    directory: &Path,
+    create: bool,
+) -> Result<std::path::PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let canonical = directory.canonicalize()?;
     let path = root.join(runtime_name(&canonical)?);

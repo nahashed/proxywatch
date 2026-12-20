@@ -522,8 +522,11 @@ pub fn cleanup(paths: &Paths) -> Result<()> {
             return Ok(());
         }
         let _lock = paths.lock()?;
-        firewall::reset(paths.directory(), false)
+        let directory = firewall::reset(paths.directory(), false)
             .map_err(|_| anyhow::anyhow!(message!(intercept_cleanup)))?;
+        if crate::ENTWARE {
+            crate::entware_ram::remove_stale(&directory)?;
+        }
     }
     #[cfg(not(target_os = "linux"))]
     let _ = paths;
@@ -532,3 +535,8 @@ pub fn cleanup(paths: &Paths) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub use guard::Guard;
+
+#[cfg(target_os = "linux")]
+pub(crate) use firewall::volatile_directory;
+#[cfg(target_os = "linux")]
+pub(crate) use guard::memory_ok;
