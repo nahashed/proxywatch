@@ -49,6 +49,12 @@ If the feed lacks a suitable engine, the installer checks the official Xray 26.1
 
 Save a subscription and choose your ports in the wizard. Reopen it with `/opt/bin/proxywatch` or `pwch` if the shortcut was free. The default address is `127.0.0.1`. To use the proxy from another device, [select the router’s LAN address and require a username and password](ports.md). Updates preserve settings and SQLite history under `/opt/etc/proxywatch`.
 
+### Memory and checkpoints
+
+When interception is enabled, Proxywatch locks its mapped pages and copies Xray into a private directory under `/tmp`. Use an executable tmpfs with room for the Xray image, live database and running processes. If staging fails, interception stays off. The default guard detaches the rules when available memory falls below 15% of total RAM. Set `intercept.min_available_mib` to override that threshold in MiB.
+
+The service keeps live state and history in memory and checkpoints them in the background every five minutes or after 2,048 events. Shutdown waits up to 1.5 seconds for the final checkpoint. A power loss can discard recent unsaved events. The in-memory history holds up to 4,096 events during extended storage failures.
+
 ## Manage the service
 
 On systems where the firewall rewrites rules, the installer adds `/opt/etc/ndm/netfilter.d/95-proxywatch.sh`. When the system runs this script after changes to `mangle`, `nat` or IPv4 `raw`, an active Proxywatch monitor checks the affected address family and restores missing interception rules. Repeated calls within a second share one check. The script cannot enable interception on its own. Rerun the installer to restore a missing script.

@@ -2,8 +2,10 @@
 
 [Русский](CHANGELOG.ru.md)
 
-## Unreleased
+## [1.12.7](https://github.com/nahashed/proxywatch/releases/tag/v1.12.7)
 
+- On Entware, gateways lock Proxywatch pages and run Xray from RAM. A background writer checkpoints the live state and event history to the drive.
+- Shutdown initiates firewall cleanup even when the monitor is waiting on storage. The default memory threshold is 15% of total RAM.
 - The gateway retries one fast UDP probe failure within the existing deadline. Status now shows where the probe failed and how the DNS relay handled control requests.
 - The gateway retries a firewall restore once on exit code 4 and reports the failing command, table, exit code and error category.
 - On a dual-stack LAN, `intercept.ipv4_only` limits a trial to individual IPv4 hosts in `sources`. IPv6 stays on the normal LAN route.
