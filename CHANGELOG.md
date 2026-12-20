@@ -5,6 +5,8 @@
 ## Unreleased
 
 - The gateway retries one fast UDP probe failure within the existing deadline. Status now shows where the probe failed and how the DNS relay handled control requests.
+- The gateway retries a firewall restore once on exit code 4 and reports the failing command, table, exit code and error category.
+- On a dual-stack LAN, `intercept.ipv4_only` limits a trial to individual IPv4 hosts in `sources`. IPv6 stays on the normal LAN route.
 
 ## [1.12.6](https://github.com/nahashed/proxywatch/releases/tag/v1.12.6)
 
