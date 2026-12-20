@@ -55,7 +55,7 @@ fn alive(pid: u32) -> bool {
 // A live child can still lose a listener. Inspect kernel socket tables
 // without opening a probe connection that would count as client traffic.
 fn listeners(config: &Intercept) -> bool {
-    let ipv6 = super::ipv6();
+    let ipv6 = config.uses_ipv6();
     let dns6 = config.sources.is_empty() || config.sources.iter().any(|s| s.contains(':'));
     ["tcp", "tcp6", "udp", "udp6"].iter().all(|table| {
         if table.ends_with('6') && !ipv6 {

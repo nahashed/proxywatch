@@ -5,6 +5,7 @@ use serde_json::Value;
 fn gateway(scope: Scope, udp: bool) -> Intercept {
     Intercept {
         interface: "lan0".into(),
+        ipv4_only: false,
         sources: vec![],
         scope,
         udp,
@@ -116,6 +117,21 @@ fn selected_recovers_routed_names_and_uses_the_shared_selectors() -> Result<()> 
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn ipv4_only_skips_gateway6_and_fake_ipv6_addresses() -> Result<()> {
+    let settings: Settings = serde_json::from_value(json!({
+        "routing":{"default":"direct","proxy":["full:proxied.test"]},
+        "intercept":{"interface":"lan0","ipv4_only":true,"sources":["192.0.2.9/32"]}
+    }))?;
+    let cfg = config(&settings)?;
+    assert_eq!(cfg["dns"]["queryStrategy"], "UseIPv4");
+    assert_eq!(cfg["fakedns"].as_array().unwrap().len(), 1);
+    assert_eq!(cfg["fakedns"][0]["ipPool"], "198.18.0.0/15");
+    assert_eq!(find(&cfg, "gateway4-tcp")["listen"], "127.0.0.1");
+    assert!(!cfg.to_string().contains("gateway6-"));
     Ok(())
 }
 

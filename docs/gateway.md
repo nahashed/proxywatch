@@ -23,9 +23,11 @@ If a target is still missing, the LAN keeps its normal direct route. `pwch statu
 
 ### Start with one device
 
-Reserve a DHCP address for the test device. Restrict `sources` to its IPv4 address with `/32` and its IPv6 addresses with `/128`. Cover each address family used on the interface. Keep a second device outside the list to verify ordinary connectivity.
+Reserve a DHCP address for the test device. By default, restrict `sources` to its IPv4 address with `/32` and its IPv6 addresses with `/128`. Keep a second device outside the list to verify ordinary connectivity.
 
-Save the example as `gateway.json`. Replace the LAN interface, source addresses and test domains. Include all IPv6 source addresses used by the device, including temporary addresses. Omitting `sources` covers the entire interface. **Merging replaces the listed arrays.** Keep a copy of the original routing rules.
+For an IPv4-only trial on a dual-stack LAN, set `intercept.ipv4_only` to `true` and list one or more individual IPv4 addresses in `sources`, with or without `/32`. This option rejects an empty list, broader subnets and IPv6 addresses. IPv6 traffic and DNS queries sent over IPv6 follow the normal LAN routes, even on the listed devices. In `selected` mode, intercepted DNS queries use only the IPv4 FakeDNS pool.
+
+Save the dual-stack example as `gateway.json`. Replace the LAN interface, source addresses and test domains. Include all IPv6 source addresses used by the device, including temporary addresses. With the default `ipv4_only: false`, omitting `sources` covers the entire interface. **Merging replaces the listed arrays.** Keep a copy of the original routing rules.
 
 ```json
 {

@@ -26,8 +26,8 @@ pub(super) const DNS_ANSWER: &str = "192.0.2.1";
 pub(super) const ORIGIN: &str = "127.0.0.2";
 pub(crate) const CONTROL: &str = "probe-gateway";
 
-fn families() -> impl Iterator<Item = (&'static str, &'static str)> {
-    std::iter::once(("127.0.0.1", "4")).chain(super::ipv6().then_some(("::1", "6")))
+fn families(intercept: &Intercept) -> impl Iterator<Item = (&'static str, &'static str)> {
+    std::iter::once(("127.0.0.1", "4")).chain(intercept.uses_ipv6().then_some(("::1", "6")))
 }
 
 fn transparent(tag: &str, address: &str, port: u16, network: &str) -> Value {
@@ -52,7 +52,7 @@ pub(crate) fn dispatch(
 ) {
     // All data inbounds share the main selectors, including service pins,
     // blackholes and failover overrides. DNS never enters these selectors.
-    for (_, family) in families() {
+    for (_, family) in families(intercept) {
         for (network, _) in data_ports(intercept) {
             tags.push(format!("gateway{family}-{network}"));
         }
@@ -82,7 +82,7 @@ pub(crate) fn dispatch(
 
 pub(crate) fn configure(settings: &Settings, intercept: &Intercept, config: &mut Value) {
     let inbound = config["inbounds"].as_array_mut().unwrap();
-    for (address, family) in families() {
+    for (address, family) in families(intercept) {
         for (network, port) in data_ports(intercept) {
             let tag = format!("gateway{family}-{network}");
             let mut listener = transparent(&tag, address, port, network);
@@ -135,7 +135,7 @@ pub(crate) fn configure(settings: &Settings, intercept: &Intercept, config: &mut
         "hosts":{(format!("full:{DNS_NAME}")): DNS_ANSWER}});
     let capacity = if crate::ENTWARE { 4096 } else { 65535 };
     let mut pools = vec![json!({"ipPool":"198.18.0.0/15","poolSize":capacity})];
-    if super::ipv6() {
+    if intercept.uses_ipv6() {
         pools.push(json!({"ipPool":"fc00::/18","poolSize":capacity}));
     } else {
         config["dns"]["queryStrategy"] = json!("UseIPv4");

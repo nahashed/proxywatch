@@ -94,6 +94,8 @@ pub struct Intercept {
     pub interface: String,
     #[serde(default)]
     pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ipv4_only: bool,
     #[serde(default)]
     pub scope: Scope,
     #[serde(default = "enabled")]
@@ -107,6 +109,22 @@ pub struct Intercept {
 }
 
 impl Intercept {
+    fn valid_sources(&self) -> bool {
+        !self.ipv4_only
+            || (!self.sources.is_empty()
+                && self.sources.iter().all(|source| {
+                    source
+                        .strip_suffix("/32")
+                        .unwrap_or(source)
+                        .parse::<std::net::Ipv4Addr>()
+                        .is_ok()
+                }))
+    }
+
+    fn uses_ipv6(&self) -> bool {
+        !self.ipv4_only && ipv6()
+    }
+
     pub fn validate(&self, settings: &Settings) -> Result<()> {
         ensure!(cfg!(target_os = "linux"), message!(intercept_linux));
         ensure!(self.valid_limits(), message!(intercept_limits));
@@ -117,6 +135,7 @@ impl Intercept {
         );
         ensure!(
             settings.tun.is_none()
+                && self.valid_sources()
                 && !settings.proxy_ports().any(|p| PORTS.contains(&p))
                 && self
                     .dns

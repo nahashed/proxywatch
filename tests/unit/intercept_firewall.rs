@@ -10,6 +10,7 @@ const ADDRESS: &str = "2: lan0@if5: <UP>
 fn config() -> Intercept {
     Intercept {
         interface: "lan0".into(),
+        ipv4_only: false,
         sources: vec!["172.24.2.0/24".into(), "2001:db8:1::/64".into()],
         scope: Scope::Selected,
         udp: true,
@@ -97,6 +98,48 @@ fn source_restrictions_do_not_expand_to_unrelated_networks() -> Result<()> {
     assert!(Lan::read(&cfg, &link_local).is_err());
     cfg.interface = "lan0 -j ACCEPT".into();
     assert!(Lan::read(&cfg, &link_local).is_err());
+    Ok(())
+}
+
+#[test]
+fn ipv4_only_limits_dns_and_data_to_listed_hosts_on_dual_stack_lans() -> Result<()> {
+    let mut cfg = config();
+    cfg.sources = vec![
+        "172.24.2.10".into(),
+        "172.24.2.11/32".into(),
+        "172.24.2.12/32".into(),
+    ];
+    let json = serde_json::to_value(&cfg)?;
+    assert!(json.get("ipv4_only").is_none());
+    let mut cfg: Intercept = serde_json::from_value(json)?;
+    assert!(Lan::read(&cfg, ADDRESS).is_err());
+    cfg.ipv4_only = true;
+    let mut settings = crate::storage::Settings::default();
+    settings.routing.default = crate::routing::DefaultRoute::Direct;
+    cfg.validate(&settings)?;
+    let lan = Lan::read(&cfg, ADDRESS)?;
+    assert!(lan.serves(Family::V4));
+    assert!(!lan.serves(Family::V6));
+    let owner = owner();
+    let plan = owner.plan(Family::V4, &lan, &cfg, &[], [101, 102, 103])?;
+    let dns = owner.dns_plan(Family::V4, &lan);
+    assert_eq!(plan.matches("-j PW_INTERCEPT").count(), 3);
+    assert_eq!(dns.matches("-j DNAT").count(), 6);
+    for id in 10..=12 {
+        let source = format!("-s 172.24.2.{id}/32 ");
+        assert!(plan.contains(&format!("{source}-j PW_INTERCEPT")));
+        assert_eq!(dns.matches(&source).count(), 2);
+    }
+    for sources in [
+        vec![],
+        vec!["0.0.0.0/0"],
+        vec!["172.24.2.0/24"],
+        vec!["172.24.2.10", "2001:db8:1::10"],
+    ] {
+        cfg.sources = sources.into_iter().map(String::from).collect();
+        assert!(cfg.validate(&settings).is_err());
+        assert!(Lan::read(&cfg, ADDRESS).is_err());
+    }
     Ok(())
 }
 

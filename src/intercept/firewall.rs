@@ -142,6 +142,10 @@ struct Lan {
 impl Lan {
     fn read(cfg: &Intercept, addresses: &str) -> Result<Self> {
         interface(&cfg.interface)?;
+        ensure!(
+            cfg.valid_sources(),
+            "IPv4-only interception requires explicit IPv4 hosts"
+        );
         let mut lan = Self::default();
         for source in &cfg.sources {
             lan.sources.insert(net(source)?);
@@ -165,7 +169,7 @@ impl Lan {
                 };
                 if on_lan && key == "inet6" && line.contains("scope global") {
                     ensure!(
-                        lan.serves(Family::V6),
+                        cfg.ipv4_only || lan.serves(Family::V6),
                         "the LAN has IPv6 but no IPv6 source is configured"
                     );
                 }
