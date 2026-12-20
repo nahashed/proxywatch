@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn restore_diagnostics_only_export_known_fields() {
+    for (tool, table, command, expected) in [
+        (
+            "iptables-restore",
+            "nat",
+            RestoreCommand::Ipv4,
+            RestoreTable::Nat,
+        ),
+        (
+            "ip6tables-restore",
+            "mangle",
+            RestoreCommand::Ipv6,
+            RestoreTable::Mangle,
+        ),
+        (
+            "iptables-restore",
+            "raw",
+            RestoreCommand::Ipv4,
+            RestoreTable::Raw,
+        ),
+    ] {
+        let failure = restore_failure(
+            tool,
+            &format!("*{table}\nprivate-input\nCOMMIT\n"),
+            Some(4),
+            "Another app is currently holding the xtables lock: private-output",
+        )
+        .unwrap();
+        assert_eq!(failure.command, command);
+        assert_eq!(failure.table, expected);
+        assert_eq!(failure.error, RestoreError::XtablesLock);
+        assert_eq!(failure.exit_code, Some(4));
+        assert!(!serde_json::to_string(&failure).unwrap().contains("private"));
+    }
+    assert!(restore_failure("ip", "*nat", Some(4), "").is_none());
+    assert!(restore_failure("iptables-restore", "*foreign", Some(4), "").is_none());
+}
+
 const ADDRESS: &str = "2: lan0@if5: <UP>
     inet 172.24.2.1/24 brd 172.24.2.255 scope global lan0
     inet6 2001:db8:1::1/64 scope global

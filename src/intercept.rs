@@ -205,10 +205,48 @@ pub enum FirewallRule {
     Ownership,
 }
 
+// This record is forwarded to webhooks. Never include command input or raw stderr.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RestoreCommand {
+    #[serde(rename = "iptables-restore")]
+    Ipv4,
+    #[serde(rename = "ip6tables-restore")]
+    Ipv6,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RestoreTable {
+    Mangle,
+    Nat,
+    Raw,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreError {
+    XtablesLock,
+    ResourceBusy,
+    PermissionDenied,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RestoreFailure {
+    pub command: RestoreCommand,
+    pub table: RestoreTable,
+    pub exit_code: Option<i32>,
+    pub error: RestoreError,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FirewallIssue {
     pub family: FirewallFamily,
     pub rule: FirewallRule,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_failure: Option<RestoreFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_failure: Option<RestoreFailure>,
 }
 
 impl FirewallIssue {

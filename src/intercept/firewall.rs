@@ -3,7 +3,7 @@
 mod dns;
 mod marks;
 mod repair;
-use super::{Intercept, Scope};
+use super::{Intercept, RestoreCommand, RestoreError, RestoreFailure, RestoreTable, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use ipnet::IpNet;
 pub(super) use repair::Installed;
@@ -81,6 +81,52 @@ impl Family {
     }
 }
 
+impl std::fmt::Display for RestoreFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{:?} restore failed ({:?})",
+            self.table, self.error
+        )
+    }
+}
+
+fn restore_failure(
+    tool: &str,
+    input: &str,
+    exit_code: Option<i32>,
+    stderr: &str,
+) -> Option<RestoreFailure> {
+    let command = match tool {
+        "iptables-restore" => RestoreCommand::Ipv4,
+        "ip6tables-restore" => RestoreCommand::Ipv6,
+        _ => return None,
+    };
+    let table = match input.lines().next()? {
+        "*raw" => RestoreTable::Raw,
+        "*nat" => RestoreTable::Nat,
+        "*mangle" => RestoreTable::Mangle,
+        _ => return None,
+    };
+    let error = if stderr.contains("xtables lock") {
+        RestoreError::XtablesLock
+    } else if stderr.contains("Resource temporarily unavailable")
+        || stderr.contains("resource busy")
+    {
+        RestoreError::ResourceBusy
+    } else if stderr.contains("Permission denied") || stderr.contains("Operation not permitted") {
+        RestoreError::PermissionDenied
+    } else {
+        RestoreError::Other
+    };
+    Some(RestoreFailure {
+        command,
+        table,
+        exit_code,
+        error,
+    })
+}
+
 fn run(tool: &str, args: &str, input: Option<&str>) -> Result<String> {
     let mut child = Command::new(tool)
         .args(args.split_ascii_whitespace())
@@ -106,7 +152,13 @@ fn run(tool: &str, args: &str, input: Option<&str>) -> Result<String> {
         {
             return Ok(String::new());
         }
-        bail!("{tool} {args} failed: {}", message.trim());
+        let error = anyhow::anyhow!("{tool} {args} failed: {}", message.trim());
+        if let Some(failure) =
+            input.and_then(|rules| restore_failure(tool, rules, output.status.code(), &message))
+        {
+            return Err(error.context(failure));
+        }
+        return Err(error);
     }
     write.transpose()?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())

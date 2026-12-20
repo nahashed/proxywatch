@@ -115,6 +115,8 @@ impl Stack {
                 Family::V6 => FirewallFamily::Ipv6,
             },
             rule,
+            restore_failure: None,
+            retry_failure: None,
         }
     }
 
@@ -232,6 +234,47 @@ impl Installed {
         Ok(Self { owner, stacks })
     }
 
+    fn repair_once(
+        &self,
+        dir: &Path,
+        stack: &Stack,
+        missing: &mut Vec<Rule>,
+    ) -> Result<(), FirewallIssue> {
+        // Re-read under the cleanup lock. An earlier transaction may have
+        // succeeded even if a later one failed, so never replay a stale patch.
+        let ownership = stack.issue(Rule::Ownership);
+        let inspection = stack.issue(Rule::Inspection);
+        let _lock = lock(dir).map_err(|_| ownership)?;
+        if load(dir).ok().flatten().as_ref() != Some(&self.owner) {
+            return Err(ownership);
+        }
+        let patch = stack.inspect(&self.owner).map_err(|_| inspection)?;
+        marks::verify(&self.owner).map_err(|_| stack.issue(Rule::MarkConflict))?;
+        let Some(&first) = patch.missing.first() else {
+            return Ok(());
+        };
+        for &rule in &patch.missing {
+            if !missing.contains(&rule) {
+                missing.push(rule);
+            }
+        }
+        patch
+            .apply(&self.owner, stack.family)
+            .map_err(|err| FirewallIssue {
+                restore_failure: err.downcast_ref::<RestoreFailure>().copied(),
+                ..stack.issue(first)
+            })?;
+        if let Some(&rule) = stack
+            .inspect(&self.owner)
+            .map_err(|_| inspection)?
+            .missing
+            .first()
+        {
+            return Err(stack.issue(rule));
+        }
+        Ok(())
+    }
+
     pub(in crate::intercept) fn reconcile(
         &self,
         dir: &Path,
@@ -244,7 +287,6 @@ impl Installed {
             if !reload && !all {
                 continue;
             }
-            let inspection = stack.issue(Rule::Inspection);
             let ownership = stack.issue(Rule::Ownership);
             if load(dir).ok().flatten().as_ref() != Some(&self.owner) {
                 return Err(ownership);
@@ -259,28 +301,27 @@ impl Installed {
                 }
                 continue;
             }
-            // Re-read after acquiring the same lock as shutdown and cleanup.
-            let _lock = lock(dir).map_err(|_| ownership)?;
-            if load(dir).ok().flatten().as_ref() != Some(&self.owner) {
-                return Err(ownership);
+            let mut missing = Vec::new();
+            let mut failure = None;
+            if let Err(issue) = self.repair_once(dir, stack, &mut missing) {
+                let Some(first) = issue.restore_failure.filter(|f| f.exit_code == Some(4)) else {
+                    return Err(issue);
+                };
+                // Back off once for a temporary resource error. Do not hold
+                // the cleanup lock or relax any of the ownership checks.
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                self.repair_once(dir, stack, &mut missing)
+                    .map_err(|retry| FirewallIssue {
+                        restore_failure: Some(first),
+                        retry_failure: retry.restore_failure,
+                        ..retry
+                    })?;
+                failure = Some(first);
             }
-            let patch = stack.inspect(&self.owner).map_err(|_| inspection)?;
-            let Some(&first) = patch.missing.first() else {
-                continue;
-            };
-            marks::verify(&self.owner).map_err(|_| stack.issue(Rule::MarkConflict))?;
-            patch
-                .apply(&self.owner, stack.family)
-                .map_err(|_| stack.issue(first))?;
-            if let Some(&rule) = stack
-                .inspect(&self.owner)
-                .map_err(|_| inspection)?
-                .missing
-                .first()
-            {
-                return Err(stack.issue(rule));
-            }
-            repaired.extend(patch.missing.into_iter().map(|r| stack.issue(r)));
+            repaired.extend(missing.into_iter().map(|rule| FirewallIssue {
+                restore_failure: failure,
+                ..stack.issue(rule)
+            }));
         }
         Ok(repaired)
     }

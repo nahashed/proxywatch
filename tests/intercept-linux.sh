@@ -262,9 +262,21 @@ rules() {
 # resolves to /proc/self/net, so preserve the wrapper PID through exec.
 # Keep real socket tables, Xray, firewall commands and packet forwarding.
 mkdir "$dir/bin" "$dir/net"
-for tool in ip iptables-restore ip6tables-restore uname; do
+for tool in ip ip6tables-restore uname; do
     ln -s "$(command -v "$tool")" "$dir/bin/$tool"
 done
+# Fail one restore during a live repair. The wrapper runs only in the
+# daemon's private PATH. The client and fault injector use the real tools.
+cat >"$dir/bin/iptables-restore" <<SCRIPT
+#!/bin/sh
+if [ -f "$dir/restore-once" ] && [ ! -f "$dir/restore-injected" ]; then
+    : > "$dir/restore-injected"
+    echo 'Another app is currently holding the xtables lock' >&2
+    exit 4
+fi
+exec "$(command -v iptables-restore)" "\$@"
+SCRIPT
+chmod +x "$dir/bin/iptables-restore"
 # Model a legacy router for the module tests. Forward all real operations.
 for tool in iptables ip6tables; do
     cat >"$dir/bin/$tool" <<SCRIPT
@@ -493,6 +505,7 @@ JSON
         gw ip6tables -t mangle -X "$entry"
         gw ip6tables -t mangle -F PW_INTERCEPT
         gw ip6tables -t mangle -X PW_INTERCEPT
+        touch "$dir/restore-once"
         gw iptables -t mangle -D PW_INTERCEPT 1
         for _ in {1..16}; do
             sleep 1
@@ -501,6 +514,8 @@ JSON
         done
         diff -u "$dir/active" "$dir/repaired"
         cmp "$dir/owner" "$dir/config/intercept-owner.json"
+        test -f "$dir/restore-injected"
+        wait_event '"error":"xtables_lock"'
         selected 9.9.9.2 A 9.9.9.2 10.75.0.2
         selected 2606:4700::2 AAAA 2606:4700::2 fd75::2
         wait_event '"kind":"intercept.repaired"'
