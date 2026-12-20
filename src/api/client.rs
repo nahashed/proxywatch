@@ -58,7 +58,7 @@ fn send(paths: &Paths, api: &super::Config, path: &str, body: Option<Value>) -> 
     let (origin, token) = match api.listen.as_deref() {
         None => bail!(text().api_disabled),
         Some("unix") => {
-            builder = builder.unix_socket(paths.directory().join("api.sock"));
+            builder = builder.unix_socket(paths.runtime_directory(false)?.join("api.sock"));
             ("http://localhost".to_owned(), None)
         }
         Some(address) => (

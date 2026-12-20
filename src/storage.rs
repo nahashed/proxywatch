@@ -741,6 +741,21 @@ impl Paths {
         &self.directory
     }
 
+    // Keep control sockets and child records off removable storage. Leave the
+    // daemon lock in the profile so old and new releases exclude each other.
+    pub(crate) fn runtime_directory(&self, create: bool) -> Result<PathBuf> {
+        #[cfg(target_os = "linux")]
+        if crate::ENTWARE {
+            return crate::intercept::volatile_directory(
+                std::path::Path::new("/tmp"),
+                self.directory(),
+                create,
+            );
+        }
+        let _ = create;
+        Ok(self.directory.clone())
+    }
+
     pub fn resolve(directory: Option<PathBuf>) -> Result<Self> {
         let directory = directory
             .or_else(|| crate::ENTWARE.then(|| PathBuf::from(ENTWARE_DATA)))

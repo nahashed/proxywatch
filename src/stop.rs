@@ -53,7 +53,7 @@ pub struct Endpoint {
 impl Endpoint {
     /// Called only by the holder of daemon.lock. A fresh inode isolates each run.
     pub fn listen(paths: &Paths, shutdown: impl FnOnce() + Send + 'static) -> Result<Self> {
-        let path = paths.directory().join(ENDPOINT);
+        let path = paths.runtime_directory(true)?.join(ENDPOINT);
         if fs::symlink_metadata(&path).is_ok_and(|entry| entry.file_type().is_fifo()) {
             fs::remove_file(&path)?;
         }
@@ -144,7 +144,7 @@ pub fn bound_listeners(paths: &Paths) -> Option<BoundListeners> {
     if idle(&lock).ok()? {
         return None;
     }
-    let _live = open_writer(&paths.directory().join(ENDPOINT)).ok()?;
+    let _live = open_writer(&paths.runtime_directory(false).ok()?.join(ENDPOINT)).ok()?;
     let mut bytes = Vec::new();
     lock.take(512).read_to_end(&mut bytes).ok()?;
     // Versions 0.3 and 0.4 included the address but had no mixed port.
@@ -182,7 +182,7 @@ pub fn request(paths: &Paths, explicit_directory: bool) -> Result<&'static str> 
         }
         file => file.context(labels.stop_failed)?,
     };
-    let path = paths.directory().join(ENDPOINT);
+    let path = paths.runtime_directory(false)?.join(ENDPOINT);
     let started = Instant::now();
     let mut pipe = loop {
         if idle(&lock)? {

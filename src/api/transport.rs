@@ -59,7 +59,7 @@ impl Drop for SocketFile {
 
 fn bind_unix(paths: &Paths, rt: &Runtime) -> Result<(UnixListener, SocketFile)> {
     paths.ensure_directory()?;
-    let path = paths.directory().join("api.sock");
+    let path = paths.runtime_directory(true)?.join("api.sock");
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,
         Err(error) if error.kind() == ErrorKind::AddrInUse => {

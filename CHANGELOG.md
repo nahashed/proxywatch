@@ -5,6 +5,7 @@
 ## [1.12.7](https://github.com/nahashed/proxywatch/releases/tag/v1.12.7)
 
 - On Entware, gateways lock Proxywatch pages and run Xray from RAM. A background writer checkpoints the live state and event history to the drive.
+- On Entware the Unix API socket and process control files now live in a private directory under `/tmp`. Update custom socket paths as described in the [Entware guide](docs/entware.md).
 - Shutdown initiates firewall cleanup even when the monitor is waiting on storage. The default memory threshold is 15% of total RAM.
 - The gateway retries one fast UDP probe failure within the existing deadline. Status now shows where the probe failed and how the DNS relay handled control requests.
 - The gateway retries a firewall restore once on exit code 4 and reports the failing command, table, exit code and error category.

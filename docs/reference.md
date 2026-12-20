@@ -108,7 +108,7 @@ The CLI reads the latest saved snapshot even when the daemon is offline. If the 
 
 ## Local HTTP API v1
 
-The default socket is `api.sock` in the settings directory (0600). Set `api.listen` to null to disable it or `127.0.0.1:PORT` for TCP. TCP requires `Authorization: Bearer TOKEN` and an absolute `api.token_file` path to a regular 0600 file. A separate `metrics_listen` on `127.0.0.1:PORT` serves unauthenticated `GET /metrics`. Use distinct ports.
+The default socket is `api.sock` in the settings directory (0600). On [Entware](entware.md), the socket lives in a private per-profile directory under `/tmp`. Set `api.listen` to null to disable it or `127.0.0.1:PORT` for TCP. TCP requires `Authorization: Bearer TOKEN` and an absolute `api.token_file` path to a regular 0600 file. A separate `metrics_listen` on `127.0.0.1:PORT` serves unauthenticated `GET /metrics`. Use distinct ports.
 
 See `deploy/monitoring/` for [Prometheus alerts and a Grafana dashboard](alerts.md) for the `proxywatch` job. The templates identify each target by `instance`. A `node="0"` label on `proxywatch_service_up` means there is no associated node. Read the metric value to determine availability because a direct route can also work.
 

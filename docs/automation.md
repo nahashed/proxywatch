@@ -64,7 +64,7 @@ If the provider returns a message such as “Subscription expired” in place of
 
 ## Local API and events
 
-The `select`, `paths`, `refresh`, `reload` and `events` commands talk to a running monitor. The API defaults to an owner-only `api.sock` with mode `0600` in the settings directory. If the socket is unavailable, the monitor prints a warning and keeps running. The `status --json` command reads SQLite even with the API disabled.
+The `select`, `paths`, `refresh`, `reload` and `events` commands talk to a running monitor. The API defaults to an owner-only `api.sock` with mode `0600` in the settings directory. On [Entware](entware.md), the socket lives in a private per-profile directory under `/tmp`. If the socket is unavailable, the monitor prints a warning and keeps running. The `status --json` command reads SQLite even with the API disabled.
 
 ```sh
 sock="${XDG_CONFIG_HOME:-$HOME/.config}/proxywatch/api.sock"

@@ -22,6 +22,8 @@ if grep -Eq 'INTERP|NEEDED' <<<"$(readelf -l -d "$pw")"; then
 fi
 
 work=$(mktemp -d /tmp/pwmips.XXXXXXXX)
+profile_id=$(printf %s "$work/profile" | sha256sum | cut -c1-32)
+runtime="/tmp/proxywatch-intercept-$profile_id"
 export HOME="$work" GOMAXPROCS=1 GOMEMLIMIT=48MiB
 unset XDG_CONFIG_HOME XRAY_LOCATION_ASSET XRAY_LOCATION_CONFDIR
 declare -A nodes=()
@@ -103,7 +105,7 @@ wait_state() {
     local count=$1 state=$2 end=$((SECONDS+90))
     while (( SECONDS < end )); do
         kill -0 "$monitor" || { echo 'Monitor exited' >&2; return 1; }
-        if [[ -f "$work/profile/api.runtime" ]] &&
+        if [[ -f "$runtime/api.runtime" && -S "$runtime/api.sock" && -p "$runtime/daemon.stop" ]] &&
             cli status --json >"$work/status" 2>/dev/null &&
             jq -e --argjson n "$count" --arg s "$state" \
               '.configured and .nodes_total == 2 and .nodes_available == $n and .status == $s' \
@@ -138,7 +140,11 @@ JSON
 "$MIPS_QEMU" "$pw" --directory "$work/profile" run >"$work/monitor.log" 2>&1 &
 monitor=$!
 wait_state 2 healthy
-[[ -f "$work/child-env-ok" ]]
+[[ -f "$work/child-env-ok" && -f "$runtime/xray.runtime" ]]
+for f in api.runtime api.sock daemon.stop xray.runtime; do
+    [[ ! -e "$work/profile/$f" ]]
+done
+echo 'PASS transient monitor files stay off the profile drive'
 active=$(request "$http")
 case "$active" in
     first) reserve=second ;;
@@ -164,5 +170,8 @@ done
 kill -0 "$monitor"
 cli stop
 wait "$monitor"
+for f in api.runtime api.sock daemon.stop xray.runtime; do
+    [[ ! -e "$runtime/$f" ]]
+done
 monitor=
 echo 'PASS outage blocks both ports while the direct URL remains reachable'

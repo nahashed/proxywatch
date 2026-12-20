@@ -27,17 +27,18 @@ fn identity(metadata: &fs::Metadata) -> (u64, u64) {
 }
 
 pub(super) fn record(paths: &Paths, directory: &Path, pid: u32) -> Result<TempPath> {
+    let runtime = Paths::resolve(Some(paths.runtime_directory(true)?))?;
     let owner = Owner {
         directory: directory.to_owned(),
-        root: identity(&fs::metadata(paths.directory())?),
+        root: identity(&fs::metadata(runtime.directory())?),
         identity: identity(&fs::symlink_metadata(directory)?),
         pid,
         #[cfg(target_os = "macos")]
         started: mac::started(pid, std::process::id())
             .ok_or(std::io::Error::from(std::io::ErrorKind::NotFound))?,
     };
-    paths.write(RECORD, &owner)?;
-    Ok(TempPath::try_from_path(paths.directory().join(RECORD))?)
+    runtime.write(RECORD, &owner)?;
+    Ok(TempPath::try_from_path(runtime.directory().join(RECORD))?)
 }
 
 fn private(metadata: &fs::Metadata) -> bool {
@@ -53,6 +54,15 @@ pub(super) fn socket_directory_name(dir: &Path) -> bool {
 }
 
 pub(crate) fn recover(paths: &Paths) -> Result<()> {
+    let runtime = paths.runtime_directory(false)?;
+    if runtime != paths.directory() {
+        recover_in(&Paths::resolve(Some(runtime))?)?;
+    }
+    // Older monitors kept both the socket and its ownership record on disk.
+    recover_in(paths)
+}
+
+fn recover_in(paths: &Paths) -> Result<()> {
     let record = paths.directory().join(RECORD);
     if !fs::symlink_metadata(&record).is_ok_and(|m| m.is_file() && private(&m) && m.len() < 4096) {
         return Ok(());

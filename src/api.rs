@@ -57,10 +57,11 @@ impl Config {
     // The running endpoint can differ from the settings that reload must
     // validate. Record only the address and token file path, never the token.
     fn publish(&self, paths: &Paths) -> Result<(File, tempfile::TempPath)> {
-        let file = tempfile::NamedTempFile::new_in(paths.directory())?;
+        let runtime = paths.runtime_directory(true)?;
+        let file = tempfile::NamedTempFile::new_in(&runtime)?;
         fs2::FileExt::try_lock_exclusive(file.as_file())?;
         serde_json::to_writer(file.as_file(), self)?;
-        let path = paths.directory().join(RECORD);
+        let path = runtime.join(RECORD);
         let file = file.persist(&path)?;
         Ok((file, tempfile::TempPath::try_from_path(path)?))
     }
@@ -71,7 +72,7 @@ impl Config {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-            .open(paths.directory().join(RECORD))?;
+            .open(paths.runtime_directory(false)?.join(RECORD))?;
         let meta = file.metadata()?;
         // SAFETY: geteuid takes no arguments and has no preconditions.
         let uid = unsafe { nix::libc::geteuid() };

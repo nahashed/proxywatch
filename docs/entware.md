@@ -53,6 +53,8 @@ Save a subscription and choose your ports in the wizard. Reopen it with `/opt/bi
 
 When interception is enabled, Proxywatch locks its mapped pages and copies Xray into a private directory under `/tmp`. Use an executable tmpfs with room for the Xray image, live database and running processes. If staging fails, interception stays off. The default guard detaches the rules when available memory falls below 15% of total RAM. Set `intercept.min_available_mib` to override that threshold in MiB.
 
+On Entware, control files and sockets live in RAM. With the default profile the API socket is `/tmp/proxywatch-intercept-ba1f94a08aa4c4c51196b2d1d066db1f/api.sock`. For a custom profile, replace the ID with the first 32 hex characters of the SHA-256 digest of its canonical directory path without a trailing newline. Proxywatch commands find the socket automatically.
+
 The service keeps live state, refreshed subscription data and history in memory and checkpoints them in the background every five minutes or after 2,048 events. Shutdown waits up to 1.5 seconds for the final checkpoint. A power loss can discard recent unsaved events. The in-memory history holds up to 4,096 events during extended storage failures.
 
 ## Manage the service

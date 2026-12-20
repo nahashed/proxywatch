@@ -52,7 +52,7 @@ impl Api {
         builder
             .prefix("pw")
             .permissions(Permissions::from_mode(0o700));
-        let root = paths.directory().canonicalize()?;
+        let root = paths.runtime_directory(true)?.canonicalize()?;
         let directory = if socket_path(&root.join("pwXXXXXX")).is_some() {
             builder.tempdir_in(root)?
         } else {
