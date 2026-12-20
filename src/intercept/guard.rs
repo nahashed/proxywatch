@@ -36,19 +36,27 @@ pub struct Guard {
     worker: Option<thread::JoinHandle<Result<()>>>,
 }
 
-fn memory_ok(min: Option<u64>) -> bool {
-    let Some(min) = min else { return true };
-    fs::read_to_string("/proc/meminfo").is_ok_and(|s| {
-        s.lines()
-            .find_map(|line| {
-                line.strip_prefix("MemAvailable:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse::<u64>()
-                    .ok()
-            })
-            .is_some_and(|kib| kib / 1024 >= min)
-    })
+pub(crate) fn memory_ok(min_mib: Option<u64>, reserve_kib: u64) -> bool {
+    fs::read_to_string("/proc/meminfo").is_ok_and(|info| has_headroom(&info, min_mib, reserve_kib))
+}
+
+fn has_headroom(info: &str, min_mib: Option<u64>, reserve_kib: u64) -> bool {
+    let kib = |name: &str| {
+        info.lines()
+            .find_map(|line| line.strip_prefix(name))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+    };
+    let Some(available) = kib("MemAvailable:").and_then(|n| n.checked_sub(reserve_kib)) else {
+        return false;
+    };
+    match min_mib {
+        Some(min) => available / 1024 >= min,
+        None => kib("MemTotal:")
+            .is_some_and(|total| total > 0 && available >= total.saturating_mul(15).div_ceil(100)),
+    }
 }
 
 fn alive(pid: u32) -> bool {
@@ -337,7 +345,7 @@ impl Health {
             self.probe = None;
             return self.suspend(dir, Reason::Xray);
         }
-        if !memory_ok(cfg.min_available_mib) {
+        if !memory_ok(cfg.min_available_mib, 0) {
             self.probe = None;
             return self.suspend(dir, Reason::Memory);
         }
@@ -404,3 +412,7 @@ impl Health {
         Status::Suspended { reason }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/intercept_guard.rs"]
+mod tests;

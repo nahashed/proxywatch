@@ -47,7 +47,7 @@ Save the dual-stack example as `gateway.json`. Replace the LAN interface, source
 }
 ```
 
-With `dns: null`, ordinary lookups use the gateway's resolver. To choose another upstream, supply its IP address without a port. Set `udp` to `false` to leave UDP data traffic alone. In `selected`, DNS still uses TCP and UDP. Set `min_available_mib` to a positive memory threshold in MiB to suspend interception when available memory runs low. The default `null` leaves the memory check off.
+With `dns: null`, ordinary lookups use the gateway's resolver. To choose another upstream, supply its IP address without a port. Set `udp` to `false` to leave UDP data traffic alone. In `selected`, DNS still uses TCP and UDP. Set `min_available_mib` to a positive memory threshold in MiB to suspend interception when available memory runs low. With the default `null`, the gateway suspends interception when `MemAvailable` falls below 15% of `MemTotal`.
 
 The `selected` mode requires the `nat` table. For IPv4, Proxywatch blocks spoofed loopback traffic in `raw`, enables `route_localnet` on the LAN interface only and translates DNS destinations to `127.0.0.1:39153`. Cleanup restores the original setting. IPv6 redirects DNS to a listener bound to the LAN interface. Proxywatch forwards UDP questions to Xray over short TCP connections. On legacy iptables, Proxywatch loads `iptable_raw` if needed and verifies the table before changing `route_localnet`.
 
