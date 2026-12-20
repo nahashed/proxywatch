@@ -722,6 +722,9 @@ fn reset_freezes(state: &mut State, previous: &[Node], nodes: &[Node]) {
 pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()> {
     crate::relay::prepare_activation()?;
     let lock = paths.lock()?;
+    // Drop the writer last, while still holding the daemon lock. Unlinking the
+    // API socket or stop FIFO during a flash sync can block past FINAL_WAIT.
+    let _state_writer;
     crate::single::recover(paths).context(message!(xray_control))?;
     lock.set_len(0)?;
     let mut settings = match settings_from {
@@ -784,7 +787,7 @@ pub fn run(paths: &Paths, settings_from: Option<&std::path::Path>) -> Result<()>
             &(settings.listen_address, settings.ports(), service_ports),
         )?;
     }
-    let _state_writer = paths.start_state_writer()?;
+    _state_writer = paths.start_state_writer()?;
     let mut state = paths.load_state()?;
     state.active_sessions.clear();
     state.internet = None;
