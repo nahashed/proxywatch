@@ -33,6 +33,7 @@ mod decisions {
     use tokio::time::sleep;
 
     const HEALTHY: Duration = Duration::from_millis(10);
+    const STEP: Duration = Duration::from_millis(10);
 
     #[derive(Clone, Copy, PartialEq)]
     enum Round {
@@ -44,8 +45,8 @@ mod decisions {
 
     // An engine that answers on a paused clock. A scripted round takes
     // precedence. After `hang_at` every round runs into its deadline.
-    #[derive(Default)]
     struct Lab {
+        healthy: Duration,
         script: VecDeque<Round>,
         hang_at: Option<Instant>,
         stopped: bool,
@@ -53,6 +54,21 @@ mod decisions {
         installs: u32,
         budgets: Vec<Duration>,
         detached: Vec<(Instant, Reason)>,
+    }
+
+    impl Lab {
+        fn answering_within(healthy: Duration) -> Self {
+            Self {
+                healthy,
+                script: VecDeque::new(),
+                hang_at: None,
+                stopped: false,
+                rules: false,
+                installs: 0,
+                budgets: Vec::new(),
+                detached: Vec::new(),
+            }
+        }
     }
 
     impl Host for Lab {
@@ -111,7 +127,7 @@ mod decisions {
                 None => Round::Healthy,
             };
             let (result, elapsed) = match round {
-                Round::Healthy => (Outcome::Ok, HEALTHY),
+                Round::Healthy => (Outcome::Ok, self.healthy),
                 Round::Slow | Round::SlowThenStopped => (Outcome::Timeout, budget),
             };
             sleep(elapsed).await;
@@ -153,6 +169,10 @@ mod decisions {
         }
 
         async fn active(options: ProbeOptions) -> Self {
+            Self::answering_within(HEALTHY, options).await
+        }
+
+        async fn answering_within(healthy: Duration, options: ProbeOptions) -> Self {
             let target = Target {
                 pid: 1,
                 proxy: Some((
@@ -165,7 +185,7 @@ mod decisions {
             };
             let (sender, current) = watch::channel(target.clone());
             let mut gateway = Self {
-                health: Health::new(Lab::default(), options),
+                health: Health::new(Lab::answering_within(healthy), options),
                 status: Status::Disabled,
                 target,
                 current,
@@ -283,15 +303,14 @@ mod decisions {
         assert_eq!(gateway.health.checks.unwrap().consecutive_failures, 1);
     }
 
-    const STEP: Duration = Duration::from_millis(10);
-
     // How long a hung but running engine keeps the rules, for every moment
-    // of the cycle at which it can hang.
-    async fn removal_delays(options: ProbeOptions) -> (Duration, Duration) {
+    // of the cycle at which it can hang. A hang counts from the start of a
+    // round, so a round already in flight is the unfavourable case.
+    async fn removal_delays(healthy: Duration, options: ProbeOptions) -> (Duration, Duration) {
         let mut shortest = Duration::MAX;
         let mut longest = Duration::ZERO;
         for step in 0..=400 {
-            let mut gateway = Gateway::active(options).await;
+            let mut gateway = Gateway::answering_within(healthy, options).await;
             let hang_at = Instant::now() + step * STEP;
             gateway.health.host.hang_at = Some(hang_at);
             gateway.until_suspended().await;
@@ -304,28 +323,41 @@ mod decisions {
 
     #[tokio::test(start_paused = true)]
     async fn a_hung_engine_is_detached_within_a_bounded_time() {
-        let options = ProbeOptions::default();
-        let rest = TICK + HEALTHY;
-        let round = Duration::from_millis(options.budget_ms);
-        let confirm = Duration::from_millis(options.confirm_ms);
-        // A round starts on the first tick after the interval. In this lab
-        // that is one healthy round plus three ticks after the previous start.
-        let period = HEALTHY + 3 * TICK;
-        assert!(period < Duration::from_millis(options.interval_ms) + rest);
-
-        let (shortest, longest) = removal_delays(options).await;
-        println!("confirmed removal: {shortest:?} to {longest:?}");
-        // Worst when the engine hangs just after a round has started.
-        assert_eq!(shortest, round + confirm);
-        assert_eq!(longest, period + round + confirm - STEP);
-
+        let confirmed = ProbeOptions::default();
         let unconfirmed = ProbeOptions {
             confirm_ms: 0,
-            ..options
+            ..confirmed
         };
-        let (shortest, longest) = removal_delays(unconfirmed).await;
-        println!("unconfirmed removal: {shortest:?} to {longest:?}");
-        assert_eq!(shortest, round);
-        assert_eq!(longest, period + round - STEP);
+        let interval = Duration::from_millis(confirmed.interval_ms);
+        let round = Duration::from_millis(confirmed.budget_ms);
+        let confirm = Duration::from_millis(confirmed.confirm_ms);
+        // The interval counts from the start of a round, while the rest of
+        // one tick begins when the round ends. A healthy round that takes
+        // most of a second therefore stretches the cycle by most of a tick.
+        for (healthy, period) in [
+            (10, 3010),
+            (500, 3500),
+            (900, 3900),
+            (990, 3990),
+            (1010, 3010),
+            (1490, 3490),
+        ] {
+            let healthy = Duration::from_millis(healthy);
+            let period = Duration::from_millis(period);
+            assert!(period >= interval && period < interval + TICK);
+
+            // Worst when the engine hangs just after a round has started.
+            let (shortest, longest) = removal_delays(healthy, confirmed).await;
+            println!("healthy {healthy:?}, confirmed removal: {shortest:?} to {longest:?}");
+            assert_eq!(shortest, round + confirm);
+            assert_eq!(longest, period + round + confirm - STEP);
+            assert!(longest < interval + TICK + round + confirm);
+
+            let (shortest, longest) = removal_delays(healthy, unconfirmed).await;
+            println!("healthy {healthy:?}, unconfirmed removal: {shortest:?} to {longest:?}");
+            assert_eq!(shortest, round);
+            assert_eq!(longest, period + round - STEP);
+            assert!(longest < interval + TICK + round);
+        }
     }
 }
