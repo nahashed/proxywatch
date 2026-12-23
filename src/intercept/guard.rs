@@ -25,7 +25,7 @@ use tokio::{
     time::Instant,
 };
 
-// The guard reviews the process and memory at least once per tick.
+// The longest rest between two reviews. A round in progress adds to it.
 const TICK: Duration = Duration::from_secs(1);
 
 #[derive(Default, Clone)]
@@ -491,7 +491,8 @@ impl<H: Host> Health<H> {
         current: &watch::Receiver<Target>,
         status: Status,
     ) -> Status {
-        // PID and memory checks remain independent of Xray request latency.
+        // PID and memory come first, whatever a probe would say. They are
+        // not rechecked while a round is in progress.
         let verify = self
             .firewall
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(10));
