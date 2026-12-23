@@ -7,7 +7,11 @@ mod guard;
 #[cfg(target_os = "linux")]
 mod probe;
 #[cfg(target_os = "linux")]
+mod resources;
+#[cfg(target_os = "linux")]
 mod tproxy;
+#[cfg(target_os = "linux")]
+mod window;
 pub(crate) mod xray;
 
 use crate::{
@@ -410,6 +414,50 @@ pub struct RelayStats {
     pub(crate) traffic: RelayTraffic,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Spread {
+    p50: u64,
+    p95: u64,
+    max: u64,
+}
+
+// Stage durations over the most recent rounds, including failed ones.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+struct Window {
+    rounds: u32,
+    failed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dns: Option<Spread>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dns_tcp: Option<Spread>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    http: Option<Spread>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct ResourceChange {
+    elapsed_ms: u64,
+    xray_cpu_ticks: u64,
+    conntrack_insert_failed: u64,
+    conntrack_drop: u64,
+}
+
+// Cumulative host counters sampled after a round. `change` covers the time
+// since the previous sample, so it includes the round it is attached to.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+struct Resources {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    available_kib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xray_cpu_ticks: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conntrack_insert_failed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conntrack_drop: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    change: Option<ResourceChange>,
+}
+
 // The latest failed round that the immediate second round did not confirm.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Unconfirmed {
@@ -420,6 +468,8 @@ struct Unconfirmed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dns_tcp: Option<Measurement>,
     http: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resources: Option<Resources>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -437,6 +487,10 @@ pub struct Checks {
     http: Option<Measurement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unconfirmed: Option<Unconfirmed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<Window>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resources: Option<Resources>,
 }
 
 impl Checks {

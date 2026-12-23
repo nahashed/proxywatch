@@ -229,6 +229,8 @@ impl Checks {
             http,
             consecutive_failures: 0,
             unconfirmed: previous.and_then(|p| p.unconfirmed),
+            window: None,
+            resources: None,
         };
         if checks.failure().is_some() {
             checks.consecutive_failures =
@@ -253,6 +255,7 @@ impl Checks {
                 dns: failed.dns,
                 dns_tcp: failed.dns_tcp,
                 http: failed.http,
+                resources: failed.resources,
             });
         }
         self

@@ -332,7 +332,8 @@ fn stages(result: Outcome, previous: Option<Checks>) -> Checks {
 
 #[test]
 fn an_overruled_failure_keeps_its_measurements_and_a_running_count() {
-    let failed = stages(Outcome::Timeout, None);
+    let mut failed = stages(Outcome::Timeout, None);
+    failed.resources = Some(Default::default());
     assert_eq!(failed.consecutive_failures, 1);
     let recovered = stages(Outcome::Ok, Some(failed)).overruling(failed);
     assert_eq!(recovered.failure(), None);
@@ -341,6 +342,7 @@ fn an_overruled_failure_keeps_its_measurements_and_a_running_count() {
     assert_eq!((record.count, record.reason), (1, Reason::Dns));
     assert_eq!(record.at, failed.checked_at);
     assert_eq!(record.http.unwrap().result, Outcome::Timeout);
+    assert!(record.resources.is_some());
 
     // Later rounds carry the record, and a second episode adds to the count.
     let later = stages(Outcome::Ok, Some(recovered));

@@ -93,6 +93,10 @@ mod decisions {
 
         fn retarget(&mut self) {}
 
+        fn resources(&self, _: u32) -> Resources {
+            Resources::default()
+        }
+
         async fn probe(
             &mut self,
             _: &probe::Endpoint,
@@ -203,6 +207,10 @@ mod decisions {
         let record = checks.unconfirmed.unwrap();
         assert_eq!((record.count, record.reason), (1, Reason::Dns));
         assert_eq!(record.http.unwrap().elapsed_ms, 1500);
+        let window = checks.window.unwrap();
+        assert_eq!(window.failed, 1);
+        assert_eq!(window.http.unwrap().max, 1500);
+        assert!(checks.resources.unwrap().change.is_some());
     }
 
     #[tokio::test(start_paused = true)]

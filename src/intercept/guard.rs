@@ -1,6 +1,6 @@
 use super::{
-    Checks, FirewallIssue, Intercept, PORTS, ProbeOptions, Reason, Scope, Status, firewall, probe,
-    tproxy, xray,
+    Checks, FirewallIssue, Intercept, PORTS, ProbeOptions, Reason, Resources, Scope, Status,
+    firewall, probe, resources, tproxy, window, xray,
 };
 use crate::{
     runtime_text::message,
@@ -324,6 +324,7 @@ trait Host {
     fn detach(&mut self, trigger: Reason) -> Result<(), Option<FirewallIssue>>;
     fn forget(&mut self);
     fn retarget(&mut self);
+    fn resources(&self, pid: u32) -> Resources;
     async fn probe(
         &mut self,
         proxy: &probe::Endpoint,
@@ -379,6 +380,10 @@ impl Host for System {
         self.module = tproxy::Loader::default();
     }
 
+    fn resources(&self, pid: u32) -> Resources {
+        resources::sample(pid)
+    }
+
     async fn probe(
         &mut self,
         proxy: &probe::Endpoint,
@@ -398,6 +403,8 @@ struct Health<H> {
     probe: Option<Instant>,
     recovering: bool,
     checks: Option<Checks>,
+    recent: window::Recent,
+    sampled: Option<(Instant, Resources)>,
 }
 
 impl<H: Host> Health<H> {
@@ -411,6 +418,8 @@ impl<H: Host> Health<H> {
             probe: None,
             recovering: false,
             checks: None,
+            recent: window::Recent::default(),
+            sampled: None,
         }
     }
 
@@ -424,6 +433,8 @@ impl<H: Host> Health<H> {
         self.probe = None;
         self.recovering = false;
         self.checks = None;
+        self.recent = window::Recent::default();
+        self.sampled = None;
     }
 
     fn reconcile(&mut self, all: bool) -> Result<(), Status> {
@@ -440,6 +451,25 @@ impl<H: Host> Health<H> {
                 Err(self.suspend(Reason::Firewall))
             }
         }
+    }
+
+    async fn round(
+        &mut self,
+        proxy: &probe::Endpoint,
+        pid: u32,
+        previous: Option<Checks>,
+        budget: Duration,
+    ) -> Checks {
+        let mut checks = self.host.probe(proxy, previous, budget).await;
+        let now = Instant::now();
+        let mut sample = self.host.resources(pid);
+        if let Some((at, before)) = self.sampled {
+            sample = sample.since(before, now.duration_since(at));
+        }
+        self.sampled = Some((now, sample));
+        checks.resources = Some(sample);
+        checks.window = Some(self.recent.record(&checks));
+        checks
     }
 
     async fn check(
@@ -480,7 +510,7 @@ impl<H: Host> Health<H> {
                 return self.suspend(Reason::TproxyUnavailable);
             }
             let budget = Duration::from_millis(self.options.budget_ms);
-            let mut checks = self.host.probe(proxy, self.checks, budget).await;
+            let mut checks = self.round(proxy, target.pid, self.checks, budget).await;
             // One slow round on a loaded host is not an outage. Removing the
             // rules breaks every open connection to a selected destination, so
             // ask once more before doing it. A stopped or dead process needs no
@@ -495,8 +525,7 @@ impl<H: Host> Health<H> {
                 let failed = checks;
                 let confirm = Duration::from_millis(self.options.confirm_ms);
                 checks = self
-                    .host
-                    .probe(proxy, Some(failed), confirm)
+                    .round(proxy, target.pid, Some(failed), confirm)
                     .await
                     .overruling(failed);
             }
