@@ -25,7 +25,7 @@ use tokio::{
     time::Instant,
 };
 
-// The guard reviews the process, memory and timers once per tick.
+// The guard reviews the process and memory at least once per tick.
 const TICK: Duration = Duration::from_secs(1);
 
 #[derive(Default, Clone)]
@@ -213,6 +213,7 @@ impl Guard {
                             }
                             let _ = wake.try_send(());
                         }
+                        let rest = health.rest();
                         tokio::select! {
                             biased;
                             _ = stop.notified() => break,
@@ -223,7 +224,7 @@ impl Guard {
                                 health.retarget();
                                 endpoint = current.borrow_and_update().clone();
                             }
-                            _ = tokio::time::sleep(TICK) => {}
+                            _ = tokio::time::sleep(rest) => {}
                         }
                     }
                     firewall::cleanup(&dir)?;
@@ -435,6 +436,18 @@ impl<H: Host> Health<H> {
         self.checks = None;
         self.recent = window::Recent::default();
         self.sampled = None;
+    }
+
+    // The interval counts from the start of a round. Resting a whole tick
+    // after every review would start the next round up to a tick late, so
+    // wake when it is due. With no round to wait for, or one already overdue,
+    // rest a full tick: a missed round is never made up by a burst.
+    fn rest(&self) -> Duration {
+        let interval = Duration::from_millis(self.options.interval_ms);
+        match self.probe.map(|at| interval.saturating_sub(at.elapsed())) {
+            Some(remaining) if !remaining.is_zero() => remaining.min(TICK),
+            _ => TICK,
+        }
     }
 
     fn reconcile(&mut self, all: bool) -> Result<(), Status> {

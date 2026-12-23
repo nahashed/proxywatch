@@ -155,7 +155,7 @@ mod decisions {
     }
 
     impl Gateway {
-        // Follows the worker loop: one review, then one tick of rest.
+        // Follows the worker loop: one review, then the rest it asks for.
         async fn tick(&mut self) -> Status {
             self.status = self
                 .health
@@ -164,7 +164,7 @@ mod decisions {
             if self.status != Status::Active {
                 self.health.host.forget();
             }
-            sleep(TICK).await;
+            sleep(self.health.rest()).await;
             self.status
         }
 
@@ -245,10 +245,11 @@ mod decisions {
         assert_eq!(gateway.until_suspended().await, Reason::Dns);
         let (removed_at, trigger) = gateway.health.host.detached[0];
         assert_eq!(trigger, Reason::Dns);
-        // The first round started two ticks after the opening one.
+        // The next round is due one interval after the opening one began,
+        // which was a healthy round and one tick before `started`.
         assert_eq!(
             removed_at.duration_since(started),
-            2 * TICK + Duration::from_millis(1500 + 1000)
+            Duration::from_millis(3000 + 1500 + 1000) - (HEALTHY + TICK)
         );
         let checks = gateway.health.checks.unwrap();
         assert_eq!(checks.consecutive_failures, 2);
@@ -303,6 +304,94 @@ mod decisions {
         assert_eq!(gateway.health.checks.unwrap().consecutive_failures, 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_process_stopped_during_confirmation_gets_no_third_round() {
+        let mut gateway = Gateway::active(ProbeOptions::default()).await;
+        gateway
+            .health
+            .host
+            .script
+            .extend([Round::Slow, Round::SlowThenStopped]);
+        gateway.until_suspended().await;
+        let lab = &gateway.health.host;
+        let millis: Vec<_> = lab.budgets.iter().map(Duration::as_millis).collect();
+        assert_eq!(millis, [1500, 1500, 1000]);
+        assert_eq!(lab.detached.len(), 1);
+        for _ in 0..5 {
+            assert_eq!(
+                gateway.tick().await,
+                Status::Suspended {
+                    reason: Reason::Xray
+                }
+            );
+        }
+        assert_eq!(gateway.health.host.budgets.len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rest_ends_when_the_next_round_is_due_and_is_never_empty() {
+        let options = ProbeOptions::default();
+        let interval = Duration::from_millis(options.interval_ms);
+        let health = Health::new(Lab::answering_within(HEALTHY), options);
+        assert_eq!(health.rest(), TICK);
+
+        // A healthy round of 900 ms no longer delays the next one.
+        let slow = Duration::from_millis(900);
+        let mut gateway = Gateway::answering_within(slow, options).await;
+        let opened = Instant::now() - (slow + TICK);
+        assert_eq!(gateway.health.rest(), TICK);
+        gateway.tick().await;
+        assert_eq!(gateway.health.rest(), Duration::from_millis(100));
+        gateway.tick().await;
+        assert_eq!(Instant::now().duration_since(opened), interval);
+        assert_eq!(gateway.health.host.budgets.len(), 1);
+        gateway.tick().await;
+        assert_eq!(gateway.health.host.budgets.len(), 2);
+
+        // A round that is due but cannot run must not turn the rest into a spin.
+        gateway.target.proxy = None;
+        for _ in 0..5 {
+            let before = Instant::now();
+            gateway.tick().await;
+            assert!(Instant::now().duration_since(before) > Duration::ZERO);
+        }
+        assert_eq!(gateway.health.rest(), TICK);
+        assert_eq!(gateway.health.host.budgets.len(), 2);
+
+        // Neither must a stopped process, which clears the timer.
+        let mut gateway = Gateway::active(options).await;
+        gateway.health.host.stopped = true;
+        for _ in 0..5 {
+            gateway.tick().await;
+            assert_eq!(gateway.health.rest(), TICK);
+        }
+        assert_eq!(gateway.health.host.budgets.len(), 1);
+
+        // A new process starts its first round on the next review.
+        let mut gateway = Gateway::active(options).await;
+        gateway.health.retarget();
+        assert_eq!(gateway.health.rest(), TICK);
+        gateway.tick().await;
+        assert_eq!(gateway.health.host.budgets.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interval_shorter_than_a_round_does_not_cause_catch_up_rounds() {
+        let options = ProbeOptions {
+            interval_ms: 1000,
+            ..Default::default()
+        };
+        let slow = Duration::from_millis(1200);
+        let mut gateway = Gateway::answering_within(slow, options).await;
+        let started = Instant::now();
+        for _ in 0..10 {
+            assert_eq!(gateway.tick().await, Status::Active);
+        }
+        // Every round is overdue when it ends, so each is followed by one tick.
+        assert_eq!(Instant::now().duration_since(started), 10 * (slow + TICK));
+        assert_eq!(gateway.health.host.budgets.len(), 11);
+    }
+
     // How long a hung but running engine keeps the rules, for every moment
     // of the cycle at which it can hang. A hang counts from the start of a
     // round, so a round already in flight is the unfavourable case.
@@ -323,41 +412,25 @@ mod decisions {
 
     #[tokio::test(start_paused = true)]
     async fn a_hung_engine_is_detached_within_a_bounded_time() {
-        let confirmed = ProbeOptions::default();
-        let unconfirmed = ProbeOptions {
-            confirm_ms: 0,
-            ..confirmed
-        };
-        let interval = Duration::from_millis(confirmed.interval_ms);
-        let round = Duration::from_millis(confirmed.budget_ms);
-        let confirm = Duration::from_millis(confirmed.confirm_ms);
-        // The interval counts from the start of a round, while the rest of
-        // one tick begins when the round ends. A healthy round that takes
-        // most of a second therefore stretches the cycle by most of a tick.
-        for (healthy, period) in [
-            (10, 3010),
-            (500, 3500),
-            (900, 3900),
-            (990, 3990),
-            (1010, 3010),
-            (1490, 3490),
-        ] {
+        let defaults = ProbeOptions::default();
+        let interval = Duration::from_millis(defaults.interval_ms);
+        let round = Duration::from_millis(defaults.budget_ms);
+        // Rounds start one interval apart however long a healthy one takes,
+        // so the bound no longer depends on the load.
+        for healthy in [10, 500, 900, 990, 1000, 1010, 1490] {
             let healthy = Duration::from_millis(healthy);
-            let period = Duration::from_millis(period);
-            assert!(period >= interval && period < interval + TICK);
-
-            // Worst when the engine hangs just after a round has started.
-            let (shortest, longest) = removal_delays(healthy, confirmed).await;
-            println!("healthy {healthy:?}, confirmed removal: {shortest:?} to {longest:?}");
-            assert_eq!(shortest, round + confirm);
-            assert_eq!(longest, period + round + confirm - STEP);
-            assert!(longest < interval + TICK + round + confirm);
-
-            let (shortest, longest) = removal_delays(healthy, unconfirmed).await;
-            println!("healthy {healthy:?}, unconfirmed removal: {shortest:?} to {longest:?}");
-            assert_eq!(shortest, round);
-            assert_eq!(longest, period + round - STEP);
-            assert!(longest < interval + TICK + round);
+            for confirm_ms in [0, 500, 1000] {
+                let options = ProbeOptions {
+                    confirm_ms,
+                    ..defaults
+                };
+                let confirm = Duration::from_millis(confirm_ms);
+                let (shortest, longest) = removal_delays(healthy, options).await;
+                println!("healthy {healthy:?}, confirm {confirm:?}: {shortest:?} to {longest:?}");
+                assert_eq!(shortest, round + confirm);
+                // Worst when the engine hangs just after a round has started.
+                assert_eq!(longest, interval + round + confirm - STEP);
+            }
         }
     }
 }
