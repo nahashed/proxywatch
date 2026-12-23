@@ -92,7 +92,7 @@ In `intercept.checks.dns_udp`, `retries` counts retries since the guard started 
 
 Compare `intercept.checks.relay.control` counters across probes. If `received` stays flat, the relay saw no new control request. If it increases, check `completed`, `overflows`, `timeouts` and `errors` for the outcome.
 
-`interval_ms` sets the probe interval (1000–10000 ms), `budget_ms` the deadline of a round (100–5000 ms) and `confirm_ms` the deadline of the second round after a failed one (100–5000 ms, or 0 to detach on the first failure). The guard checks the timer once per second. Higher values delay failure detection. With the defaults, a running but unresponsive Xray is detached about 2.5 to 5.5 seconds after it stops answering.
+`interval_ms` sets the probe interval (1000–10000 ms), `budget_ms` the deadline of a round (100–5000 ms) and `confirm_ms` the deadline of the second round after a failed one (100–5000 ms, or 0 to detach on the first failure). The guard checks the timer once per second, starting when a round ends, so rounds begin 3 to 4 seconds apart with the default interval. Higher values delay failure detection. With the defaults, the guard decides to detach a running but unresponsive Xray 2.5 to 6.5 seconds after it stops answering, and within 5.5 seconds while healthy rounds take a few milliseconds. With `confirm_ms` set to 0 both limits are one second lower. Removing the rules takes additional time.
 
 ## Verify the route
 
