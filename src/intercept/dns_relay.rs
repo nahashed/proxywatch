@@ -1,7 +1,10 @@
 //! Bound DNS work independently of the number of LAN source ports. Even
 //! without TPROXY, Xray retains a UDP session per peer. Give each datagram
 //! a short, isolated DNS-over-TCP exchange with the loopback dokodemo input.
-use super::{Intercept, PORTS, RelayOptions, RelayStats, Scope, ipv6};
+use super::{
+    Intercept, PORTS, QueryStats, RelayOptions, RelayStats, RelayTraffic, Scope, TransportStats,
+    ipv6,
+};
 use crate::subscription::doh::wire;
 use anyhow::Result;
 use ipnet::IpNet;
@@ -23,6 +26,7 @@ use tokio::{
 
 const PORT: u16 = PORTS[2];
 const MAX_DATAGRAM: usize = 4096;
+const HTTPS: u16 = 65;
 // Admission is synchronous. Never spawn unbounded tasks waiting for a permit.
 // The queue stores datagrams, not open connections to Xray.
 struct Pool {
@@ -36,8 +40,91 @@ struct Pool {
 
 enum Admission {
     Control(OwnedSemaphorePermit),
-    Active(OwnedSemaphorePermit),
-    Waiting(OwnedSemaphorePermit),
+    Active(OwnedSemaphorePermit, Lane),
+    Waiting(OwnedSemaphorePermit, Lane),
+}
+
+#[derive(Clone, Copy)]
+enum Transport {
+    Udp4,
+    Udp6,
+    Tcp6,
+}
+
+#[derive(Clone, Copy)]
+enum Question {
+    A,
+    Aaaa,
+    Https,
+    Other,
+}
+
+// How a client request arrived and, for a datagram, what it asked for.
+#[derive(Clone, Copy)]
+struct Lane {
+    transport: Transport,
+    question: Option<Question>,
+}
+
+impl Lane {
+    fn datagram(peer: SocketAddr, packet: &[u8]) -> Self {
+        Self {
+            transport: if peer.is_ipv4() {
+                Transport::Udp4
+            } else {
+                Transport::Udp6
+            },
+            question: Some(question(packet)),
+        }
+    }
+
+    fn transport(self, traffic: &mut RelayTraffic) -> &mut TransportStats {
+        match self.transport {
+            Transport::Udp4 => &mut traffic.udp4,
+            Transport::Udp6 => &mut traffic.udp6,
+            Transport::Tcp6 => &mut traffic.tcp6,
+        }
+    }
+
+    fn question(self, traffic: &mut RelayTraffic) -> Option<&mut QueryStats> {
+        Some(match self.question? {
+            Question::A => &mut traffic.a,
+            Question::Aaaa => &mut traffic.aaaa,
+            Question::Https => &mut traffic.https,
+            Question::Other => &mut traffic.other,
+        })
+    }
+}
+
+// Read only the type of a single standard question. The name is skipped.
+fn question(packet: &[u8]) -> Question {
+    let kind = || {
+        if packet.get(4..6)? != [0, 1] {
+            return None;
+        }
+        let mut end = 12;
+        loop {
+            let length = usize::from(*packet.get(end)?);
+            end += 1;
+            if length == 0 {
+                break;
+            }
+            if length > 63 {
+                return None;
+            }
+            end += length;
+        }
+        Some(u16::from_be_bytes([
+            *packet.get(end)?,
+            *packet.get(end + 1)?,
+        ]))
+    };
+    match kind() {
+        Some(wire::A) => Question::A,
+        Some(wire::AAAA) => Question::Aaaa,
+        Some(HTTPS) => Question::Https,
+        _ => Question::Other,
+    }
 }
 
 impl Pool {
@@ -56,7 +143,7 @@ impl Pool {
         f(&mut self.stats.lock().unwrap());
     }
 
-    fn admit(&self, peer: SocketAddr, packet: &[u8]) -> Option<Admission> {
+    fn admit(&self, peer: SocketAddr, packet: &[u8], lane: Lane) -> Option<Admission> {
         // LAN clients cannot opt into the probe lane by asking for its name.
         if peer.ip().is_loopback() && packet.get(2..) == Some(&self.question[2..]) {
             let slot = self
@@ -73,21 +160,30 @@ impl Pool {
             });
             return slot;
         }
+        self.record(|s| {
+            lane.transport(&mut s.traffic).received += 1;
+            if let Some(question) = lane.question(&mut s.traffic) {
+                question.received += 1;
+            }
+        });
         if let Ok(permit) = self.active.clone().try_acquire_owned() {
             self.record(|s| {
                 s.active += 1;
                 s.peak_active = s.peak_active.max(s.active);
             });
-            return Some(Admission::Active(permit));
+            return Some(Admission::Active(permit, lane));
         }
         if let Ok(permit) = self.queue.clone().try_acquire_owned() {
             self.record(|s| {
                 s.queued += 1;
                 s.peak_queued = s.peak_queued.max(s.queued);
             });
-            return Some(Admission::Waiting(permit));
+            return Some(Admission::Waiting(permit, lane));
         }
-        self.record(|s| s.overflows += 1);
+        self.record(|s| {
+            s.overflows += 1;
+            lane.transport(&mut s.traffic).overflows += 1;
+        });
         None
     }
 
@@ -97,10 +193,10 @@ impl Pool {
         deadline: Instant,
         task: impl Future<Output = io::Result<()>>,
     ) -> bool {
-        let control = matches!(admission, Admission::Control(_));
-        let _slot = match admission {
-            Admission::Control(permit) | Admission::Active(permit) => permit,
-            Admission::Waiting(place) => {
+        let (_slot, lane) = match admission {
+            Admission::Control(permit) => (permit, None),
+            Admission::Active(permit, lane) => (permit, Some(lane)),
+            Admission::Waiting(place, lane) => {
                 let permit = timeout_at(deadline, self.active.clone().acquire_owned()).await;
                 self.record(|s| {
                     s.queued -= 1;
@@ -109,27 +205,40 @@ impl Pool {
                         s.peak_active = s.peak_active.max(s.active);
                     } else {
                         s.timeouts += 1;
+                        lane.transport(&mut s.traffic).queue_timeouts += 1;
                     }
                 });
                 drop(place);
                 let Ok(Ok(permit)) = permit else { return false };
-                permit
+                (permit, Some(lane))
             }
         };
         let outcome = timeout_at(deadline, task).await;
         self.record(|s| {
-            if control {
+            let Some(lane) = lane else {
                 match outcome {
                     Ok(Ok(())) => s.control.completed += 1,
                     Ok(Err(_)) => s.control.errors += 1,
                     Err(_) => s.control.timeouts += 1,
                 }
-            } else {
-                s.active -= 1;
-                match outcome {
-                    Ok(Ok(())) => s.completed += 1,
-                    Ok(Err(_)) => s.errors += 1,
-                    Err(_) => s.timeouts += 1,
+                return;
+            };
+            s.active -= 1;
+            match outcome {
+                Ok(Ok(())) => {
+                    s.completed += 1;
+                    lane.transport(&mut s.traffic).completed += 1;
+                    if let Some(question) = lane.question(&mut s.traffic) {
+                        question.completed += 1;
+                    }
+                }
+                Ok(Err(_)) => {
+                    s.errors += 1;
+                    lane.transport(&mut s.traffic).errors += 1;
+                }
+                Err(_) => {
+                    s.timeouts += 1;
+                    lane.transport(&mut s.traffic).timeouts += 1;
                 }
             }
         });
@@ -273,7 +382,8 @@ async fn udp(socket: UdpSocket, pool: Arc<Pool>, sources: Arc<Vec<IpNet>>) {
         {
             continue;
         }
-        let Some(admission) = pool.admit(peer, &bytes[..len]) else {
+        let lane = Lane::datagram(peer, &bytes[..len]);
+        let Some(admission) = pool.admit(peer, &bytes[..len], lane) else {
             reject(&socket, peer, &mut bytes[..len], &pool).await;
             continue;
         };
@@ -324,7 +434,11 @@ async fn tcp6(listener: TcpListener, pool: Arc<Pool>, sources: Arc<Vec<IpNet>>) 
         if !permitted(&sources, peer) {
             continue;
         }
-        let Some(admission) = pool.admit(peer, &[]) else {
+        let lane = Lane {
+            transport: Transport::Tcp6,
+            question: None,
+        };
+        let Some(admission) = pool.admit(peer, &[], lane) else {
             continue;
         };
         let pool = pool.clone();

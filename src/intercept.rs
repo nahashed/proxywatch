@@ -360,6 +360,35 @@ pub(crate) struct ControlStats {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TransportStats {
+    received: u64,
+    completed: u64,
+    overflows: u64,
+    queue_timeouts: u64,
+    timeouts: u64,
+    errors: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QueryStats {
+    received: u64,
+    completed: u64,
+}
+
+// Client requests by delivery and, for UDP only, by question type. A TCP
+// session is counted once and its stream is never parsed. No names or peers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RelayTraffic {
+    udp4: TransportStats,
+    udp6: TransportStats,
+    tcp6: TransportStats,
+    a: QueryStats,
+    aaaa: QueryStats,
+    https: QueryStats,
+    other: QueryStats,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RelayStats {
     pub active: usize,
     pub queued: usize,
@@ -372,6 +401,8 @@ pub struct RelayStats {
     pub servfail: u64,
     #[serde(default)]
     pub(crate) control: ControlStats,
+    #[serde(default)]
+    pub(crate) traffic: RelayTraffic,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

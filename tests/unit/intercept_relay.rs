@@ -56,15 +56,16 @@ async fn saturation_reserves_only_the_exact_local_probe_and_expires_queued_work(
     let local = "127.0.0.1:53000".parse().unwrap();
     let mut question = pool.question.clone();
     question[0] = 42;
-    let active = pool.admit(lan, &question).unwrap();
-    let queued = pool.admit(lan, &question).unwrap();
-    assert!(pool.admit(lan, &question).is_none());
-    assert!(pool.admit(local, &question[..20]).is_none());
-    let control = pool.admit(local, &question).unwrap();
-    assert!(pool.admit(local, &question).is_none());
+    let udp = Lane::datagram(lan, &question);
+    let active = pool.admit(lan, &question, udp).unwrap();
+    let queued = pool.admit(lan, &question, udp).unwrap();
+    assert!(pool.admit(lan, &question, udp).is_none());
+    assert!(pool.admit(local, &question[..20], udp).is_none());
+    let control = pool.admit(local, &question, udp).unwrap();
+    assert!(pool.admit(local, &question, udp).is_none());
     let end = Instant::now() + pool.deadline;
     assert!(pool.run(control, end, async { Ok(()) }).await);
-    let control = pool.admit(local, &question).unwrap();
+    let control = pool.admit(local, &question, udp).unwrap();
     assert!(
         !pool
             .run(control, end, async {
@@ -72,7 +73,7 @@ async fn saturation_reserves_only_the_exact_local_probe_and_expires_queued_work(
             })
             .await
     );
-    let control = pool.admit(local, &question).unwrap();
+    let control = pool.admit(local, &question, udp).unwrap();
     assert!(
         !pool
             .run(control, Instant::now(), std::future::pending())
@@ -83,7 +84,7 @@ async fn saturation_reserves_only_the_exact_local_probe_and_expires_queued_work(
             .run(queued, Instant::now(), async { panic!("expired work ran") })
             .await
     );
-    let waiting = pool.admit(lan, &question).unwrap();
+    let waiting = pool.admit(lan, &question, udp).unwrap();
     assert!(pool.run(active, end, async { Ok(()) }).await);
     assert!(
         !pool
@@ -92,7 +93,13 @@ async fn saturation_reserves_only_the_exact_local_probe_and_expires_queued_work(
             })
             .await
     );
-    let next = pool.admit(lan, &question).unwrap();
+    let session = Lane {
+        transport: Transport::Tcp6,
+        question: None,
+    };
+    let next = pool
+        .admit("[2001:db8::1]:53000".parse().unwrap(), &[], session)
+        .unwrap();
     assert!(!pool.run(next, Instant::now(), std::future::pending()).await);
     assert_eq!(
         *pool.stats.lock().unwrap(),
@@ -110,7 +117,59 @@ async fn saturation_reserves_only_the_exact_local_probe_and_expires_queued_work(
                 timeouts: 1,
                 overflows: 1,
             },
+            // The aggregate counters above cannot tell these cases apart.
+            traffic: RelayTraffic {
+                udp4: TransportStats {
+                    received: 5,
+                    completed: 1,
+                    overflows: 2,
+                    queue_timeouts: 1,
+                    timeouts: 0,
+                    errors: 1,
+                },
+                tcp6: TransportStats {
+                    received: 1,
+                    timeouts: 1,
+                    ..Default::default()
+                },
+                a: QueryStats {
+                    received: 5,
+                    completed: 1,
+                },
+                ..Default::default()
+            },
             ..Default::default()
         }
     );
+}
+
+#[test]
+fn question_type_is_read_without_the_name_and_only_from_one_standard_question() {
+    let lan: SocketAddr = "192.0.2.1:53000".parse().unwrap();
+    let kind = |packet: &[u8]| {
+        let mut traffic = RelayTraffic::default();
+        Lane::datagram(lan, packet)
+            .question(&mut traffic)
+            .unwrap()
+            .received = 1;
+        [traffic.a, traffic.aaaa, traffic.https, traffic.other].map(|q| q.received)
+    };
+    let a = wire::question("example.org", wire::A).unwrap();
+    let aaaa = wire::question("example.org", wire::AAAA).unwrap();
+    let mut https = a.clone();
+    let last = https.len() - 3;
+    https[last] = HTTPS as u8;
+    assert_eq!(kind(&a), [1, 0, 0, 0]);
+    assert_eq!(kind(&aaaa), [0, 1, 0, 0]);
+    assert_eq!(kind(&https), [0, 0, 1, 0]);
+    let mut two = a.clone();
+    two[5] = 2;
+    let mut compressed = a.clone();
+    compressed[12] = 192;
+    for packet in [&two[..], &compressed[..], &a[..a.len() - 3], &a[..12], &[]] {
+        assert_eq!(kind(packet), [0, 0, 0, 1]);
+    }
+    let v6: SocketAddr = "[2001:db8::1]:53000".parse().unwrap();
+    assert!(matches!(Lane::datagram(v6, &a).transport, Transport::Udp6));
+    assert!(matches!(Lane::datagram(lan, &a).transport, Transport::Udp4));
 }

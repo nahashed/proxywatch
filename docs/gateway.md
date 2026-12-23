@@ -84,6 +84,8 @@ In `selected`, UDP queries and IPv6 TCP DNS sessions share 1–256 connections (
 
 Read `intercept.checks.relay` for current load (`active`, `queued`), peaks (`peak_active`, `peak_queued`), completions (`completed`), `overflows`, `timeouts`, `errors` and `servfail` replies sent. Counters reset when the relay starts. If `dns` fails while `dns_tcp` succeeds, check UDP and the queue. If both fail, check Xray. A healthy local probe cannot guarantee upstream resolution. Test from a LAN client as well.
 
+`intercept.checks.relay.traffic` splits client requests by delivery (`udp4`, `udp6`, `tcp6`). Each has `received`, `completed`, `overflows`, `queue_timeouts` (no free connection before the deadline), `timeouts` (no answer from Xray in time) and `errors`. A TCP session counts once for its whole lifetime, so a client that keeps it open past the deadline adds a timeout. For UDP, `a`, `aaaa`, `https` and `other` count `received` and `completed` requests by question type. The relay records no names or client addresses.
+
 If the local UDP probe fails within 50 ms, the guard tries once more with a new socket and DNS ID. Both attempts and HTTP share the original deadline. A timeout never triggers a retry. The guard ignores replies with a different ID while it waits for the matching reply.
 
 In `intercept.checks.dns_udp`, `retries` counts retries since the guard started checking the current Xray process. `ignored_ids`, `first_failure` (before a retry) and `failure` (final error) describe the latest probe. Check `stage` and `elapsed_ms` first. The guard reports `errno` for OS errors and records `response_bytes`, `rcode` and `id_match` when available. Sample the live API to catch recovered failures between transitions.
