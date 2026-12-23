@@ -387,7 +387,7 @@ udp_retry() {
     wait_for dns
     jq -c '.intercept' "$dir/status.log"
     jq -e --argjson n "$before" '.intercept.checks |
-        .consecutive_failures >= 1 and .http == null and
+        .consecutive_failures >= 2 and .http.result == "ok" and
         .dns.result == "failed" and .dns_tcp.result == "ok" and
         .dns_udp.retries == ($n + 1 + .consecutive_failures) and
         (.dns_udp | all(.first_failure, .failure; .stage == "send" and .errno == 1))' "$dir/status.log" >/dev/null
@@ -564,9 +564,9 @@ JSON
             gw iptables -I OUTPUT 1 "${drop[@]}" -j DROP
             wait_for "$failure"
             jq -e --arg stage "$failure" --argjson retries "$retries" '.intercept.checks |
-                .consecutive_failures >= 1 and .dns_tcp.result == "ok" and
+                .consecutive_failures >= 2 and .dns_tcp.result == "ok" and
                 .dns_udp.retries == $retries and .dns_udp.first_failure == null and
-                (if $stage == "dns" then .dns.result == "timeout" and .dns_udp.failure.stage == "receive" and .http == null
+                (if $stage == "dns" then .dns.result == "timeout" and .dns_udp.failure.stage == "receive" and .http.result == "ok"
                  else .dns.result == "ok" and .http.result == "timeout" end)' "$dir/status.log" >/dev/null
             kill -0 "$child"
             direct

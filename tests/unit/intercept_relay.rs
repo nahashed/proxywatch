@@ -21,6 +21,18 @@ fn compatibility_and_tuning_limits() {
     cfg.probe.interval_ms = 10000;
     cfg.relay.timeout_ms = 5001;
     assert!(!cfg.valid_limits());
+    cfg.relay.timeout_ms = 5000;
+    assert_eq!(cfg.probe.confirm_ms, 1000);
+    for (confirm_ms, valid) in [
+        (0, true),
+        (99, false),
+        (100, true),
+        (5000, true),
+        (5001, false),
+    ] {
+        cfg.probe.confirm_ms = confirm_ms;
+        assert_eq!(cfg.valid_limits(), valid);
+    }
     assert!(
         serde_json::from_str::<Intercept>(r#"{"interface":"lan0","relay":{"typo":1}}"#).is_err()
     );

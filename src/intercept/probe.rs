@@ -1,7 +1,8 @@
 //! Probe the shared Xray locally. A slow WAN, a blocked web site or a failed
 //! provider must not be mistaken for a broken interception engine.
 use super::{
-    Checks, Measurement, Outcome, PORTS, Reason, Scope, UdpDiagnostics, UdpFailure, UdpStage, xray,
+    Checks, Measurement, Outcome, PORTS, Reason, Scope, UdpDiagnostics, UdpFailure, UdpStage,
+    Unconfirmed, xray,
 };
 use crate::{storage::ProxyAuth, subscription::doh::wire};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -206,22 +207,66 @@ impl Checks {
             None
         }
     }
+
+    pub(super) fn assemble(
+        budget: Duration,
+        dns: Option<(Measurement, UdpDiagnostics)>,
+        dns_tcp: Option<Measurement>,
+        http: Option<Measurement>,
+        previous: Option<Checks>,
+    ) -> Self {
+        let (dns, dns_udp) = dns.unzip();
+        let mut checks = Checks {
+            checked_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            budget_ms: budget.as_millis() as u64,
+            dns,
+            dns_udp,
+            dns_tcp,
+            relay: None,
+            http,
+            consecutive_failures: 0,
+            unconfirmed: previous.and_then(|p| p.unconfirmed),
+        };
+        if checks.failure().is_some() {
+            checks.consecutive_failures =
+                previous.map_or(1, |p| p.consecutive_failures.saturating_add(1));
+        }
+        checks
+    }
+
+    // A recovered round resets the failure counter. Keep what the failed
+    // round measured, otherwise a slow second leaves no trace.
+    pub(super) fn overruling(mut self, failed: Checks) -> Self {
+        if self.failure().is_none()
+            && let Some(reason) = failed.failure()
+        {
+            self.unconfirmed = Some(Unconfirmed {
+                count: failed
+                    .unconfirmed
+                    .map_or(0, |earlier| earlier.count)
+                    .saturating_add(1),
+                at: failed.checked_at,
+                reason,
+                dns: failed.dns,
+                dns_tcp: failed.dns_tcp,
+                http: failed.http,
+            });
+        }
+        self
+    }
 }
 
 pub(super) async fn check(
     cfg: &super::Intercept,
     proxy: &Endpoint,
     previous: Option<Checks>,
+    budget: Duration,
 ) -> Checks {
     let dns_addr = (cfg.scope == Scope::Selected).then(|| (Ipv4Addr::LOCALHOST, PORTS[2]).into());
-    check_with(
-        dns_addr,
-        proxy,
-        PORTS[0],
-        Duration::from_millis(cfg.probe.budget_ms),
-        previous,
-    )
-    .await
+    check_with(dns_addr, proxy, PORTS[0], budget, previous).await
 }
 
 async fn check_with(
@@ -231,46 +276,19 @@ async fn check_with(
     budget: Duration,
     previous: Option<Checks>,
 ) -> Checks {
-    // Both stages share one deadline. An unattempted stage is null, never a success.
+    // Every stage gets the whole budget. Run back to back, a slow DNS answer
+    // left HTTP only the remainder and one loaded second looked like an outage.
     let deadline = Instant::now() + budget;
-    // Run the diagnostic independently. A healthy backend must not mask a
-    // broken client-facing UDP path, nor consume the HTTP stage's budget.
+    // The TCP diagnostic never decides the round. A healthy backend must not
+    // mask a broken client-facing UDP path.
     let backend = async { Some(measure(deadline, dns_tcp(dns_addr?)).await) };
     let frontend = async {
-        let (dns, dns_udp) = match dns_addr {
-            Some(addr) => {
-                let retries = previous.and_then(|c| c.dns_udp).map_or(0, |d| d.retries);
-                let (measurement, diag) = dns(addr, deadline, retries, UdpSocket::send).await;
-                (Some(measurement), Some(diag))
-            }
-            None => (None, None),
-        };
-        let http = if dns.is_none_or(|m| m.result == Outcome::Ok) {
-            Some(measure(deadline, http(proxy, port)).await)
-        } else {
-            None
-        };
-        (dns, dns_udp, http)
+        let retries = previous.and_then(|c| c.dns_udp).map_or(0, |d| d.retries);
+        Some(dns(dns_addr?, deadline, retries, UdpSocket::send).await)
     };
-    let (dns_tcp, (dns, dns_udp, http)) = tokio::join!(backend, frontend);
-    let mut checks = Checks {
-        checked_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        budget_ms: budget.as_millis() as u64,
-        dns,
-        dns_udp,
-        dns_tcp,
-        relay: None,
-        http,
-        consecutive_failures: 0,
-    };
-    if checks.failure().is_some() {
-        checks.consecutive_failures =
-            previous.map_or(1, |p| p.consecutive_failures.saturating_add(1));
-    }
-    checks
+    let request = measure(deadline, http(proxy, port));
+    let (dns_tcp, dns, http) = tokio::join!(backend, frontend, request);
+    Checks::assemble(budget, dns, dns_tcp, Some(http), previous)
 }
 
 #[cfg(test)]

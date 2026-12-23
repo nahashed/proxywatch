@@ -146,7 +146,7 @@ async fn invalid_answer_twice_fails_guard_with_header_diagnostics_only() {
         .await
         .unwrap();
         assert_eq!(checks.failure(), Some(Reason::Dns));
-        assert!(checks.http.is_none());
+        assert_eq!(checks.http.unwrap().result, Outcome::Failed);
         let d = checks.dns_udp.unwrap();
         assert_eq!(d.retries, 1);
         let encoded = serde_json::to_string(&checks).unwrap();
@@ -243,7 +243,7 @@ async fn wildcard_listener_conflict_prevents_the_http_check() {
 }
 
 #[tokio::test]
-async fn failed_dns_skips_http_and_counts_failed_rounds() {
+async fn failed_dns_decides_the_round_and_counts_failed_rounds() {
     let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let proxy = endpoint(&TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
@@ -254,11 +254,105 @@ async fn failed_dns_skips_http_and_counts_failed_rounds() {
     assert_eq!(diag.retries, 0);
     assert!(diag.first_failure.is_none());
     assert_eq!(diag.failure.unwrap().stage, UdpStage::Receive);
-    assert!(first.http.is_none());
+    assert_eq!(first.http.unwrap().result, Outcome::Failed);
     assert_eq!(first.consecutive_failures, 1);
     drop(listener);
     let second = check_with(Some(addr), &proxy, 0, BUDGET, Some(first)).await;
     assert_eq!(second.dns.unwrap().result, Outcome::Failed);
-    assert!(second.http.is_none());
+    assert_eq!(second.http.unwrap().result, Outcome::Failed);
     assert_eq!(second.consecutive_failures, 2);
+}
+
+// Forward one request to its origin after a delay, like a loaded engine.
+async fn slow_proxy(listener: &TcpListener, delay: Duration) {
+    let (mut client, _) = listener.accept().await.unwrap();
+    let mut bytes = [0; 2048];
+    let mut used = 0;
+    while !bytes[..used].ends_with(b"\r\n\r\n") {
+        used += client.read(&mut bytes[used..]).await.unwrap();
+    }
+    let request = std::str::from_utf8(&bytes[..used]).unwrap();
+    let target = request.split(' ').nth(1).unwrap();
+    let (origin, path) = target
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    sleep(delay).await;
+    let mut upstream = TcpStream::connect(origin).await.unwrap();
+    upstream
+        .write_all(format!("GET /{path} HTTP/1.1\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut reply = vec![];
+    upstream.read_to_end(&mut reply).await.unwrap();
+    client.write_all(&reply).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_dns_answer_does_not_shorten_the_http_stage() {
+    let resolver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = resolver.local_addr().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let proxy = endpoint(&listener);
+    // Each stage needs more than half of the budget. Back to back they
+    // could not both finish in time.
+    let delay = Duration::from_millis(250);
+    let budget = Duration::from_millis(450);
+    let slow_dns = async {
+        sleep(delay).await;
+        reply(&resolver, "valid").await;
+    };
+    let (checks, (), ()) = tokio::join!(
+        check_with(Some(addr), &proxy, 0, budget, None),
+        slow_dns,
+        slow_proxy(&listener, delay)
+    );
+    assert_eq!(checks.failure(), None);
+    assert!(checks.dns.unwrap().elapsed_ms >= 250);
+    assert!(checks.http.unwrap().elapsed_ms >= 250);
+    // The TCP diagnostic has no listener here and must not decide the round.
+    assert_eq!(checks.dns_tcp.unwrap().result, Outcome::Failed);
+    assert_eq!(checks.consecutive_failures, 0);
+}
+
+fn stages(result: Outcome, previous: Option<Checks>) -> Checks {
+    let measurement = Measurement {
+        result,
+        elapsed_ms: 7,
+    };
+    Checks::assemble(
+        BUDGET,
+        Some((measurement, UdpDiagnostics::default())),
+        Some(measurement),
+        Some(measurement),
+        previous,
+    )
+}
+
+#[test]
+fn an_overruled_failure_keeps_its_measurements_and_a_running_count() {
+    let failed = stages(Outcome::Timeout, None);
+    assert_eq!(failed.consecutive_failures, 1);
+    let recovered = stages(Outcome::Ok, Some(failed)).overruling(failed);
+    assert_eq!(recovered.failure(), None);
+    assert_eq!(recovered.consecutive_failures, 0);
+    let record = recovered.unconfirmed.unwrap();
+    assert_eq!((record.count, record.reason), (1, Reason::Dns));
+    assert_eq!(record.at, failed.checked_at);
+    assert_eq!(record.http.unwrap().result, Outcome::Timeout);
+
+    // Later rounds carry the record, and a second episode adds to the count.
+    let later = stages(Outcome::Ok, Some(recovered));
+    assert_eq!(later.unconfirmed, recovered.unconfirmed);
+    let again = stages(Outcome::Failed, Some(later));
+    let recovered = stages(Outcome::Ok, Some(again)).overruling(again);
+    assert_eq!(recovered.unconfirmed.unwrap().count, 2);
+
+    // A confirmed failure is reported as such and records nothing new.
+    let confirmed = stages(Outcome::Timeout, Some(failed)).overruling(failed);
+    assert_eq!(confirmed.consecutive_failures, 2);
+    assert!(confirmed.unconfirmed.is_none());
+    let encoded = serde_json::to_string(&recovered).unwrap();
+    assert_eq!(serde_json::from_str::<Checks>(&encoded).unwrap(), recovered);
 }

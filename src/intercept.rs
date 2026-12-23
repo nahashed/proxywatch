@@ -67,6 +67,9 @@ impl Default for RelayOptions {
 pub struct ProbeOptions {
     pub interval_ms: u64,
     pub budget_ms: u64,
+    /// Deadline of the immediate second round after a failed one. Zero
+    /// removes the rules on the first failure.
+    pub confirm_ms: u64,
 }
 
 impl Default for ProbeOptions {
@@ -74,6 +77,7 @@ impl Default for ProbeOptions {
         Self {
             interval_ms: 3000,
             budget_ms: 1500,
+            confirm_ms: 1000,
         }
     }
 }
@@ -85,6 +89,7 @@ impl Intercept {
             && (100..=5000).contains(&self.relay.timeout_ms)
             && (1000..=10000).contains(&self.probe.interval_ms)
             && (100..=5000).contains(&self.probe.budget_ms)
+            && (self.probe.confirm_ms == 0 || (100..=5000).contains(&self.probe.confirm_ms))
     }
 }
 
@@ -405,6 +410,18 @@ pub struct RelayStats {
     pub(crate) traffic: RelayTraffic,
 }
 
+// The latest failed round that the immediate second round did not confirm.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Unconfirmed {
+    count: u64,
+    at: u64,
+    reason: Reason,
+    dns: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dns_tcp: Option<Measurement>,
+    http: Option<Measurement>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Checks {
     pub checked_at: u64,
@@ -418,6 +435,8 @@ pub struct Checks {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<RelayStats>,
     http: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unconfirmed: Option<Unconfirmed>,
 }
 
 impl Checks {

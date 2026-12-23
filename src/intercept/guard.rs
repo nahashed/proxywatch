@@ -1,5 +1,6 @@
 use super::{
-    Checks, FirewallIssue, Intercept, PORTS, Reason, Scope, Status, firewall, probe, xray,
+    Checks, FirewallIssue, Intercept, PORTS, ProbeOptions, Reason, Scope, Status, firewall, probe,
+    tproxy, xray,
 };
 use crate::{
     runtime_text::message,
@@ -10,18 +11,22 @@ use anyhow::{Context, Result};
 use std::{
     fs,
     io::{BufRead, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     runtime::Builder,
     sync::{Notify, watch},
+    time::Instant,
 };
+
+// The guard reviews the process, memory and timers once per tick.
+const TICK: Duration = Duration::from_secs(1);
 
 #[derive(Default, Clone)]
 struct Target {
@@ -159,65 +164,73 @@ impl Guard {
         let stop = Arc::clone(&shutdown);
         let worker = thread::Builder::new()
             .name("intercept".into())
-            .spawn(move || runtime.block_on(async move {
-                let mut status = Status::Disabled;
-                let mut health = Health::default();
-                let mut checks = None;
-                let mut endpoint = current.borrow_and_update().clone();
-                loop {
-                    // Cancel an in-flight probe as well as the idle wait. The relay stays
-                    // alive until cleanup has detached both DNS redirects.
-                    let next = tokio::select! {
-                        biased;
-                        _ = stop.notified() => break,
-                        next = health.check(&dir, &config, &nets, &endpoint, &current, status) => next,
-                    };
-                    // Sample counters with the probe. LAN traffic alone should not
-                    // wake the monitor or cause more database writes.
-                    if let Some(checks) = health.checks.as_mut()
-                        && (checks.relay.is_none() || next != status)
-                    {
-                        checks.relay = relay.as_ref().map(|r| r.snapshot());
-                    }
-                    report(next, health.checks);
-                    let mut notify = next != status || checks != health.checks;
-                    if next == Status::Active {
-                        for issue in health.repaired.drain(..) {
-                            tx.send((next, health.checks, Some(issue))).ok();
-                            notify = true;
+            .spawn(move || {
+                runtime.block_on(async move {
+                    let mut status = Status::Disabled;
+                    let mut health = Health::new(
+                        System {
+                            dir: dir.clone(),
+                            nets,
+                            module: tproxy::Loader::default(),
+                            installed: None,
+                            config: config.clone(),
+                        },
+                        config.probe,
+                    );
+                    let mut checks = None;
+                    let mut endpoint = current.borrow_and_update().clone();
+                    loop {
+                        // Cancel an in-flight probe as well as the idle wait. The relay stays
+                        // alive until cleanup has detached both DNS redirects.
+                        let next = tokio::select! {
+                            biased;
+                            _ = stop.notified() => break,
+                            next = health.check(&endpoint, &current, status) => next,
+                        };
+                        // Sample counters with the probe. LAN traffic alone should not
+                        // wake the monitor or cause more database writes.
+                        if let Some(checks) = health.checks.as_mut()
+                            && (checks.relay.is_none() || next != status)
+                        {
+                            checks.relay = relay.as_ref().map(|r| r.snapshot());
                         }
-                    } else {
-                        health.repaired.clear();
-                        health.installed = None;
-                    }
-                    if notify {
-                        status = next;
-                        checks = health.checks;
-                        if tx.send((next, checks, health.failure.take())).is_err() {
-                            break;
+                        report(next, health.checks);
+                        let mut notify = next != status || checks != health.checks;
+                        if next == Status::Active {
+                            for issue in health.repaired.drain(..) {
+                                tx.send((next, health.checks, Some(issue))).ok();
+                                notify = true;
+                            }
+                        } else {
+                            health.repaired.clear();
+                            health.host.forget();
                         }
-                        let _ = wake.try_send(());
-                    }
-                    tokio::select! {
-                        biased;
-                        _ = stop.notified() => break,
-                        result = current.changed() => {
-                            if result.is_err() {
+                        if notify {
+                            status = next;
+                            checks = health.checks;
+                            if tx.send((next, checks, health.failure.take())).is_err() {
                                 break;
                             }
-                            health = Health {
-                                installed: health.installed.take(),
-                                ..Health::default()
-                            };
-                            endpoint = current.borrow_and_update().clone();
+                            let _ = wake.try_send(());
                         }
-                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        tokio::select! {
+                            biased;
+                            _ = stop.notified() => break,
+                            result = current.changed() => {
+                                if result.is_err() {
+                                    break;
+                                }
+                                health.retarget();
+                                endpoint = current.borrow_and_update().clone();
+                            }
+                            _ = tokio::time::sleep(TICK) => {}
+                        }
                     }
-                }
-                firewall::cleanup(&dir)?;
-                report(Status::Disabled, None);
-                Ok(())
-            }))?;
+                    firewall::cleanup(&dir)?;
+                    report(Status::Disabled, None);
+                    Ok(())
+                })
+            })?;
         Ok(Some(Self {
             target,
             shutdown,
@@ -298,11 +311,88 @@ impl Drop for Guard {
     }
 }
 
-#[derive(Default)]
-struct Health {
-    module: super::tproxy::Loader,
-    firewall: Option<Instant>,
+// Everything the guard asks of the host. Tests replace it to drive the
+// same decisions on a paused clock, without a firewall or a real Xray.
+trait Host {
+    fn alive(&self, pid: u32) -> bool;
+    fn listening(&self) -> bool;
+    fn memory_ok(&self) -> bool;
+    fn tproxy_ready(&mut self) -> bool;
+    fn install(&mut self) -> bool;
+    /// `Err(None)` means there is no installation to compare against.
+    fn reconcile(&mut self, all: bool) -> Result<Vec<FirewallIssue>, Option<FirewallIssue>>;
+    fn detach(&mut self, trigger: Reason) -> Result<(), Option<FirewallIssue>>;
+    fn forget(&mut self);
+    fn retarget(&mut self);
+    async fn probe(
+        &mut self,
+        proxy: &probe::Endpoint,
+        previous: Option<Checks>,
+        budget: Duration,
+    ) -> Checks;
+}
+
+struct System {
+    dir: PathBuf,
+    config: Intercept,
+    nets: Vec<String>,
+    module: tproxy::Loader,
     installed: Option<firewall::Installed>,
+}
+
+impl Host for System {
+    fn alive(&self, pid: u32) -> bool {
+        alive(pid)
+    }
+
+    fn listening(&self) -> bool {
+        listeners(&self.config)
+    }
+
+    fn memory_ok(&self) -> bool {
+        memory_ok(self.config.min_available_mib, 0)
+    }
+
+    fn tproxy_ready(&mut self) -> bool {
+        self.module.ready()
+    }
+
+    fn install(&mut self) -> bool {
+        self.installed = firewall::install(&self.config, &self.nets, PORTS, &self.dir).ok();
+        self.installed.is_some()
+    }
+
+    fn reconcile(&mut self, all: bool) -> Result<Vec<FirewallIssue>, Option<FirewallIssue>> {
+        let installed = self.installed.as_ref().ok_or(None)?;
+        installed.reconcile(&self.dir, all).map_err(Some)
+    }
+
+    fn detach(&mut self, trigger: Reason) -> Result<(), Option<FirewallIssue>> {
+        firewall::cleanup(&self.dir).map_err(|error| firewall::cleanup_issue(&error, trigger))
+    }
+
+    fn forget(&mut self) {
+        self.installed = None;
+    }
+
+    fn retarget(&mut self) {
+        self.module = tproxy::Loader::default();
+    }
+
+    async fn probe(
+        &mut self,
+        proxy: &probe::Endpoint,
+        previous: Option<Checks>,
+        budget: Duration,
+    ) -> Checks {
+        probe::check(&self.config, proxy, previous, budget).await
+    }
+}
+
+struct Health<H> {
+    host: H,
+    options: ProbeOptions,
+    firewall: Option<Instant>,
     repaired: Vec<FirewallIssue>,
     failure: Option<FirewallIssue>,
     probe: Option<Instant>,
@@ -310,29 +400,50 @@ struct Health {
     checks: Option<Checks>,
 }
 
-impl Health {
-    fn reconcile(&mut self, dir: &Path, all: bool) -> Result<(), Status> {
-        let Some(installed) = self.installed.as_ref() else {
-            return Err(self.suspend(dir, Reason::Firewall));
-        };
-        match installed.reconcile(dir, all) {
+impl<H: Host> Health<H> {
+    fn new(host: H, options: ProbeOptions) -> Self {
+        Self {
+            host,
+            options,
+            firewall: None,
+            repaired: Vec::new(),
+            failure: None,
+            probe: None,
+            recovering: false,
+            checks: None,
+        }
+    }
+
+    // A new Xray process starts with clean timers and counters. The
+    // installed rules stay as they are until the next round judges them.
+    fn retarget(&mut self) {
+        self.host.retarget();
+        self.firewall = None;
+        self.repaired.clear();
+        self.failure = None;
+        self.probe = None;
+        self.recovering = false;
+        self.checks = None;
+    }
+
+    fn reconcile(&mut self, all: bool) -> Result<(), Status> {
+        match self.host.reconcile(all) {
             Ok(issues) => {
                 self.repaired.extend(issues);
                 Ok(())
             }
             Err(issue) => {
-                self.failure = Some(issue);
-                self.probe = None;
-                Err(self.suspend(dir, Reason::Firewall))
+                if issue.is_some() {
+                    self.failure = issue;
+                    self.probe = None;
+                }
+                Err(self.suspend(Reason::Firewall))
             }
         }
     }
 
     async fn check(
         &mut self,
-        dir: &Path,
-        cfg: &Intercept,
-        nets: &[String],
         target: &Target,
         current: &watch::Receiver<Target>,
         status: Status,
@@ -341,19 +452,19 @@ impl Health {
         let verify = self
             .firewall
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(10));
-        if !alive(target.pid) || (verify && !listeners(cfg)) {
+        if !self.host.alive(target.pid) || (verify && !self.host.listening()) {
             self.probe = None;
-            return self.suspend(dir, Reason::Xray);
+            return self.suspend(Reason::Xray);
         }
-        if !memory_ok(cfg.min_available_mib, 0) {
+        if !self.host.memory_ok() {
             self.probe = None;
-            return self.suspend(dir, Reason::Memory);
+            return self.suspend(Reason::Memory);
         }
         let Some(proxy) = &target.proxy else {
-            return self.suspend(dir, Reason::Xray);
+            return self.suspend(Reason::Xray);
         };
         if status == Status::Active {
-            if let Err(suspended) = self.reconcile(dir, verify) {
+            if let Err(suspended) = self.reconcile(verify) {
                 return suspended;
             }
             if verify {
@@ -362,27 +473,47 @@ impl Health {
         }
         if self
             .probe
-            .is_none_or(|at| at.elapsed() >= Duration::from_millis(cfg.probe.interval_ms))
+            .is_none_or(|at| at.elapsed() >= Duration::from_millis(self.options.interval_ms))
         {
             self.probe = Some(Instant::now());
-            if status != Status::Active && !self.module.ready() {
-                return self.suspend(dir, Reason::TproxyUnavailable);
+            if status != Status::Active && !self.host.tproxy_ready() {
+                return self.suspend(Reason::TproxyUnavailable);
             }
-            let checks = probe::check(cfg, proxy, self.checks).await;
+            let budget = Duration::from_millis(self.options.budget_ms);
+            let mut checks = self.host.probe(proxy, self.checks, budget).await;
+            // One slow round on a loaded host is not an outage. Removing the
+            // rules breaks every open connection to a selected destination, so
+            // ask once more before doing it. A stopped or dead process needs no
+            // second opinion.
+            if status == Status::Active && checks.failure().is_some() && self.options.confirm_ms > 0
+            {
+                if !self.host.alive(target.pid) {
+                    self.checks = Some(checks);
+                    self.recovering = true;
+                    return self.suspend(Reason::Xray);
+                }
+                let failed = checks;
+                let confirm = Duration::from_millis(self.options.confirm_ms);
+                checks = self
+                    .host
+                    .probe(proxy, Some(failed), confirm)
+                    .await
+                    .overruling(failed);
+            }
             self.checks = Some(checks);
             if let Some(reason) = checks.failure() {
                 self.recovering = true;
-                return self.suspend(dir, reason);
+                return self.suspend(reason);
             }
-            // Require a second clean round after any failed active probe.
+            // Require a second clean round after any confirmed failure.
             if std::mem::take(&mut self.recovering) {
-                if firewall::cleanup(dir).is_err() {
-                    return self.suspend(dir, Reason::Firewall);
+                if self.host.detach(Reason::Firewall).is_err() {
+                    return self.suspend(Reason::Firewall);
                 }
                 return status;
             }
-            if current.has_changed().unwrap_or(true) || !alive(target.pid) {
-                return self.suspend(dir, Reason::Xray);
+            if current.has_changed().unwrap_or(true) || !self.host.alive(target.pid) {
+                return self.suspend(Reason::Xray);
             }
         } else if status != Status::Active {
             return status;
@@ -390,19 +521,18 @@ impl Health {
         if status == Status::Active {
             return status;
         }
-        if let Ok(installed) = firewall::install(cfg, nets, PORTS, dir) {
-            self.installed = Some(installed);
+        if self.host.install() {
             self.firewall = Some(Instant::now());
             Status::Active
         } else {
             self.probe = None;
-            self.suspend(dir, Reason::Firewall)
+            self.suspend(Reason::Firewall)
         }
     }
 
-    fn suspend(&mut self, dir: &Path, reason: Reason) -> Status {
-        if let Err(error) = firewall::cleanup(dir) {
-            if let Some(issue) = firewall::cleanup_issue(&error, reason) {
+    fn suspend(&mut self, reason: Reason) -> Status {
+        if let Err(issue) = self.host.detach(reason) {
+            if let Some(issue) = issue {
                 self.failure.get_or_insert(issue).cleanup_failure = issue.cleanup_failure;
             }
             return Status::Suspended {

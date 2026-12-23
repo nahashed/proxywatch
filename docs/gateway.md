@@ -72,7 +72,7 @@ pwch --directory /opt/etc/proxywatch configure --stdin --merge <<'JSON' &&
 {
   "intercept": {
     "relay": {"concurrency": 64, "queue": 192, "timeout_ms": 1500},
-    "probe": {"interval_ms": 3000, "budget_ms": 1500}
+    "probe": {"interval_ms": 3000, "budget_ms": 1500, "confirm_ms": 1000}
   }
 }
 JSON
@@ -86,13 +86,13 @@ Read `intercept.checks.relay` for current load (`active`, `queued`), peaks (`pea
 
 `intercept.checks.relay.traffic` splits client requests by delivery (`udp4`, `udp6`, `tcp6`). Each has `received`, `completed`, `overflows`, `queue_timeouts` (no free connection before the deadline), `timeouts` (no answer from Xray in time) and `errors`. A TCP session counts once for its whole lifetime, so a client that keeps it open past the deadline adds a timeout. For UDP, `a`, `aaaa`, `https` and `other` count `received` and `completed` requests by question type. The relay records no names or client addresses.
 
-If the local UDP probe fails within 50 ms, the guard tries once more with a new socket and DNS ID. Both attempts and HTTP share the original deadline. A timeout never triggers a retry. The guard ignores replies with a different ID while it waits for the matching reply.
+If the local UDP probe fails within 50 ms, the guard tries once more with a new socket and DNS ID. Both attempts share the deadline of the round. A timeout never triggers a retry. The guard ignores replies with a different ID while it waits for the matching reply.
 
 In `intercept.checks.dns_udp`, `retries` counts retries since the guard started checking the current Xray process. `ignored_ids`, `first_failure` (before a retry) and `failure` (final error) describe the latest probe. Check `stage` and `elapsed_ms` first. The guard reports `errno` for OS errors and records `response_bytes`, `rcode` and `id_match` when available. Sample the live API to catch recovered failures between transitions.
 
 Compare `intercept.checks.relay.control` counters across probes. If `received` stays flat, the relay saw no new control request. If it increases, check `completed`, `overflows`, `timeouts` and `errors` for the outcome.
 
-`interval_ms` sets the probe interval (1000–10000 ms) and `budget_ms` sets the shared deadline (100–5000 ms). The guard checks the timer once per second. Higher values delay failure detection.
+`interval_ms` sets the probe interval (1000–10000 ms), `budget_ms` the deadline of a round (100–5000 ms) and `confirm_ms` the deadline of the second round after a failed one (100–5000 ms, or 0 to detach on the first failure). The guard checks the timer once per second. Higher values delay failure detection. With the defaults, a running but unresponsive Xray is detached about 2.5 to 5.5 seconds after it stops answering.
 
 ## Verify the route
 
@@ -106,9 +106,11 @@ When detaching interception, Proxywatch removes DNS translation before restoring
 
 Proxywatch checks policy routing `fwmark` masks and standard marks in `mangle` when choosing a mark and before repairing rules. System tools may not expose the values used by custom extensions.
 
-Read `intercept.checks` for the latest probe time (`checked_at`, Unix seconds), shared `budget_ms` and `consecutive_failures`. Each of `dns` and `http` has `elapsed_ms` and a `result` of `ok`, `failed` or `timeout`. A skipped stage is `null`. Check the timestamp when the local API is unavailable and the CLI uses a saved probe. Transition events include the measurements available at the time.
+Read `intercept.checks` for the latest probe time (`checked_at`, Unix seconds), the `budget_ms` of that round and `consecutive_failures`. Each of `dns` and `http` has `elapsed_ms` and a `result` of `ok`, `failed` or `timeout`. A skipped stage is `null`. Check the timestamp when the local API is unavailable and the CLI uses a saved probe. Transition events include the measurements available at the time.
 
-By default, every three seconds the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also requests a known local answer through the UDP listener and the TCP connection to Xray. Both checks share a 1.5 second deadline. A failure removes the LAN rules and records `intercept.dns` or `intercept.request` in history. The gateway waits for two successful rounds before restoring interception.
+`unconfirmed` keeps the latest failed round that the second round overruled: a running `count`, the time `at`, the `reason` and the stage measurements.
+
+By default, every three seconds the gateway sends a local HTTP request through the same Xray process. In `selected` mode it also requests a known local answer through the UDP listener and the TCP connection to Xray. The checks run concurrently, each within 1.5 seconds. After a failed round the gateway immediately runs a second one limited to one second. If that also fails, it removes the LAN rules and records `intercept.dns` or `intercept.request` in history. A stopped or exited Xray process is detached without the second round. The gateway waits for two successful rounds before restoring interception.
 
 These local checks can catch a stalled Xray even when its ports remain open. They do not test your ISP, the upstream DNS server or the path from a particular device. When diagnosing a problem, test from a LAN client as well. Devices may need to refresh cached synthetic addresses after interception stops.
 
